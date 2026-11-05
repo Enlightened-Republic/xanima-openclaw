@@ -1577,7 +1577,7 @@ export default definePluginEntry({
       const importance = ownerAllowFrom.length === 0 ? scored : capImportance(origin, scored, config.llmExtractionMinImportance);
       let episodeId = "";
       try {
-        episodeId = core.appendEpisode(agentId, sessionKey, "user", content, importance);
+        episodeId = core.appendEpisode(agentId, sessionKey, "user", content, importance, ownerAllowFrom.length === 0 ? undefined : { owner: origin === "owner" });
       } catch (err) {
         log.warn(logFields({ agentId, sessionId, op: "message_received.episode", outcome: "error", error: String(err) }));
         return;

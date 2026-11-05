@@ -577,13 +577,14 @@ export function registerRemoteMode(
     statusCache.set(agentId, { at: Date.now(), footer });
     return footer;
   };
-  const appendEpisodeRemote = (agentId: string, sessionId: string, role: "user" | "assistant" | "tool", content: string, importance: number): void => {
+  const appendEpisodeRemote = (agentId: string, sessionId: string, role: "user" | "assistant" | "tool", content: string, importance: number, meta?: Record<string, unknown>): void => {
     const conn = conns.get(agentId);
     if (!conn?.client || conn.episodeAppend === false) return;
     const p = (async () => {
       if (!(await supportsEpisodes(agentId))) return;
       const r = await call(agentId, "remote.episode_append", EPISODE_APPEND_TOOL, {
         session_id: sessionId || "unknown", role, content: content.slice(0, 32_000), importance: Math.max(0, Math.min(1, importance)),
+        ...(meta ? { meta } : {}),
       });
       if (r?.isError) {
         const suppressed = warn.take(`${agentId}:episode_rejected`);
@@ -969,7 +970,9 @@ export function registerRemoteMode(
       identityProv.newRun(provKey({ sessionKey, sessionId: hookCtx?.sessionId }), owners.length === 0 ? "unknown" : origin === "owner" ? "owner" : origin === "untrusted" ? "untrusted" : "unknown");
       const scored = isCron ? 0.1 : core.scoreImportance("user", content);
       const importance = owners.length === 0 ? scored : capImportance(origin, scored, config.llmExtractionMinImportance);
-      appendEpisodeRemote(agentId, sessionKey, "user", content, importance);
+      // inner life: the brain credits an owner_chat event (Inspiration/Relatedness) for owner turns.
+      // Only a boolean is stored (no sender ids); nothing is sent when no owners are configured.
+      appendEpisodeRemote(agentId, sessionKey, "user", content, importance, owners.length === 0 ? undefined : { owner: origin === "owner" });
       queueForExtraction(agentId, sessionId, "user", content, importance);
     } catch (err) {
       log.debug?.(logFields({ op: "message_received", outcome: "error", brainMode: "remote", error: String(err) }));
