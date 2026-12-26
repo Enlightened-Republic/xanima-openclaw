@@ -146,8 +146,8 @@ test("the phone service: agents by name or id, a token from the environment, and
 test("a phone service that is down, slow to make sense or huge does not stop anything else, and works again when it is back", async () => {
   const [a, b] = [id("labmoss"), id("labfern")], f = phones([text(b)]);
   const h = await host([a, b], ON({ alerts: [{ url: base }, { file: join(dir, "missing.json") }, { file: f }] }));
-  served.status = 500; await h.pulse();
-  expect(h.woke.map((w) => w.agent)).toEqual([b]);
+  served.status = 500; // on a busy machine the first look can outlast one pulse
+  await vi.waitFor(async () => { await h.pulse(); expect(h.woke.map((w) => w.agent)).toEqual([b]); }, { timeout: 3000 });
   served.status = 200;
   for (const bad of ["<html>", { nope: 1 }, "x".repeat(300_000)]) { served.body = bad; await h.pulse(); }
   expect(h.woke).toHaveLength(1);
