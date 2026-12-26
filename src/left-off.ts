@@ -9,6 +9,12 @@ import * as core from "xanima-core";
 import { isHeartbeatSessionKey } from "./system-noise.js";
 import { CONSOLIDATION_CRON_ID } from "./engram-graft.js";
 
+/**
+ * Conversations nobody but the agent and its owner can hear: its main one, its heartbeat, and the
+ * one it wakes itself in. Every other key, known or not, is treated as shared.
+ */
+export const isPrivateSession = (sessionKey: string): boolean => /^agent:[^:]+:(?:(?:main|xanima-self)(?::heartbeat)?|heartbeat)$/.test(sessionKey);
+
 type Ctx = { sessionKey?: string; trigger?: string } | undefined;
 type Log = { debug?: (m: string) => void };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -29,7 +35,7 @@ export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => bool
     saving.set(k, p);
     return p;
   };
-  const read = (a: string, session: string, fresh: boolean) => safely(() => o.store.read(a, { session: session.slice(0, 200), fresh }), "");
+  const read = (a: string, session: string, fresh: boolean) => safely(() => o.store.read(a, { session: session.slice(0, 200), fresh, private: isPrivateSession(session) }), "");
 
   api.on("before_prompt_build", (async (e: { kind?: string; messages?: Array<{ role?: string }> } | undefined, ctx: Ctx) => {
     const a = who(ctx), s = ctx?.sessionKey ?? "";
@@ -53,10 +59,10 @@ export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => bool
     // Host upkeep is not something they did.
     if (!a || ctx?.trigger === "memory" || (e?.prompt ?? "").includes(`[${CONSOLIDATION_CRON_ID.replace("openwave", "xanima")}]`)) return;
     const text = (e?.assistantTexts ?? (e?.content ? [e.content] : [])).join("\n").trim();
-    if (!text || core.isSilentReplyText(text)) return;
+    if (!text || core.isSilentReplyText(text) || !core.ownWords(text)) return;
     const done = endedWell.delete(s);
     if (!done) spoke.add(s);
-    return save(a, { session: s.slice(0, 200), text: text.slice(-4000), ...(done ? { done } : {}) });
+    return save(a, { session: s.slice(0, 200), text: core.ownWords(text).slice(-4000), ...(done ? { done } : {}) });
   }));
 
   api.on("agent_end", ((e: { success?: boolean } | undefined, ctx: Ctx) => {

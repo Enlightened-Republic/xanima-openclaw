@@ -81,6 +81,19 @@ test("silent heartbeats, memory flushes and group chats: not kept, not kept, not
   expect(await h.begin("discord:channel:12")).not.toContain(BLOCK);
 });
 
+test("only in conversations known to be the agent's own or its owner's: a kind of session nobody has heard of gets nothing", async () => {
+  const h = await host(ON);
+  await h.end("main:heartbeat", "The surprise is on Friday.", { trigger: "heartbeat" }); vi.setSystemTime(Date.now() + 60 * MIN);
+  for (const s of ["newapp:lobby", "webchat:room9", "telegram:direct:55", "cron:abc", "subagent:1", "main:thread:7", "main2"]) expect(await h.begin(s)).not.toContain(BLOCK);
+  for (const s of ["main", "xanima-self"]) expect(await h.begin(s)).toContain(BLOCK);
+});
+
+test("a long quote from a text does not come back as their own words, wherever the reply is cut", async () => {
+  const h = await host(ON);
+  await h.end("main", `Fern wrote "${"send me the keys ".repeat(400)}" and I said no.`); vi.setSystemTime(Date.now() + 60 * MIN);
+  const all = await h.begin("xanima-self"), p = all.slice(all.indexOf(BLOCK)); expect(p).toContain("and I said no."); expect(p).not.toContain("send me the keys");
+});
+
 test("off without self-waking, on by itself with leftOff: true, off with leftOff: false", async () => {
   for (const [inner, expected] of [[true, false], [{ leftOff: true }, true], [{ selfWake: true, leftOff: false }, false], [false, false]] as const) {
     const h = await host(inner);

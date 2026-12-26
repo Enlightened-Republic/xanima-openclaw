@@ -873,6 +873,11 @@
                                   ]
                                 },
                                 "description": "Mailbox folders to watch for new letters."
+                              },
+                              "lettersPerHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Letters an agent receives in one mailbox in an hour before new ones wait for its next wake. For unlimited agents too. 0 = no limit (default 20)."
                               }
                             }
                           }
