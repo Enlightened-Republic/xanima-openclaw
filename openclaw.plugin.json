@@ -815,6 +815,14 @@
                                     "file": {
                                       "type": "string"
                                     },
+                                    "method": {
+                                      "type": "string",
+                                      "enum": [
+                                        "GET",
+                                        "POST"
+                                      ],
+                                      "description": "How the url is asked. Default GET."
+                                    },
                                     "tokenEnv": {
                                       "type": "string",
                                       "description": "Name of the environment variable that holds the bearer token."

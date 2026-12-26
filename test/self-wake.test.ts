@@ -133,7 +133,7 @@ test("a turn the gateway shutdown cut off is not counted as a failure", async ()
 
 test("a gateway restart in the middle of a turn, or just as one starts, is written off at once and never trips the breaker", async () => {
   const closing = (m: string) => Object.assign(new Error(m), { code: "UNAVAILABLE", retryable: true });
-  for (const [when, msg] of [["wait", "agent.wait unavailable during gateway restart"], ["run", "agent unavailable during gateway restart"], ["run", "Gateway request entry is closed"], ["run", "some later wording"], ["result", "agent run aborted for restart"], ["result", "Gateway is restarting. Please try again shortly."], ["result", "Gateway is temporarily unavailable. Please try again shortly."]] as const) {
+  for (const [when, msg] of [["wait", "agent.wait unavailable during gateway restart"], ["run", "agent unavailable during gateway restart"], ["run", "Gateway request entry is closed"], ["run", "some later wording"], ["result", "agent run aborted for restart"], ["result", "Gateway is restarting. Please try again shortly."], ["result", "Gateway is temporarily unavailable. Please try again shortly."], ["result", "Model runtime replacement is in progress; admitted plugin work cannot wait for the reload. Retry after the plugin reload completes."]] as const) {
     const a = id("labmoss"), h = await host([a], ON({ restMinutes: 10, sameWantHours: 0, quietMinutes: 0 }), () => (when === "result" ? { status: "error", error: msg } : Promise.reject(closing(msg))));
     if (when === "run") (h.api.runtime as unknown as { subagent: { run: () => Promise<never> } }).subagent.run = () => Promise.reject(closing(msg));
     await h.pass(48);
@@ -142,6 +142,29 @@ test("a gateway restart in the middle of a turn, or just as one starts, is writt
     expect(s.recent.length).toBeGreaterThan(3);
     expect(new Set(s.recent.map((w) => w.status))).toEqual(new Set(["lost"]));
   }
+});
+
+test("the owner pressing Stop in another chat ends the turn on 2026.11: no failure, and they are left alone for a minute", async () => {
+  for (const error of ["aborted", "agent run aborted", "Input d32026d5-b2d1-4d1b-b06b-f224bf3806f1 was withdrawn before its turn started and was not delivered. Resend it when ready.", 'Session "agent:labmoss:xanima-self" changed while starting work. Retry. | SESSION_WORK_START_CHANGED']) {
+    let n = 0; // Stop is pressed twice, and the third turn is let finish
+    const [a, b] = [id("labmoss"), id("labfern")], h = await host([a, b], ON({ unlimited: ["*"], pulseSeconds: 1, restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), (p) => (p.sessionKey.includes(a) && ++n % 3 ? { status: "error", error } : { text: "I went and did it." }));
+    await h.pass(48);
+    const s = core.wakeStatus(a, h.live as never)!;
+    expect(s).toMatchObject({ paused: false, failures: 0 });
+    expect(new Set(s.recent.map((w) => w.status))).toEqual(new Set(["lost", "acted"]));
+    for (const n0 = n; n === n0 || n % 3 !== 1;) { vi.advanceTimersByTime(1000); await h.settle(); } // a Stop just now
+    const [mine, theirs] = [a, b].map((x) => h.woke.filter((w) => w.agent === x).length) as [number, number];
+    for (let i = 0; i < 50; i++) { vi.advanceTimersByTime(1000); await h.settle(); }
+    expect(h.woke.filter((w) => w.agent === a).length).toBe(mine);
+    expect(h.woke.filter((w) => w.agent === b).length).toBeGreaterThan(theirs); // nobody else is held up
+  }
+}, 20_000);
+
+test("a turn that is aborted every single time is broken and not stopped by anyone: the breaker still ends it", async () => {
+  const a = id("labmoss"), h = await host([a], ON({ unlimited: ["*"], restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), () => ({ status: "error", error: "aborted" }));
+  await h.pass(72);
+  expect(core.wakeStatus(a, h.live as never)!).toMatchObject({ paused: true });
+  expect(h.woke.length).toBeLessThanOrEqual(6);
 });
 
 test("a gateway that is closing down does not use up one want after another: the pulse waits a minute after a cut-off", async () => {

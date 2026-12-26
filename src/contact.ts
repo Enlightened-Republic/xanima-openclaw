@@ -9,6 +9,10 @@
 //           with the same JSON works too, for something running on the same computer.
 //           It may also say what happened, for whoever set a trigger on it (brain_inner wake_me):
 //             { "events": [ { "id": "e1", "what": "Rowan is home", "at": "2026-11-02T12:00:00Z", "to"?: "moss" } ] }
+//           A service that lists phones is understood too (`method: "POST"` if it wants that):
+//             { "phones": [ { "who": "Moss", "chats": [ { "chat": "9f3c", "group": false, "from": "citizen", "unread": 2, "n": 1798300000000 } ] } ] }
+//           `n` only has to go up. "mayor" is the owner. One key covers every phone there, so
+//           whatever is not for an agent that is switched on is dropped right here.
 //   mailboxes  a folder for each agent with one file for each letter. A new file is new mail.
 //   feeds   a public feed with { "posts": [ { id, author, at, body, replies? } ] }. A post or a
 //           comment with "@Name" in it is an alert for that agent.
@@ -20,7 +24,7 @@ import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import * as core from "xanima-core";
 
-export interface AlertSource { url?: string; file?: string; /** Name of the environment variable that holds the bearer token. */ tokenEnv?: string }
+export interface AlertSource { url?: string; file?: string; /** How the url is asked. Default GET. */ method?: "GET" | "POST"; /** Name of the environment variable that holds the bearer token. */ tokenEnv?: string }
 export interface MailboxSource { /** The folder new letters arrive in. "{agent}" stands for the agent's id. */ dir: string; /** Who the letters are from, for the limits. Default "citizen". */ from?: core.ContactFrom }
 export interface FeedSource { url: string; /** Names on that feed that only the owner can have. Their posts count as the owner's. */ ownerNames?: string[] }
 type Log = { warn: (m: string) => void };
@@ -55,6 +59,8 @@ export class ContactWatch {
   /** Last count passed on, so an unread text costs nothing after the first look. */
   private readonly told = new Map<string, number>();
   private readonly failing = new Set<string>();
+  /** Unread texts when a phone was last looked at, by chat: what came since is new. */
+  private readonly unread = new Map<string, { n: number; unread: number }>();
   /** The newest letter seen, by agent and mailbox. */
   private readonly mail = new Map<string, number>();
   /** Events already passed on, by agent. */
@@ -69,7 +75,7 @@ export class ContactWatch {
     if (!on.length) return [];
     const news = new Set<string>();
     const found = (await Promise.all([
-      ...sources<AlertSource>(c.alerts).map((s, i) => this.read(`alerts[${i}]`, async () => { const j = await load(s); await this.events(j, `alerts[${i}]`, on, now, news); return this.fromAlerts(j, on); })),
+      ...sources<AlertSource>(c.alerts).map((s, i) => this.read(`alerts[${i}]`, async () => { const j = await load(s); await this.events(j, `alerts[${i}]`, on, now, news); return this.fromAlerts(j, on, i); })),
       ...sources<MailboxSource>(c.mailboxes).map((s, i) => this.read(`mailboxes[${i}]`, () => this.fromMailbox(s, i, on, now))),
       ...sources<FeedSource>(c.feeds).map((s, i) => this.read(`feeds[${i}]`, async () => this.fromFeed(await load({ url: s.url }), s, on, now))),
     ])).flat();
@@ -96,16 +102,43 @@ export class ContactWatch {
     }
   }
 
-  private fromAlerts(j: unknown, on: string[]): Array<{ agentId: string; alert: core.ContactAlert }> {
-    const all = j as { alerts?: unknown; events?: unknown } | null, list = all?.alerts;
+  private fromAlerts(j: unknown, on: string[], i: number): Array<{ agentId: string; alert: core.ContactAlert }> {
+    const all = j as { alerts?: unknown; events?: unknown; phones?: unknown } | null, list = all?.alerts;
+    if (Array.isArray(all?.phones)) return this.fromPhones(all.phones, on, i);
     if (list === undefined && Array.isArray(all?.events)) return [];
     if (!Array.isArray(list)) throw new SourceError("no alerts list in it");
-    const who = new Map<string, string>();
-    for (const a of on) for (const n of this.names(a)) who.set(n.toLowerCase(), a);
+    const who = this.byName(on);
     return list.slice(0, MAX_ALERTS).flatMap((x: Partial<core.ContactAlert> & { to?: unknown } | null) => {
       const agentId = who.get(String(x?.to ?? "").trim().toLowerCase());
       return x && agentId ? [{ agentId, alert: { kind: x.kind!, from: x.from!, chat: x.chat!, count: x.count! } }] : []; // the brain refuses what makes no sense
     });
+  }
+
+  /**
+   * Phones and what is unread on each. A chat's mark means nothing on another phone, so there is
+   * no telling which phones share a group: all groups of one service count as one here, and
+   * whoever is in any of them answers one after the other instead of all at once.
+   */
+  private fromPhones(phones: unknown[], on: string[], i: number): Array<{ agentId: string; alert: core.ContactAlert }> {
+    const who = this.byName(on), out = new Map<string, { agentId: string; alert: core.ContactAlert & { messages: number } }>();
+    type Phone = { who?: unknown; chats?: unknown } | null;
+    type Chat = { chat?: unknown; group?: unknown; from?: unknown; unread?: unknown; n?: unknown } | null;
+    for (const p of phones.slice(0, MAX_ALERTS) as Phone[]) {
+      const agentId = typeof p?.who === "string" ? who.get(p.who.trim().toLowerCase()) : undefined;
+      if (!agentId || !Array.isArray(p!.chats)) continue;
+      for (const c of p!.chats.slice(0, 100) as Chat[]) {
+        if (typeof c?.chat !== "string" || !c.chat || c.chat.length > 60 || !Number.isSafeInteger(c.n) || (c.n as number) < 1) continue;
+        const n = c.n as number, unread = Number.isSafeInteger(c.unread) && (c.unread as number) > 0 ? (c.unread as number) : 1;
+        const mark = `${agentId}\n${i}\n${c.chat}`, last = this.unread.get(mark);
+        const came = !last ? unread : n <= last.n ? 0 : unread > last.unread ? unread - last.unread : unread;
+        this.unread.set(mark, { n, unread });
+        const kind = c.group === true ? "group" : "text", chat = kind === "group" ? `phones:${i}:groups` : `phones:${i}:${c.chat}`, key = `${agentId}\n${chat}`;
+        const from: core.ContactFrom = c.from === "mayor" || c.from === "owner" ? "owner" : c.from === "citizen" ? "citizen" : "visitor", a = out.get(key)?.alert;
+        out.set(key, { agentId, alert: { kind, chat, count: Math.max(n, a?.count ?? 0), messages: came + (a?.messages ?? 0), from: a && core.CONTACT_FROM.indexOf(a.from) > core.CONTACT_FROM.indexOf(from) ? a.from : from } });
+      }
+    }
+    for (const k of this.unread.keys()) { if (this.unread.size <= MAX_EVENTS_SEEN) break; this.unread.delete(k); }
+    return [...out.values()].map((x) => ({ ...x, alert: { ...x.alert, messages: Math.max(1, x.alert.messages) } }));
   }
 
   /** Things that happened. Each one is passed on once, and only to ask whose own trigger it matches. */
@@ -176,6 +209,7 @@ export class ContactWatch {
     return [...latest.values()];
   }
 
+  private byName(on: string[]): Map<string, string> { return new Map(on.flatMap((a) => this.names(a).map((n) => [n.toLowerCase(), a] as const))); }
   private names(agentId: string): string[] { return [agentId, this.o.nameOf?.(agentId)?.trim()].filter((n): n is string => !!n); }
 }
 
@@ -197,10 +231,12 @@ async function get(s: AlertSource): Promise<string> {
   let u: URL;
   try { u = new URL(String(s.url)); } catch { throw new SourceError("needs a url or a file"); }
   if (u.protocol !== "https:" && !(u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname))) throw new SourceError("only https, or http on this computer");
+  const method = s.method ?? "GET";
+  if (method !== "GET" && method !== "POST") throw new SourceError("method is GET or POST");
   const token = s.tokenEnv ? process.env[s.tokenEnv] : undefined;
   if (s.tokenEnv && !token) throw new SourceError(`the environment variable ${s.tokenEnv} is not set`);
   // A redirect could carry the token somewhere else, so there are none.
-  const r = await fetch(u, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+  const r = await fetch(u, { method, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) } });
   if (!r.ok) throw new SourceError(`answered ${r.status}`);
   let size = 0; const parts: Uint8Array[] = [];
   for await (const p of r.body as unknown as AsyncIterable<Uint8Array>) { if ((size += p.length) > MAX_BYTES) throw new SourceError("too big"); parts.push(p); }

@@ -75,12 +75,22 @@ const MAX_TURN_MS = 30 * 60_000;
 const HOLD_MS = 60_000;
 /** A gateway that takes in new settings refuses work for a moment too, and is soon back. */
 const BRIEF_HOLD_MS = 10_000;
-const BRIEF = /gateway is temporarily (?:unavailable|paused)/i;
+const BRIEF = /gateway is temporarily (?:unavailable|paused)|runtime replacement is in progress|retry after the plugin reload/i;
 /** Did a stop or restart cut the turn off? Nobody's fault, so never a failure. Refused calls carry the code; a run's own result only has the words. */
 const cutOff = (err: unknown): boolean => {
-  const e = err as { code?: unknown; retryable?: unknown; message?: unknown } | null;
-  return (e?.code === "UNAVAILABLE" && e.retryable === true) || /during gateway restart|aborted for restart|request entry is closed|gateway is (?:closing|shutting down|restarting|temporarily)/i.test(typeof err === "string" ? err : String(e?.message ?? ""));
+  const e = err as { code?: unknown; retryable?: unknown; message?: unknown } | null, words = typeof err === "string" ? err : String(e?.message ?? "");
+  return (e?.code === "UNAVAILABLE" && e.retryable === true) || /during gateway restart|aborted for restart|request entry is closed|gateway is (?:closing|shutting down|restarting)/i.test(words) || BRIEF.test(words);
 };
+/**
+ * Before 2026.12.3 a turn that a plugin starts belongs to the agent's main chat, so Stop there ends it too
+ * (openclaw#211855). That is the owner's doing and no failure, but only so often in a row: a turn that is
+ * aborted every time is broken. The same goes for a wake that meets OpenClaw picking that conversation up
+ * again after a restart ("changed while starting work. Retry.").
+ */
+const STOPPED = /^(?:agent run )?aborted$|was withdrawn before its turn started|changed while starting work/i;
+const STOPS_IN_A_ROW = 3;
+/** After a Stop, leave that agent alone this long. What it was woken for still waits. */
+const STOP_REST_MS = 60_000;
 /** Agents that one pulse may wake because someone reached out or is with them. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
 /** A turn that never reported its end stops counting as running after this. */
@@ -93,8 +103,13 @@ const fields = (f: Record<string, unknown>) => `[xanima] ${JSON.stringify(f)}`;
 // One pulse per process: OpenClaw can run register() again for a new runtime generation, and
 // the newest one takes over instead of adding a second.
 const PULSE = Symbol.for("xanima.selfWakePulse");
-type Shared = { timer: NodeJS.Timeout | null; owner: SelfWaker | null };
-const shared = (): Shared => { const g = globalThis as unknown as Record<symbol, Shared | undefined>; return (g[PULSE] ??= { timer: null, owner: null }); };
+type Shared = {
+  timer: NodeJS.Timeout | null; owner: SelfWaker | null;
+  /** Turns running right now, by agent and conversation: nobody is woken in the middle of one. A chat turn can run in another registration than the one with the pulse (2026.11 does that), so this is the process's too. */
+  inTurn: Map<string, number>;
+};
+const turnKey = (agentId: string, sessionKey: string | undefined): string => `${agentId}\n${sessionKey ?? ""}`;
+const shared = (): Shared => { const g = globalThis as unknown as Record<symbol, Shared | undefined>; return (g[PULSE] ??= { timer: null, owner: null, inTurn: new Map() }); };
 
 export class SelfWaker {
   private next = 0;
@@ -103,8 +118,6 @@ export class SelfWaker {
   private holdUntil = 0;
   private warnedNoRuntime = false;
   private readonly lastTurn = new Map<string, number>();
-  /** Turns running right now, by agent: nobody is woken in the middle of one. */
-  private readonly inTurn = new Map<string, number>();
   /** Agents with something new waiting: asked first. */
   private readonly called = new Set<string>();
   /** One carrying at a time, so nobody hears things twice or out of order. */
@@ -112,6 +125,8 @@ export class SelfWaker {
   /** When each was last woken: who has waited longest speaks next. */
   private readonly lastWoke = new Map<string, number>();
   private wokeCount = 0;
+  /** Stopped by the owner, or by a restart: how often in a row, and when they may be woken again. */
+  private readonly halted = new Map<string, { n: number; until: number }>();
   /** Group chats and hangouts being answered now. The others in them wait, so each one reads what was said before it. */
   private readonly busyChats = new Map<string, number>();
   constructor(private readonly o: SelfWakerOptions) {}
@@ -133,6 +148,7 @@ export class SelfWaker {
     if (s.timer) clearInterval(s.timer);
     s.timer = null;
     s.owner = null;
+    s.inTurn.clear(); // the gateway is closing: whatever ran is over, and may never say so
   }
 
   /** Ask each agent in turn, starting after the one woken last, until one wakes. Never throws. */
@@ -154,7 +170,7 @@ export class SelfWaker {
       const reached = new Set<string>();
       this.reached = reached;
       for (const agentId of [...turns.filter((a) => this.called.has(a)), ...turns.filter((a) => !this.called.has(a))]) {
-        if (Date.now() - (this.inTurn.get(agentId) ?? -Infinity) < TURN_STALE_MS) continue;
+        if (this.isBusy(agentId)) continue;
         const c = await this.claim(agentId);
         if (c?.out) for (const a of await this.carry(agentId)) reached.add(a);
         if (!c?.wake) continue;
@@ -210,7 +226,7 @@ export class SelfWaker {
       for (const agentId of agentIds.sort((a, b) => (this.lastWoke.get(a) ?? 0) - (this.lastWoke.get(b) ?? 0))) {
         const rt = this.o.runtime();
         if (this.stopped || shared().owner !== this || Date.now() < this.holdUntil || !rt?.run || !this.o.isOn(agentId)) return;
-        if (Date.now() - (this.inTurn.get(agentId) ?? -Infinity) < TURN_STALE_MS) { this.called.add(agentId); continue; }
+        if (this.isBusy(agentId)) { this.called.add(agentId); continue; }
         const c = await this.claim(agentId);
         if (c?.wake) void this.turn(rt, agentId, c.wake);
         if (c?.out) void this.carry(agentId).then((r) => { if (r.length) return this.nudge(r); });
@@ -223,7 +239,12 @@ export class SelfWaker {
     const chats = wake.chats ?? [];
     this.lastWoke.set(agentId, ++this.wokeCount);
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
-    if (r.interrupted) this.holdUntil = Date.now() + (BRIEF.test(r.error ?? "") ? BRIEF_HOLD_MS : HOLD_MS);
+    // A turn that was cut off may never say that it ended.
+    shared().inTurn.delete(turnKey(agentId, selfWakeSessionKey(agentId, wake.session)));
+    const halts = !r.ok && !r.interrupted && STOPPED.test(r.error ?? "") ? (this.halted.get(agentId)?.n ?? 0) + 1 : 0;
+    if (!halts) this.halted.delete(agentId); else this.halted.set(agentId, { n: halts, until: Date.now() + STOP_REST_MS });
+    if (halts && halts < STOPS_IN_A_ROW) r.interrupted = true;
+    else if (r.interrupted) this.holdUntil = Date.now() + (BRIEF.test(r.error ?? "") ? BRIEF_HOLD_MS : HOLD_MS);
     // What they were woken for is waiting again: ask them first when they are next allowed.
     if (!r.ok && wake.kind === "contact") this.called.add(agentId);
     let heard: string[] = [];
@@ -250,12 +271,15 @@ export class SelfWaker {
     return { ok: false, interrupted: true, error: "still running after 30 minutes; left to finish by itself" };
   }
 
+  /** In a turn, or stopped a moment ago. */
+  private isBusy(agentId: string): boolean { return [...shared().inTurn].some(([k, at]) => k.startsWith(`${agentId}\n`) && Date.now() - at < TURN_STALE_MS) || Date.now() < (this.halted.get(agentId)?.until ?? 0); }
+
   /** before_prompt_build: a turn of any kind is starting. */
-  turnStarted(agentId: string): void { this.inTurn.set(agentId, Date.now()); }
+  turnStarted(agentId: string, sessionKey: string | undefined): void { shared().inTurn.set(turnKey(agentId, sessionKey), Date.now()); }
 
   /** agent_end: a real turn after an hour of quiet is "<name> is back" for whoever asked to be woken then. */
   async noteTurn(agentId: string, ctx: { sessionKey?: string; trigger?: string } | undefined): Promise<void> {
-    this.inTurn.delete(agentId);
+    shared().inTurn.delete(turnKey(agentId, ctx?.sessionKey));
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
     const now = Date.now(), last = this.lastTurn.get(agentId);
     this.lastTurn.set(agentId, now);
@@ -314,7 +338,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
   };
   return {
     claim: (a, busyChats) => json(a, { action: "claim", ...(busyChats.length ? { busy_chats: busyChats } : {}) }),
-    contact: async (a, c) => (await json<{ recorded?: boolean }>(a, { action: "contact", kind: c.kind, from: c.from, chat: c.chat, count: c.count }))?.recorded ?? null,
+    contact: async (a, c) => (await json<{ recorded?: boolean }>(a, { action: "contact", kind: c.kind, from: c.from, chat: c.chat, count: c.count, ...(c.messages ? { messages: c.messages } : {}) }))?.recorded ?? null,
     finish: (a, id, r) => json(a, { action: "finish", wake_id: id, ok: r.ok, ...(r.text ? { text: r.text.slice(0, 2000) } : {}), ...(r.error ? { error: r.error.slice(0, 200) } : {}), ...(r.interrupted ? { interrupted: true } : {}) }),
     together: {
       take: async (a) => (await json<{ messages?: core.MeetOut[] }>(a, { action: "together_out" }))?.messages ?? null,
@@ -364,8 +388,8 @@ export function registerSelfWake(api: HostApi, o: {
   });
   api.on("gateway_start", () => { waker.arm(); });
   api.on("gateway_stop", () => { waker.disarm(); });
-  api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { waker.turnStarted(o.resolveAgentId(ctx)); });
-  api.on("agent_end", (_e, ctx: { sessionKey?: string; trigger?: string }) => { void waker.noteTurn(o.resolveAgentId(ctx), ctx); });
+  api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { waker.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
+  api.on("agent_end", (_e, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? waker).noteTurn(o.resolveAgentId(ctx), ctx); });
   // `restart` keeps the pulse: a citizen alone has no next turn to re-arm it, and a new
   // generation takes it over in arm(). Every other reason means the plugin is going away.
   api.lifecycle.registerRuntimeLifecycle({ id: "xanima-self-wake", description: "xanima self-wake pulse", cleanup: ({ reason }) => { if (reason !== "restart") waker.disarm(); } });

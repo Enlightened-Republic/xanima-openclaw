@@ -1,7 +1,8 @@
 // A model that costs nothing: an OpenAI-compatible server that answers from a few canned lines.
 // labmoss acts, labfern lets things pass, whoever is woken by their phone runs the command they
 // were given to look at it, whoever is asked along says yes, whoever is told "Set this: {…}" makes that trigger, and every request is written to MODEL_LOG.
-// MODEL_MODE=broken refuses every request; MODEL_MODE=slow takes 20 seconds to answer.
+// MODEL_MODE=broken refuses every request; MODEL_MODE=slow takes 20 seconds to answer, and so does
+// "take your time" in what it is asked, for 8 seconds.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 
@@ -18,9 +19,10 @@ createServer((req, res) => {
     appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow") await new Promise((r) => setTimeout(r, 20_000));
+    if (/take your time/i.test(now.join("\n"))) await new Promise((r) => setTimeout(r, 8000));
     // Woken by a text or an @: look first, then say so.
     const last = body.messages.at(-1), call = body.messages.findLastIndex((m) => m.role === "user" && text(m).includes("You haven't read it yet"));
-    const look = call >= 0 && body.messages.slice(call + 1).every((m) => m.role === "user") ? /`([^`]+)`/.exec(text(body.messages[call]))?.[1] : null;
+    const look = call >= 0 && body.messages.slice(call + 1).every((m) => m.role === "user") ? /`([^`]+)`/.exec(text(body.messages[call]))?.[1].replace(/\\+"/g, '"') : null; // a wake that was cut off comes back quoted, with backslashes
     const has = (name) => (body.tools ?? []).some((t) => t.function.name === name);
     // Asked along: say yes with the tool. Out with someone: chat, and after a few lines labfern goes home.
     const ask = /asks you along[^]*?plan_id: "([0-9a-f]{8})"/.exec(now.join("\n"))?.[1], out = /You're with|From here on you're together/.test(now.join("\n")) && /plan_id: "([0-9a-f]{8})"/.exec(now.join("\n"))?.[1];

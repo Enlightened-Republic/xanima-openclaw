@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|own|together|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|phone|own|together|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -56,6 +56,8 @@ const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "insp
   } } } },
 });
 const file = join(state, "openclaw.json"), save = (c) => writeFileSync(file, JSON.stringify(c, null, 2));
+/** Save and wait until the gateway runs on it: whoever is woken in the middle of that is asked again a minute later. */
+const settle = async (g, c) => { const n = g.out.split("hot reload applied").length; save(c); await until("the new settings", 20, () => g.out.split("hot reload applied").length > n); await sleep(1500); };
 const oc = (...a) => [OPENCLAW, "--profile", "xanimalab", ...a];
 
 const kids = new Set();
@@ -81,7 +83,7 @@ const chat = async (agent, message) => { const sessionKey = `agent:${agent}:main
 const results = [];
 const check = (name, ok, note = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${note ? `\n      ${note}` : ""}`); };
 const before = fingerprint();
-const model = start([join(HERE, "pretend-model.mjs")]);
+let model = start([join(HERE, "pretend-model.mjs")]);
 try {
   console.log(`${VERSION} · lab folder ${root}\n`);
 
@@ -115,12 +117,11 @@ try {
   await chat("labmoss", "/selfwake start");
   check("/selfwake start brings them back", !!await until("back", 15, () => AGENTS.some((a) => wakes(a).some((x) => x.at > at + 8000))));
 
-  save(config({ enabled: false, unlimited: AGENTS }));
-  await sleep(4000);
+  await settle(g, config({ enabled: false, unlimited: AGENTS }));
   const off = Date.now();
   await sleep(6000);
   check("turning it off in the config file works without a restart", AGENTS.every((a) => wakes(a).every((x) => x.at <= off)));
-  save(config({ enabled: true, unlimited: AGENTS }));
+  await settle(g, config({ enabled: true, unlimited: AGENTS }));
   check("and turning it back on does too", !!await until("on again", 20, () => AGENTS.some((a) => wakes(a).some((x) => x.at > off + 6000))));
   await stop(g);
 
@@ -148,7 +149,8 @@ try {
   const cmd = `\`"${process.execPath}" "${join(HERE, "pretend-town.mjs")}" open\``;
   const LIMIT = 6, contact = (enabled, caps = { unlimited: AGENTS }) => ({ enabled: true, ...caps, contact: { enabled, alerts: [{ url: `${town}/alerts`, tokenEnv: "LAB_PHONE" }], feeds: [{ url: `${town}/feed` }], feedDelayMinutes: 0.05, chatTextsPerHour: LIMIT, howToCheck: { phone: `Your phone: ${cmd}`, feed: `The feed: ${cmd}` } } });
   let from = Date.now();
-  const called = (a) => wakes(a).filter((x) => x.at > from), done = (a) => called(a).filter((x) => x.status !== "started"), mark = async () => { await until("quiet", 20, () => AGENTS.every((a) => wakes(a).every((x) => x.status !== "started"))); from = Date.now(); };
+  /** Without the ones a change of settings cut off: those come again a minute later. */
+  const called = (a) => wakes(a).filter((x) => x.at > from && x.status !== "lost"), done = (a) => called(a).filter((x) => x.status !== "started"), mark = async () => { await until("quiet", 20, () => AGENTS.every((a) => wakes(a).every((x) => x.status !== "started"))); from = Date.now(); };
   const opened = async (who, chat) => (await tell("/seen")).seen.filter((s) => s.who === who && s.chat === chat).length;
   g = await gateway(contact(false), { LAB_PHONE: "lab-phone", TOWN: town }, null);
   await mark();
@@ -156,8 +158,8 @@ try {
   await sleep(4000);
   check("contact off: a text wakes nobody, and the phones are never asked", AGENTS.every((a) => !called(a).length) && (await tell("/seen")).asked === 0);
 
-  save(config(contact(true), null));
-  const got = await until("the text", 30, async () => done("labmoss").length && await opened("labmoss", "c1"));
+  await settle(g, config(contact(true), null));
+  const got = await until("the text", 100, async () => done("labmoss").length && await opened("labmoss", "c1"));
   await sleep(4000);
   check("one citizen texts the other, who wakes with no heartbeat and opens it themselves, once", !!got && called("labmoss").length === 1 && !called("labfern").length, `woke for: ${called("labmoss").map((x) => `${x.reason} (${x.status}${x.error ? `: ${x.error}` : ""})`).join(", ")}`);
   const buzz = since().map((c) => /Your phone buzzed[^]*?say so\./.exec(c.prompt)?.[0]).filter(Boolean); // the wake itself, without the memory in front of it
@@ -186,8 +188,7 @@ try {
   await sleep(4000);
   check("twenty @s from a visitor wake them three times and no more", called("labfern").length === 3 && !called("labmoss").length, `${called("labfern").length} wakes`);
 
-  save(config(contact(true, { dailyMax: 1000 }), null));
-  await sleep(3000);
+  await settle(g, config(contact(true, { dailyMax: 1000 }), null));
   await mark();
   await tell("/chatty", { on: true });
   await tell("/send", { chat: "c2", members: AGENTS, from: "labfern" });
@@ -195,8 +196,7 @@ try {
   for (let same = 0; same < 6;) { await sleep(2000); const now = (await tell("/seen")).chats.c2; same = now === size ? same + 1 : 0; size = now; }
   check("two who are not unlimited and always write back: the chat takes a breather", size >= LIMIT * 2 - 1 && size <= LIMIT * 2 + 1, `${size} texts, then quiet (each may get ${LIMIT} an hour in this lab)`);
 
-  save(config(contact(true), null));
-  await sleep(3000);
+  await settle(g, config(contact(true), null));
   await tell("/send", { chat: "c4", members: AGENTS, from: "labfern" });
   const long = async () => (await tell("/seen")).chats.c4;
   await until("a long talk", 60, async () => await long() > LIMIT * 4);
@@ -215,6 +215,73 @@ try {
   await chat("labmoss", "/selfwake start");
   check("/selfwake stop halts all of it, even for the owner's own text, and start brings it back", none && !!await until("back", 15, () => done("labmoss").length));
   await stop(g); await stop(svc);
+  }
+  if (part("phone")) {
+  // The way a first real try would go: one citizen switched on, a phone service with one key for every
+  // phone, and its address and key in the profile's own .env file, never in the config.
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const svc = start([join(HERE, "pretend-town.mjs"), "serve"], { PORT: String(tp) });
+  const tell = (path, body) => fetch(town + path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then((r) => r.json());
+  await until("the town", 10, () => tell("/seen").catch(() => null));
+  const secrets = join(state, ".env");
+  writeFileSync(secrets, `LAB_PHONES_URL=${town}/phones\nLAB_PHONES_KEY=lab-phone\n`);
+  const one = { enabled: true, agents: ["labmoss"], unlimited: ["labmoss"], contact: { enabled: true, ownerName: "Sam", alerts: [{ url: "${LAB_PHONES_URL}", method: "POST", tokenEnv: "LAB_PHONES_KEY" }], howToCheck: { phone: `Your phone: \`"${process.execPath}" "${join(HERE, "pretend-town.mjs")}" open\`` } } };
+  g = await gateway(one, { TOWN: town }, null);
+  let from = Date.now();
+  const called = () => wakes("labmoss").filter((x) => x.at >= from), done = () => called().filter((x) => x.status !== "started"), mark = async () => { await until("quiet", 30, () => wakes("labmoss").every((x) => x.status !== "started")); from = Date.now(); };
+  const reads = async (chat) => (await tell("/seen")).seen.filter((s) => s.who === "labmoss" && s.chat === chat);
+  const send = (chat, over = {}) => tell("/send", { chat, members: AGENTS, from: "labfern", ...over });
+  const texted = Date.now();
+  await send("p1");
+  await tell("/send", { chat: "p2", members: AGENTS, from: "labmoss" }); // labfern has one waiting as well
+  await until("the text", 30, async () => done().length && (await reads("p1")).length);
+  await sleep(4000);
+  check("a text on a real-style phone wakes the one citizen that is on, once, and they open it", called().length === 1 && (await reads("p1")).length === 1, `${called()[0]?.reason}, ${called()[0]?.at - texted} ms after the text (it looks every second here)`);
+  check("the other citizen has a text waiting too and is left alone", !wakes("labfern").length && !(await tell("/seen")).seen.some((s) => s.who === "labfern") && !sql("labfern", "SELECT * FROM inner_wake_contacts").length);
+
+  await mark();
+  const asked1 = asked().length;
+  start(oc("gateway", "call", "chat.send", "--params", JSON.stringify({ sessionKey: "agent:labmoss:main", message: "Take your time with this one.", idempotencyKey: randomUUID() }), "--url", `ws://127.0.0.1:${gw}`, "--token", "lab-only", "--json")); // not waited for: it can take as long as the turn
+  await until("busy", 30, () => asked().slice(asked1).some((c) => /take your time/i.test(c.prompt)));
+  const busy = Date.now();
+  await send("p3");
+  await until("after", 40, async () => done().length && (await reads("p3")).length);
+  check("a text while they are busy waits until they are done, and is not lost", called().length === 1 && called()[0].at - busy > 5000, `woke ${called()[0]?.at - busy} ms after the text`);
+
+  await mark();
+  for (let i = 0; i < 3; i++) { await send("p4"); await sleep(300); }
+  await until("three", 30, async () => done().length && (await tell("/open", { who: "nobody" })) && !(await fetch(`${town}/phones`, { method: "POST", headers: { authorization: "Bearer lab-phone" } }).then((r) => r.json())).phones.some((p) => p.who === "labmoss"));
+  await sleep(4000);
+  check("three texts in a row are all read, in one or two wakes and not one each", called().length >= 1 && called().length <= 2 && (await reads("p4")).length >= 1, `${called().length} wake(s)`);
+
+  await mark();
+  await tell("/send", { chat: "p5", members: ["labmoss"], from: "Sam", as: "owner" });
+  await until("the owner", 30, () => done().length);
+  check("the owner's own text says it is theirs", /Sam/.test(called()[0]?.reason ?? ""), called()[0]?.reason);
+
+  await stop(model);
+  const slow = start([join(HERE, "pretend-model.mjs")], { MODEL_MODE: "slow" });
+  await mark();
+  await send("p6");
+  await until("mid-turn", 30, () => called().some((x) => x.status === "started" && Date.now() - x.at > 2000));
+  await stop(g); await stop(slow);
+  model = start([join(HERE, "pretend-model.mjs")]);
+  g = await gateway(one, { TOWN: town }, null);
+  await until("after the restart", 90, async () => (await reads("p6")).length);
+  await sleep(4000);
+  const p6 = called();
+  // 2026.11 picks the cut-off turn up by itself, 2026.12 leaves it to the next wake. Either way it is read.
+  check("a restart in the middle: the text is still read, once, and it is no failure", (await reads("p6")).length === 1 && p6[0]?.status === "lost" && p6.every((x) => x.status !== "failed"), `${p6.map((x) => x.status).join(", ")}, read ${(await reads("p6")).length} time(s)`);
+
+  await send("p7", { from: "labfern" });
+  await chat("labmoss", "/selfwake stop");
+  await mark();
+  await send("p7");
+  await sleep(5000);
+  check("/selfwake stop stops all of it", !called().length);
+  const brain = JSON.stringify(sql("labmoss", "SELECT * FROM inner_wake_contacts"));
+  check("the key and the address are in no brain, log or prompt", ![g.out, brain, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-phone") || t.includes(`${town}/phones`)));
+  await stop(g); await stop(svc); rmSync(secrets);
   }
   if (part("own")) {
   // Mail, their own triggers, and where they left off. New brains at their real pace again.
@@ -327,12 +394,21 @@ try {
   g = await gateway({ enabled: true, agents: ["labmoss"], unlimited: ["*"] });
   const again = await until("awake again", 30, () => mine().length > 1);
   check("a restart in the middle of a turn is not a failure, and they wake again afterwards", cut?.status === "lost" && !trips?.failures && !trips?.paused_at && !!again, `the turn that was cut off: ${cut?.status} (${cut?.error})`);
+
+  // Before 2026.12.3 Stop in the main chat also ends a turn this plugin started, even with the main chat idle.
+  const running = () => mine().findLast((x) => x.status === "started" && Date.now() - x.at > 2500);
+  const mid = await until("mid-turn", 150, running);
+  call("sessions.abort", { key: "agent:labmoss:main" });
+  const ended = await until("the end of it", 40, () => mine().find((x) => x.id === mid?.id && x.status !== "started"));
+  await sleep(1000);
+  const after = sql("labmoss", "SELECT failures, paused_at FROM inner_wake_state")[0];
+  check("Stop in the main chat while they are awake is never counted as a failure", !!mid && ["lost", "acted"].includes(ended?.status) && !after?.failures && !after?.paused_at, ended?.status === "lost" ? "it ended their turn as well" : "their own turn went on");
   await stop(g); await stop(slow);
 
   const broken = start([join(HERE, "pretend-model.mjs")], { MODEL_MODE: "broken" });
   const c2 = Date.now();
   g = await gateway({ enabled: true, agents: ["labmoss"], unlimited: ["*"] });
-  const paused = await until("breaker", 60, () => sql("labmoss", "SELECT * FROM inner_wake_state")[0]?.paused_at);
+  const paused = await until("breaker", 150, () => sql("labmoss", "SELECT * FROM inner_wake_state")[0]?.paused_at);
   await sleep(4000);
   const failed = wakes("labmoss").filter((x) => x.at > c2);
   check("three failed turns in a row stop even an unlimited citizen", !!paused && failed.length === 3 && failed.every((x) => x.status === "failed"), [sql("labmoss", "SELECT paused_reason FROM inner_wake_state")[0]?.paused_reason, ...mine().map((x) => `${x.at > c2 ? "" : "(before) "}${x.status}: ${x.error}`)].join("\n      "));

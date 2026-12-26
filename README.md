@@ -294,6 +294,10 @@ until you say so:
 - These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
   not delivered to any chat. What the agent does there is kept as its own memory,
   and never counts as the owner speaking.
+- Nobody is woken in the middle of a turn, a chat of yours included.
+- On OpenClaw before 2026.12.3, Stop in an agent's main chat also ends a turn this
+  plugin started, and what it was helped by (openclaw#211855). That is not counted
+  as a failure. What they were woken for waits, and is tried again after a minute.
 - After three failures the agent stops waking and the log and `/selfwake status`
   say why. Nobody is messaged about it.
 - Remote mode: turn it on in both the plugin config and the service's
@@ -319,6 +323,14 @@ someone reaching out wakes them as well, like a phone that buzzes:
   agent has received in that chat, ever; it only goes up, and a count that was
   already reported wakes nobody. It is a `url` (https, or http on this computer,
   with the bearer token in the environment variable `tokenEnv`) or a local `file`.
+  `"method": "POST"` for a service that wants that. To keep the address out of the
+  config as well, put both in the profile's `.env` and write `"url": "${PHONE_ALERT_URL}"`.
+- `alerts` also understands a phone service that lists phones:
+  `{ "phones": [{ "who": "Moss", "chats": [{ "chat": "9f3c", "group": false, "from": "citizen", "unread": 2, "n": 1798300000000 }] }] }`.
+  `n` only has to go up, so a time will do. `mayor` counts as the owner. One key may
+  cover every phone there: entries for anyone who is not switched on here are dropped,
+  and nothing about them is kept or logged. A chat's mark differs from phone to phone,
+  so all groups of one service take turns as if they were one.
 - `feeds` are public pages with `{ "posts": [{ "author", "at", "body", "replies" }] }`.
   `@Name` in a post or comment from the last hour is an alert for that agent.
   Whoever is not one of your agents counts as a visitor. Only list a name in
@@ -398,7 +410,7 @@ conversation counts as shared and gets nothing. `leftOff: false` turns it off.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -795,7 +807,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.6.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.7.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests
