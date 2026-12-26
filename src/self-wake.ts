@@ -10,7 +10,11 @@
 //     2026.11.3 and 2026.12.21: the agent's normal tools are there, message_received does
 //     not fire, and hooks see trigger "user".
 //   - Never the owner speaking: identity-provenance.ts reads this session as reflection.
-//   - At most one agent is woken per pulse, so a full house does not start at once.
+//   - At most one agent is woken per pulse by a want, so a full house does not start at once.
+//   - Plans and hangouts (xanima-core's inner-together): every agent has its own brain, so this
+//     carries what they send each other. When one has spoken the next is asked right away, not at
+//     the next pulse: a hangout goes as fast as the model answers. Each hangout is one
+//     conversation per agent, `agent:<id>:xanima-together:<plan>`.
 //
 // The brain decides (rest, quiet, daily cap, breaker), so local mode and the brain service
 // behave the same: only the WakeStore differs.
@@ -20,7 +24,7 @@ import { ContactWatch } from "./contact.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 
-export const selfWakeSessionKey = (agentId: string): string => `agent:${agentId}:${SELF_WAKE_SESSION}`;
+export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
 
 type Awaitable<T> = T | Promise<T>;
 /** Where the wake decisions live: this process's brains, or the brain service. null = could not be asked. */
@@ -28,7 +32,13 @@ export interface WakeStore {
   claim(agentId: string, busyChats: string[]): Awaitable<core.WakeClaim | null>;
   /** Someone reached out. true = news to that brain, null = could not be asked. */
   contact(agentId: string, a: core.ContactAlert): Awaitable<boolean | null>;
-  finish(agentId: string, wakeId: string, r: core.FinishInput): Awaitable<{ outcome?: string; paused?: boolean; pausedReason?: string } | null>;
+  finish(agentId: string, wakeId: string, r: core.FinishInput): Awaitable<{ outcome?: string; paused?: boolean; pausedReason?: string; out?: number } | null>;
+  /** What agents send each other about plans and in hangouts. null = could not be asked. */
+  together: {
+    take(agentId: string): Awaitable<core.MeetOut[] | null>;
+    deliver(agentId: string, m: core.MeetIn): Awaitable<boolean | null>;
+    sent(agentId: string, ids: string[], lost: boolean): Awaitable<unknown>;
+  };
   /** Something happened. How many of their triggers it set off, or null when the brain could not be asked. */
   signal(agentId: string, event: string): Awaitable<number | null>;
   leftOff: LeftOffStore;
@@ -71,7 +81,7 @@ const cutOff = (err: unknown): boolean => {
   const e = err as { code?: unknown; retryable?: unknown; message?: unknown } | null;
   return (e?.code === "UNAVAILABLE" && e.retryable === true) || /during gateway restart|aborted for restart|request entry is closed|gateway is (?:closing|shutting down|restarting|temporarily)/i.test(typeof err === "string" ? err : String(e?.message ?? ""));
 };
-/** Agents that one pulse may wake because someone reached out. A want still wakes one at a time. */
+/** Agents that one pulse may wake because someone reached out or is with them. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
 /** A turn that never reported its end stops counting as running after this. */
 const TURN_STALE_MS = 10 * 60_000;
@@ -97,7 +107,12 @@ export class SelfWaker {
   private readonly inTurn = new Map<string, number>();
   /** Agents with something new waiting: asked first. */
   private readonly called = new Set<string>();
-  /** Group chats being answered now. The others in them wait, so each one reads what was said before it. */
+  /** One carrying at a time, so nobody hears things twice or out of order. */
+  private carrying: Promise<unknown> = Promise.resolve();
+  /** When each was last woken: who has waited longest speaks next. */
+  private readonly lastWoke = new Map<string, number>();
+  private wokeCount = 0;
+  /** Group chats and hangouts being answered now. The others in them wait, so each one reads what was said before it. */
   private readonly busyChats = new Map<string, number>();
   constructor(private readonly o: SelfWakerOptions) {}
 
@@ -136,39 +151,97 @@ export class SelfWaker {
       for (const a of (await this.o.contact?.check()) ?? []) this.called.add(a);
       const turns = on.map((_, i) => on[(this.next + i) % on.length]!);
       let woken = 0;
+      const reached = new Set<string>();
+      this.reached = reached;
       for (const agentId of [...turns.filter((a) => this.called.has(a)), ...turns.filter((a) => !this.called.has(a))]) {
         if (Date.now() - (this.inTurn.get(agentId) ?? -Infinity) < TURN_STALE_MS) continue;
-        const c = await this.o.store.claim(agentId, [...this.busyChats.keys()]);
+        const c = await this.claim(agentId);
+        if (c?.out) for (const a of await this.carry(agentId)) reached.add(a);
         if (!c?.wake) continue;
-        const byContact = c.wake.kind === "contact";
+        const byContact = c.wake.kind === "contact" || c.wake.kind === "together";
         if (byContact) this.called.delete(agentId); else this.next = (on.indexOf(agentId) + 1) % on.length;
         void this.turn(rt, agentId, c.wake);
         if (!byContact || ++woken >= CONTACT_PER_PULSE) return;
       }
     } catch (err) {
       this.o.log.warn(fields({ op: "self_wake.pulse", outcome: "error", error: String(err) }));
-    } finally { this.busy = false; }
+    } finally {
+      this.busy = false;
+      const r = this.reached; this.reached = new Set();
+      if (r.size) void this.nudge([...r]);
+    }
+  }
+  private reached = new Set<string>();
+
+  /** Take what an agent has for others to them. Returns who got something. What can't be delivered now stays for the next pulse. */
+  private carry(from: string): Promise<string[]> {
+    const run = async (): Promise<string[]> => {
+      const got = new Set<string>(), t = this.o.store.together, all = this.o.agents(), called = (a: string) => [a, this.o.nameOf?.(a)].filter((n): n is string => !!n).map((n) => n.toLowerCase());
+      for (const m of (await t.take(from)) ?? []) {
+        const to = all.find((a) => a === m.to) ?? all.find((a) => a !== from && called(a).includes(m.to.toLowerCase()));
+        const ok = to && this.o.isOn(to) ? await t.deliver(to, { id: m.id, from, fromName: this.o.nameOf?.(from) ?? from, to: m.to, body: m.body }) : false;
+        if (ok === null) break;
+        // Asked someone who isn't here or can't be asked: say so. Anything else that isn't wanted any more is just dropped.
+        await t.sent(from, [m.id], !ok && (!to || m.body.kind === "ask"));
+        if (ok) got.add(to!); else if (!to || m.body.kind === "ask") got.add(from);
+      }
+      return [...got];
+    };
+    const p = this.carrying.then(run).catch((err: unknown) => { this.o.log.debug?.(fields({ op: "self_wake.carry", outcome: "error", error: String(err) })); return []; });
+    this.carrying = p;
+    return p;
+  }
+
+  /** Ask one brain, one question at a time: whoever is asked next already knows which chats are being answered. */
+  private claim(agentId: string): Promise<core.WakeClaim | null> {
+    const p = this.claiming.then(async () => {
+      const c = await this.o.store.claim(agentId, [...this.busyChats.keys()]);
+      for (const x of c?.wake?.chats ?? []) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
+      return c;
+    });
+    this.claiming = p.catch(() => null);
+    return p;
+  }
+  private claiming: Promise<unknown> = Promise.resolve();
+
+  /** Someone just said something to these agents: ask them now, whoever has waited longest first. */
+  private async nudge(agentIds: string[]): Promise<void> {
+    try {
+      for (const agentId of agentIds.sort((a, b) => (this.lastWoke.get(a) ?? 0) - (this.lastWoke.get(b) ?? 0))) {
+        const rt = this.o.runtime();
+        if (this.stopped || shared().owner !== this || Date.now() < this.holdUntil || !rt?.run || !this.o.isOn(agentId)) return;
+        if (Date.now() - (this.inTurn.get(agentId) ?? -Infinity) < TURN_STALE_MS) { this.called.add(agentId); continue; }
+        const c = await this.claim(agentId);
+        if (c?.wake) void this.turn(rt, agentId, c.wake);
+        if (c?.out) void this.carry(agentId).then((r) => { if (r.length) return this.nudge(r); });
+      }
+    } catch (err) { this.o.log.warn(fields({ op: "self_wake.nudge", outcome: "error", error: String(err) })); }
   }
 
   private async turn(rt: SubagentRuntime, agentId: string, wake: core.WakeOrder): Promise<void> {
     this.o.log.info(fields({ agentId, op: "self_wake", outcome: "woke", for: wake.reason, kind: wake.kind, urge: round(wake.urge), line: round(wake.line) }));
     const chats = wake.chats ?? [];
-    for (const x of chats) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
+    this.lastWoke.set(agentId, ++this.wokeCount);
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
-    for (const x of chats) { const n = (this.busyChats.get(x) ?? 1) - 1; if (n > 0) this.busyChats.set(x, n); else this.busyChats.delete(x); }
     if (r.interrupted) this.holdUntil = Date.now() + (BRIEF.test(r.error ?? "") ? BRIEF_HOLD_MS : HOLD_MS);
     // What they were woken for is waiting again: ask them first when they are next allowed.
     if (!r.ok && wake.kind === "contact") this.called.add(agentId);
+    let heard: string[] = [];
     try {
       const f = await this.o.store.finish(agentId, wake.id, r);
       this.o.log.info(fields({ agentId, op: "self_wake", outcome: f?.outcome ?? "not_reported", ...(r.error ? { error: r.error } : {}) }));
+      // Only once the others can hear what was said is it their turn.
+      if (f?.out) heard = await this.carry(agentId);
       if (f?.paused && !r.ok) this.o.log.warn(fields({ agentId, op: "self_wake.paused", outcome: "stopped", reason: f.pausedReason, note: `after fixing it: /selfwake start ${agentId}` }));
     } catch (err) {
       this.o.log.warn(fields({ agentId, op: "self_wake.finish", outcome: "error", error: String(err) }));
+    } finally {
+      for (const x of chats) { const n = (this.busyChats.get(x) ?? 1) - 1; if (n > 0) this.busyChats.set(x, n); else this.busyChats.delete(x); }
+      if (heard.length) void this.nudge(heard);
     }
   }
   private async run(rt: SubagentRuntime, agentId: string, wake: core.WakeOrder): Promise<core.FinishInput> {
-    const { runId } = await rt.run({ sessionKey: selfWakeSessionKey(agentId), message: wake.prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
+    const { runId } = await rt.run({ sessionKey: selfWakeSessionKey(agentId, wake.session), message: wake.prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
     for (const until = Date.now() + MAX_TURN_MS; Date.now() < until && !this.stopped;) {
       const r = await rt.waitForRun({ runId, timeoutMs: WAIT_MS });
       if (r.status === "error") return { ok: false, error: r.error || "the turn failed", interrupted: this.stopped || cutOff(r.error ?? "") };
@@ -186,6 +259,7 @@ export class SelfWaker {
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
     const now = Date.now(), last = this.lastTurn.get(agentId);
     this.lastTurn.set(agentId, now);
+    if (this.called.delete(agentId)) void this.nudge([agentId]); // they were spoken to while busy
     if (last !== undefined && now - last < BACK_AFTER_MS) return;
     const names = [...new Set([agentId, this.o.nameOf?.(agentId)].filter((n): n is string => !!n))];
     for (const other of this.o.agents()) {
@@ -210,7 +284,7 @@ export class SelfWaker {
       const s = await this.o.store.status(a);
       if (!s) { lines.push(`${a}: can't be read right now`); continue; }
       const last = s.recent.at(-1);
-      lines.push(`${a}: ${s.paused ? `stopped (${s.pausedReason})` : "on"}, ${s.last24h} wakes in 24h${s.dailyMax === null ? ", no cap" : ` of ${s.dailyMax}`}${last ? `, last for: ${last.reason} (${last.status})` : ""}${s.contacts?.length ? `, ${s.contacts.length} waiting for them` : ""}`);
+      lines.push(`${a}: ${s.paused ? `stopped (${s.pausedReason})` : "on"}, ${s.last24h} wakes in 24h${s.dailyMax === null ? ", no cap" : ` of ${s.dailyMax}`}${last ? `, last for: ${last.reason} (${last.status})` : ""}${s.contacts?.length ? `, ${s.contacts.length} waiting for them` : ""}${s.together?.length ? `, ${s.together.some((p) => p.state === "here") ? "out with someone" : `${s.together.length} plans`}` : ""}`);
     }
     return lines.join("\n");
   }
@@ -223,6 +297,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     claim: (a, busyChats) => core.claimWake(a, configFor(a), Date.now(), { busyChats }),
     contact: (a, c) => core.recordContact(a, configFor(a), c),
     finish: (a, id, r) => core.finishWake(a, configFor(a), id, r),
+    together: { take: (a) => core.takeOut(a, configFor(a)), deliver: (a, m) => core.deliverIn(a, configFor(a), m), sent: (a, ids, lost) => core.sentOut(a, configFor(a), ids, lost) },
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
     stop: (a, reason) => core.pauseWakes(a, reason),
@@ -241,6 +316,11 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
     claim: (a, busyChats) => json(a, { action: "claim", ...(busyChats.length ? { busy_chats: busyChats } : {}) }),
     contact: async (a, c) => (await json<{ recorded?: boolean }>(a, { action: "contact", kind: c.kind, from: c.from, chat: c.chat, count: c.count }))?.recorded ?? null,
     finish: (a, id, r) => json(a, { action: "finish", wake_id: id, ok: r.ok, ...(r.text ? { text: r.text.slice(0, 2000) } : {}), ...(r.error ? { error: r.error.slice(0, 200) } : {}), ...(r.interrupted ? { interrupted: true } : {}) }),
+    together: {
+      take: async (a) => (await json<{ messages?: core.MeetOut[] }>(a, { action: "together_out" }))?.messages ?? null,
+      deliver: async (a, message) => (await json<{ delivered?: boolean }>(a, { action: "together_in", message }))?.delivered ?? null,
+      sent: (a, ids, lost) => json(a, { action: "together_sent", ids, ...(lost ? { lost } : {}) }),
+    },
     signal: async (a, event) => (await json<{ matched?: number }>(a, { action: "signal", event }))?.matched ?? null,
     leftOff: {
       save: (a, i) => json(a, { action: "left_off", ...i }),

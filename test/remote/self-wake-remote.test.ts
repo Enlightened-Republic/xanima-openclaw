@@ -84,4 +84,22 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
     expect(next).toMatch(/where you left off/); expect(next).toMatch(/you said: .*half painted/);
     await m.fire("gateway_stop", {}, {});
   });
+
+  test("a plan and a hangout between two brains on the service: carried over, turn by turn, until one leaves", async () => {
+    woke.length = 0;
+    const m = await host({ selfWake: { enabled: true, pulseSeconds: 1 } });
+    const tool = (agent: string, args: object) => { const t = m.rec.tools.map((x: any) => (typeof x === "function" ? x({ agentId: agent, sessionKey: `agent:${agent}:main` }) : x)).flat().find((x: any) => x?.name === "brain_inner"); return t.execute("c1", args); };
+    const said = JSON.stringify(await tool("labmoss", { action: "invite", who: "labfern", what: "Movies" }));
+    const plan = /\[([0-9a-f]{8})\]/.exec(said)![1]!;
+    const mine = (a: string) => woke.filter((w) => w.sessionKey.startsWith(`agent:${a}:`));
+    for (let i = 0; i < 60 && !mine("labfern").length; i++) await sleep(100);
+    expect(mine("labfern")[0]!.message).toMatch(/labmoss asks you along: "Movies"/);
+    await tool("labfern", { action: "answer", plan_id: plan, yes: true });
+    // The mock host always answers "I'll let it pass.", so both go quiet at once and it ends by itself.
+    for (let i = 0; i < 80 && mine("labfern").length < 2; i++) await sleep(100);
+    await sleep(2500);
+    expect(mine("labmoss").at(-1)!.sessionKey).toBe(`agent:labmoss:xanima-together:${plan}`);
+    expect(mine("labfern").at(-1)!.message).toMatch(/labmoss is here.*labmoss says nothing/s);
+    const n = woke.length; await sleep(2000); expect(woke).toHaveLength(n);
+  }, 20_000);
 });

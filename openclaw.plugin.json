@@ -883,6 +883,15 @@
                           }
                         ],
                         "description": "Texts, group chats, @s and wall posts may wake them. Off unless true or enabled: true."
+                      },
+                      "together": {
+                        "type": "boolean",
+                        "description": "Agents can make plans together: everyone who says yes is woken at the time, and they spend it together until they are done. Default: on with selfWake."
+                      },
+                      "hangoutTurns": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "Turns each in one hangout for agents not in unlimited (default 20; unlimited ones have 200)."
                       }
                     }
                   }

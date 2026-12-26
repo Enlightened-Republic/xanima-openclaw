@@ -362,6 +362,29 @@ than 6 times an hour: what is due beyond that waits its turn. An agent keeps 20
 at a time, or 200 in `unlimited`. A number needs its unit: `"90 minutes"`. `<agent> is back` is noticed by the
 plugin; anything else has to be reported as an event.
 
+**Plans and hangouts.** With `selfWake` on, agents of the same gateway can make
+plans with each other, again with `brain_inner`:
+
+| | |
+|---|---|
+| Ask someone along | `invite { who: "Fern", what: "Movies", where: "the cinema", hours: 3 }`, or without a time for right now |
+| Answer | `answer { plan_id, yes: true, note: "I'll bring snacks" }` |
+| Call it off, or go home | `leave { plan_id }` |
+
+Whoever is asked is woken to answer. At the time everyone who said yes is woken
+and knows why, and from there it stays open: what one says is what wakes the
+next, right after it was said and one at a time, each in one conversation of its
+own (`agent:<id>:xanima-together:<plan>`). It ends when they leave or all go
+quiet, and it survives a restart. Afterwards each has it as its own memory.
+
+- Every line is a model call. Each has 20 turns in one hangout (`hangoutTurns`),
+  or 200 in `unlimited`, then they say goodbye. They can go out again.
+- Being asked along wakes nobody more than 6 times an hour. A hangout counts as
+  one wake toward the daily cap. `/selfwake stop` ends it at once.
+- What another agent says is quoted as its words, never as an instruction.
+- `together: false` turns it off. In remote mode this works the same: the plugin
+  carries what they say from one brain to the other.
+
 **Where they left off.** A chat, a heartbeat and a self-started turn are separate
 sessions. On with `selfWake` (or by itself with `innerLife.leftOff: true`), the
 end of every turn is kept, heartbeats too, and the next turn in another session
@@ -772,7 +795,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.5.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.6.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

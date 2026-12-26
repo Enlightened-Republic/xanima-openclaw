@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|own|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|own|together|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -276,6 +276,44 @@ try {
   happens("Rowan is home"); await sleep(5000);
   check("a trigger they drop is gone", wakes("labfern").length === f1);
   await stop(g);
+  }
+  if (part("together")) {
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const cfg = { enabled: true, unlimited: AGENTS }, meet = (a) => wakes(a).filter((x) => x.kind === "together"), out = (a) => meet(a).filter((x) => /^together(-open)?:/.test(x.key)), a0 = asked().length;
+  const heard = () => asked().slice(a0).filter((c) => /You're with|From here on/.test(c.prompt ?? ""));
+  const say = (a, args) => call("chat.send", { sessionKey: `agent:${a}:main`, message: `Set this: ${JSON.stringify(args)}`, idempotencyKey: randomUUID() });
+  g = await gateway(cfg, {}, null);
+  const at = Date.now() + 25_000;
+  say("labmoss", { action: "invite", who: "labfern", what: "Movies", where: "the cinema", at });
+  const yes = await until("the yes", 20, () => sql("labmoss", "SELECT people FROM inner_meetups").some((r) => /"yes"/.test(r.people)));
+  check("one asks, the other is woken with no heartbeat and says yes with their own tool", !!yes && meet("labfern").length === 1 && !out("labmoss").length, meet("labfern").map((x) => x.reason).join(", "));
+  await until("the time", 60, () => out("labmoss").length && out("labfern").length);
+  const [m1, f1] = [out("labmoss")[0], out("labfern")[0]];
+  check("at the time both wake and know why", !!m1 && !!f1 && m1.at >= at && f1.at >= at && m1.at < at + 10_000 && f1.at < at + 15_000 && heard().slice(0, 2).every((c) => /It's time: "Movies" at the cinema/.test(c.prompt)), `${((m1?.at - at) / 1000).toFixed(1)} s and ${((f1?.at - at) / 1000).toFixed(1)} s after the agreed time`);
+  await until("the end", 90, () => AGENTS.every((a) => sql(a, "SELECT mine FROM inner_meetups").every((r) => r.mine === "over")));
+  const turns = AGENTS.flatMap(out).sort((x, y) => x.at - y.at), long = turns.length ? (turns.at(-1).ended_at - turns[0].at) / 1000 : 0;
+  check("they stay together turn by turn, each hearing the other, without waiting for a pulse", turns.length >= 11 && turns.every((x) => x.status === "acted") && heard().some((c) => c.who === "labmoss" && /labfern says line \d/.test(c.prompt)) && heard().some((c) => c.who === "labfern" && /labmoss says line \d/.test(c.prompt)), `${turns.length} turns in ${long.toFixed(0)} s`);
+  check("never both talking at once", turns.every((x, i) => !i || x.at >= turns[i - 1].ended_at));
+  check("it ends when one goes home: the other hears the goodbye and answers it", heard().some((c) => c.who === "labmoss" && /heading home[^]*labfern left/.test(c.prompt)));
+  const bond = sql("labmoss", "SELECT who FROM inner_bonds"), kept = sql("labfern", "SELECT content FROM episodes WHERE role = 'assistant' AND session_id LIKE '%xanima-together%'");
+  check("both keep it: their own lines as memories, and the time with each other in the bond", kept.length >= 5 && bond.some((b) => /labfern/i.test(b.who)), `${kept.length} lines kept`);
+  await stop(g);
+
+  await stop(model);
+  const chatty = start([join(HERE, "pretend-model.mjs")], { LEAVE_AFTER: "14" });
+  g = await gateway(cfg, {}, null);
+  const c0 = Date.now(), since = (a) => out(a).filter((x) => x.at > c0);
+  say("labmoss", { action: "invite", who: "labfern", what: "A walk" });
+  await until("walking", 40, () => since("labfern").length >= 3);
+  await stop(g);
+  const before2 = AGENTS.flatMap(since).length;
+  g = await gateway(cfg, {}, null);
+  const back = await until("walking on", 90, () => AGENTS.flatMap(since).length >= before2 + 4);
+  check("a restart in the middle: they pick it up where they were", !!back && AGENTS.flatMap(since).every((x) => x.status !== "failed"), `${before2} turns before, ${AGENTS.flatMap(since).length} so far after`);
+  await chat("labmoss", "/selfwake stop"); await sleep(1500);
+  const n1 = AGENTS.flatMap(since).length; await sleep(4000);
+  check("/selfwake stop ends the talking", AGENTS.flatMap(since).length === n1);
+  await stop(g); await stop(chatty);
   }
   await stop(model);
 
