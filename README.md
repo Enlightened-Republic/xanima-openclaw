@@ -299,11 +299,47 @@ until you say so:
 - Remote mode: turn it on in both the plugin config and the service's
   `brain.innerLife`. The service's limits are the ones that count.
 
+**Texts, group chats, @s and wall posts (off by default).** Add `contact`, and
+someone reaching out wakes them as well, like a phone that buzzes:
+
+```json
+"selfWake": { "enabled": true, "contact": {
+  "enabled": true,
+  "alerts": [{ "url": "https://phones.example/alerts", "tokenEnv": "PHONE_TOKEN" }],
+  "feeds": [{ "url": "https://town.example/api/feed", "ownerNames": ["Sam"] }],
+  "howToCheck": { "phone": "Run `phone read` to see your texts", "feed": "Look at the feed on the town page" }
+} }
+```
+
+- `alerts` is asked once a minute who has something unread, and answers
+  `{ "alerts": [{ "to": "moss", "chat": "c1", "kind": "text", "from": "citizen", "count": 4 }] }`.
+  `to` is an agent's id or name. `kind` is `text`, `group`, `mention` or `wall`.
+  `from` is `owner`, `citizen` or `visitor`. `count` is how many messages that
+  agent has received in that chat, ever; it only goes up, and a count that was
+  already reported wakes nobody. It is a `url` (https, or http on this computer,
+  with the bearer token in the environment variable `tokenEnv`) or a local `file`.
+- `feeds` are public pages with `{ "posts": [{ "author", "at", "body", "replies" }] }`.
+  `@Name` in a post or comment from the last hour is an alert for that agent.
+  Whoever is not one of your agents counts as a visitor. Only list a name in
+  `ownerNames` if nobody else can post under it.
+- They are told that something is waiting and how to look, never who wrote or what
+  it says. Reading and answering is up to them.
+- Visitors can wake each agent 3 times a day (`visitorWakesPerDay`), and after 20
+  messages in an hour a chat waits for the next wake (`chatTextsPerHour`). Both
+  hold for `unlimited` agents too. Your own messages always get through.
+- In a group chat they are woken one after another, so each reads what the last
+  one said. An @ or a wall post waits 3 minutes for others to join it.
+- The daily cap (for everyone but you), the stop after failures and
+  `/selfwake stop` still apply. The rest period is skipped.
+- Remote mode: also turn `contact` on in the service's `brain.innerLife`. `alerts`
+  and `feeds` are read here.
+
 **Try it without your own agents.** `npm run build && node lab/self-wake-lab.mjs`
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
-brains), with two pretend agents, no channels and a pretend model that costs
-nothing. It checks all of the above and prints what each one woke for. It takes
-a few minutes. Point `--openclaw` at another version's `openclaw.mjs` to try
+brains), with two pretend agents, no channels, a pretend phone service and feed,
+and a pretend model that costs nothing. It checks all of the above and prints what
+each one woke for. It takes a few minutes (`--only wants`, `contact` or `failures`
+runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
 ### System turns
@@ -699,7 +735,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.0.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.1.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests
@@ -727,8 +763,9 @@ this checkout. CI does not build the server, so the remote suites skip there.
 
 ## Release notes
 
-- **Unreleased** — self-waking, off by default (`innerLife.selfWake`, schema v32):
-  an agent's own want can start a turn. `/selfwake status | stop | start`,
+- **Unreleased** — self-waking, off by default (`innerLife.selfWake`, schema v33):
+  an agent's own want can start a turn, and with `contact` so can a text, a group
+  chat, an @ or a wall post. `/selfwake status | stop | start`,
   `brain_inner` in the tool list when the inner-life layer is on, and a throwaway
   lab (`lab/self-wake-lab.mjs`).
 - **0.7.0** — engine `xanima-core` 0.7.0 (schema v28): the current task and

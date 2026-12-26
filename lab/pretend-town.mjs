@@ -1,0 +1,48 @@
+// A pretend phone service and a pretend feed for the lab, on localhost.
+//
+//   PORT=… node pretend-town.mjs serve       the service: /alerts (needs the lab token), /feed, /send, /post, /open, /seen
+//   TOWN=… node pretend-town.mjs open        what a citizen runs to look at their phone. Who they are is the folder they are in.
+//
+// This is the smallest thing that speaks the alert format; a real phone service replaces it.
+import { createServer } from "node:http";
+import { basename } from "node:path";
+
+const post = (path, body) => fetch(`${process.env.TOWN}${path}`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
+
+if (process.argv[2] === "open") {
+  console.log(JSON.stringify(await post("/open", { who: basename(process.cwd()) })));
+} else {
+  const chats = new Map(), posts = [], seen = [], read = {};
+  let asked = 0, chatty = false;
+  const send = ({ chat, kind = "text", members, from, as = "citizen" }) => { const c = chats.get(chat) ?? { kind, members, texts: [] }; c.texts.push({ from, as }); chats.set(chat, c); };
+  const got = (c, who) => c.texts.filter((t) => t.from !== who);
+  createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => { raw += d; }).on("end", () => {
+      const b = raw ? JSON.parse(raw) : {}, say = (o, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
+      if (req.url === "/alerts") {
+        if (req.headers.authorization !== "Bearer lab-phone") return say({ error: "no" }, 401);
+        asked++;
+        return say({ alerts: [...chats].flatMap(([chat, c]) => c.members.filter((m) => got(c, m).length > (read[`${m} ${chat}`] ?? 0)).map((to) => ({ to, chat, kind: c.kind, from: got(c, to).at(-1).as, count: got(c, to).length }))) });
+      }
+      if (req.url === "/feed") { asked++; return say({ posts }); }
+      if (req.url === "/send") { send(b); return say({}); }
+      if (req.url === "/post") { posts.unshift({ id: String(posts.length), author: b.author, at: new Date().toISOString(), body: b.body, replies: [] }); return say({}); }
+      if (req.url === "/chatty") { chatty = b.on; return say({}); }
+      if (req.url === "/seen") return say({ asked, seen, chats: Object.fromEntries([...chats].map(([k, c]) => [k, c.texts.length])) });
+      if (req.url === "/open") {
+        let n = 0;
+        for (const [chat, c] of chats) {
+          if (!c.members.includes(b.who)) continue;
+          const all = got(c, b.who).length, unread = all - (read[`${b.who} ${chat}`] ?? 0);
+          if (!unread) continue;
+          n += unread; read[`${b.who} ${chat}`] = all;
+          seen.push({ who: b.who, chat, at: Date.now() });
+          if (chatty && c.kind === "text") send({ chat, from: b.who }); // always writes back: the pair that never stops
+        }
+        return say({ opened: n });
+      }
+      say({ error: "not here" }, 404);
+    });
+  }).listen(Number(process.env.PORT), "127.0.0.1");
+}

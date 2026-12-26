@@ -749,6 +749,104 @@
                         "type": "number",
                         "minimum": 1,
                         "description": "How often to check (default 60). A check is arithmetic only, no model call."
+                      },
+                      "contact": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "enabled": {
+                                "type": "boolean",
+                                "description": "Must be true for a text or an @ to wake anyone."
+                              },
+                              "ownerName": {
+                                "type": "string",
+                                "maxLength": 40,
+                                "description": "How a wake names you (default \"your owner\")."
+                              },
+                              "howToCheck": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "phone": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  "feed": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  }
+                                },
+                                "description": "Added to the wake: how they look at their phone, and at the feed."
+                              },
+                              "visitorWakesPerDay": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Wakes per 24 h that visitors can cause for each agent, unlimited ones too (default 3)."
+                              },
+                              "chatTextsPerHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Messages an agent receives in one chat in an hour before new ones wait for its next wake (default 20, 0 = no limit). Yours never wait."
+                              },
+                              "feedDelayMinutes": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "How long an @ or a wall post waits for others to join it (default 3)."
+                              },
+                              "alerts": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "file": {
+                                      "type": "string"
+                                    },
+                                    "tokenEnv": {
+                                      "type": "string",
+                                      "description": "Name of the environment variable that holds the bearer token."
+                                    }
+                                  }
+                                },
+                                "description": "Where to ask who has something unread: a url or a local file."
+                              },
+                              "feeds": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "ownerNames": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "description": "Names on that feed that only you can have. Posts under them count as yours."
+                                    }
+                                  },
+                                  "required": [
+                                    "url"
+                                  ]
+                                },
+                                "description": "Public feeds to look for @Name in."
+                              }
+                            }
+                          }
+                        ],
+                        "description": "Texts, group chats, @s and wall posts may wake them. Off unless true or enabled: true."
                       }
                     }
                   }

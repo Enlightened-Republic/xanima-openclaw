@@ -16,6 +16,7 @@
 // behave the same: only the WakeStore differs.
 
 import * as core from "xanima-core";
+import { ContactWatch } from "./contact.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 
 export const selfWakeSessionKey = (agentId: string): string => `agent:${agentId}:${SELF_WAKE_SESSION}`;
@@ -23,7 +24,9 @@ export const selfWakeSessionKey = (agentId: string): string => `agent:${agentId}
 type Awaitable<T> = T | Promise<T>;
 /** Where the wake decisions live: this process's brains, or the brain service. null = could not be asked. */
 export interface WakeStore {
-  claim(agentId: string): Awaitable<core.WakeClaim | null>;
+  claim(agentId: string, busyChats: string[]): Awaitable<core.WakeClaim | null>;
+  /** Someone reached out. true = news to that brain, null = could not be asked. */
+  contact(agentId: string, a: core.ContactAlert): Awaitable<boolean | null>;
   finish(agentId: string, wakeId: string, r: core.FinishInput): Awaitable<{ outcome?: string; paused?: boolean; pausedReason?: string } | null>;
   signal(agentId: string, event: string): Awaitable<unknown>;
   stop(agentId: string, reason: string): Awaitable<unknown>;
@@ -46,6 +49,8 @@ export interface SelfWakerOptions {
   nameOf?: (agentId: string) => string | undefined;
   store: WakeStore;
   runtime: () => SubagentRuntime | undefined;
+  /** Looks for texts and @s. Unset: nothing but their own wants wakes them. */
+  contact?: ContactWatch;
   log: Log;
   pulseMs: number;
 }
@@ -60,6 +65,10 @@ const cutOff = (err: unknown): boolean => {
   const e = err as { code?: unknown; retryable?: unknown; message?: unknown } | null;
   return (e?.code === "UNAVAILABLE" && e.retryable === true) || /during gateway restart|aborted for restart|request entry is closed|gateway is closing/i.test(typeof err === "string" ? err : String(e?.message ?? ""));
 };
+/** Agents that one pulse may wake because someone reached out. A want still wakes one at a time. */
+const CONTACT_PER_PULSE = 3;
+/** A turn that never reported its end stops counting as running after this. */
+const TURN_STALE_MS = 10 * 60_000;
 /** A first turn after this much quiet counts as "back" for notes like "wake me when Rowan's back". */
 const BACK_AFTER_MS = 60 * 60_000;
 
@@ -78,6 +87,12 @@ export class SelfWaker {
   private holdUntil = 0;
   private warnedNoRuntime = false;
   private readonly lastTurn = new Map<string, number>();
+  /** Turns running right now, by agent: nobody is woken in the middle of one. */
+  private readonly inTurn = new Map<string, number>();
+  /** Agents with something new waiting: asked first. */
+  private readonly called = new Set<string>();
+  /** Group chats being answered now. The others in them wait, so each one reads what was said before it. */
+  private readonly busyChats = new Map<string, number>();
   constructor(private readonly o: SelfWakerOptions) {}
 
   arm(): void {
@@ -112,13 +127,17 @@ export class SelfWaker {
         this.warnedNoRuntime = true;
         return;
       }
-      for (let i = 0; i < on.length; i++) {
-        const agentId = on[(this.next + i) % on.length]!;
-        const c = await this.o.store.claim(agentId);
+      for (const a of (await this.o.contact?.check()) ?? []) this.called.add(a);
+      const turns = on.map((_, i) => on[(this.next + i) % on.length]!);
+      let woken = 0;
+      for (const agentId of [...turns.filter((a) => this.called.has(a)), ...turns.filter((a) => !this.called.has(a))]) {
+        if (Date.now() - (this.inTurn.get(agentId) ?? -Infinity) < TURN_STALE_MS) continue;
+        const c = await this.o.store.claim(agentId, [...this.busyChats.keys()]);
         if (!c?.wake) continue;
-        this.next = (this.next + i + 1) % on.length;
+        const byContact = c.wake.kind === "contact";
+        if (byContact) this.called.delete(agentId); else this.next = (on.indexOf(agentId) + 1) % on.length;
         void this.turn(rt, agentId, c.wake);
-        return;
+        if (!byContact || ++woken >= CONTACT_PER_PULSE) return;
       }
     } catch (err) {
       this.o.log.warn(fields({ op: "self_wake.pulse", outcome: "error", error: String(err) }));
@@ -127,8 +146,13 @@ export class SelfWaker {
 
   private async turn(rt: SubagentRuntime, agentId: string, wake: core.WakeOrder): Promise<void> {
     this.o.log.info(fields({ agentId, op: "self_wake", outcome: "woke", for: wake.reason, kind: wake.kind, urge: round(wake.urge), line: round(wake.line) }));
+    const chats = wake.chats ?? [];
+    for (const x of chats) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
+    for (const x of chats) { const n = (this.busyChats.get(x) ?? 1) - 1; if (n > 0) this.busyChats.set(x, n); else this.busyChats.delete(x); }
     if (r.interrupted) this.holdUntil = Date.now() + HOLD_MS;
+    // What they were woken for is waiting again: ask them first when they are next allowed.
+    if (!r.ok && wake.kind === "contact") this.called.add(agentId);
     try {
       const f = await this.o.store.finish(agentId, wake.id, r);
       this.o.log.info(fields({ agentId, op: "self_wake", outcome: f?.outcome ?? "not_reported", ...(r.error ? { error: r.error } : {}) }));
@@ -147,8 +171,12 @@ export class SelfWaker {
     return { ok: false, interrupted: true, error: "still running after 30 minutes; left to finish by itself" };
   }
 
+  /** before_prompt_build: a turn of any kind is starting. */
+  turnStarted(agentId: string): void { this.inTurn.set(agentId, Date.now()); }
+
   /** agent_end: a real turn after an hour of quiet is "<name> is back" for whoever asked to be woken then. */
   async noteTurn(agentId: string, ctx: { sessionKey?: string; trigger?: string } | undefined): Promise<void> {
+    this.inTurn.delete(agentId);
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
     const now = Date.now(), last = this.lastTurn.get(agentId);
     this.lastTurn.set(agentId, now);
@@ -176,7 +204,7 @@ export class SelfWaker {
       const s = await this.o.store.status(a);
       if (!s) { lines.push(`${a}: can't be read right now`); continue; }
       const last = s.recent.at(-1);
-      lines.push(`${a}: ${s.paused ? `stopped (${s.pausedReason})` : "on"}, ${s.last24h} wakes in 24h${s.dailyMax === null ? ", no cap" : ` of ${s.dailyMax}`}${last ? `, last for: ${last.reason} (${last.status})` : ""}`);
+      lines.push(`${a}: ${s.paused ? `stopped (${s.pausedReason})` : "on"}, ${s.last24h} wakes in 24h${s.dailyMax === null ? ", no cap" : ` of ${s.dailyMax}`}${last ? `, last for: ${last.reason} (${last.status})` : ""}${s.contacts?.length ? `, ${s.contacts.length} waiting for them` : ""}`);
     }
     return lines.join("\n");
   }
@@ -186,7 +214,8 @@ const round = (n: number) => Math.round(n * 100) / 100;
 /** Brains opened by this process (brainMode local). */
 export function localWakeStore(configFor: (agentId: string) => Partial<core.BrainConfig>): WakeStore {
   return {
-    claim: (a) => core.claimWake(a, configFor(a)),
+    claim: (a, busyChats) => core.claimWake(a, configFor(a), Date.now(), { busyChats }),
+    contact: (a, c) => core.recordContact(a, configFor(a), c),
     finish: (a, id, r) => core.finishWake(a, configFor(a), id, r),
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     stop: (a, reason) => core.pauseWakes(a, reason),
@@ -202,7 +231,8 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
     try { return JSON.parse(r.text) as T; } catch { return null; }
   };
   return {
-    claim: (a) => json(a, { action: "claim" }),
+    claim: (a, busyChats) => json(a, { action: "claim", ...(busyChats.length ? { busy_chats: busyChats } : {}) }),
+    contact: async (a, c) => (await json<{ recorded?: boolean }>(a, { action: "contact", kind: c.kind, from: c.from, chat: c.chat, count: c.count }))?.recorded ?? null,
     finish: (a, id, r) => json(a, { action: "finish", wake_id: id, ok: r.ok, ...(r.text ? { text: r.text.slice(0, 2000) } : {}), ...(r.error ? { error: r.error.slice(0, 200) } : {}), ...(r.interrupted ? { interrupted: true } : {}) }),
     signal: (a, event) => json(a, { action: "signal", event }),
     stop: (a, reason) => json(a, { action: "stop", reason }),
@@ -230,13 +260,18 @@ export function registerSelfWake(api: HostApi, o: {
   if (!core.selfWakeConfig(inner(o.innerLife)).enabled || !core.innerLifeEnabled(inner(o.innerLife))) return null;
   const raw = (o.innerLife as { selfWake?: { pulseSeconds?: unknown } | boolean }).selfWake;
   const secs = raw && typeof raw === "object" ? Number(raw.pulseSeconds ?? 60) : 60;
+  const contact = new ContactWatch({
+    agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, log: o.log, record: (a, c) => o.store.contact(a, c),
+    live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
+  });
   const waker = new SelfWaker({
-    agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log,
+    agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact,
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
     pulseMs: Math.max(1, Number.isFinite(secs) ? secs : 60) * 1000,
   });
   api.on("gateway_start", () => { waker.arm(); });
   api.on("gateway_stop", () => { waker.disarm(); });
+  api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { waker.turnStarted(o.resolveAgentId(ctx)); });
   api.on("agent_end", (_e, ctx: { sessionKey?: string; trigger?: string }) => { void waker.noteTurn(o.resolveAgentId(ctx), ctx); });
   // `restart` keeps the pulse: a citizen alone has no next turn to re-arm it, and a new
   // generation takes it over in arm(). Every other reason means the plugin is going away.

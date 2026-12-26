@@ -1,4 +1,5 @@
 // Self-waking against a real brain service: the plugin's pulse asks brain_wake, starts the turn and reports back.
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -27,7 +28,7 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
     return m;
   };
   beforeAll(async () => {
-    svc = await startServer(undefined, { brain: { innerLife: { selfWake: { enabled: true, unlimited: ["labmoss"] } } } });
+    svc = await startServer(undefined, { brain: { innerLife: { selfWake: { enabled: true, unlimited: ["labmoss"], contact: true } } } });
     for (const a of AGENTS) svc.writeTokenFile(a, svc.mint(a, ["read", "write"]));
   });
   afterAll(async () => { for (const s of stops) await s(); await svc.stop(); });
@@ -36,6 +37,17 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
     await host({ enabled: true });
     await sleep(1500);
     expect(woke).toEqual([]);
+  });
+
+  test("a text reaches the right brain over the service, once", async () => {
+    const f = join(svc.root, "phones.json");
+    writeFileSync(f, JSON.stringify({ alerts: [{ to: "labfern", chat: "c1", kind: "text", from: "citizen", count: 2 }] }));
+    const m = await host({ selfWake: { enabled: true, pulseSeconds: 1, contact: { enabled: true, alerts: [{ file: f }] } } });
+    for (let i = 0; i < 50 && !rows("labfern").some((r) => r.status === "passed"); i++) await sleep(100);
+    await sleep(2200);
+    expect(woke.splice(0).map((w) => w.sessionKey)).toEqual(["agent:labfern:xanima-self"]);
+    expect(rows("labfern")).toEqual([{ reason: "a new text", status: "passed" }]);
+    await m.fire("gateway_stop", {}, {});
   });
 
   test("on in both: the lonely one wakes, the content one sleeps, and the outcome is kept on the service", async () => {
@@ -47,6 +59,6 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
     expect(woke.map((w) => w.sessionKey)).toEqual(["agent:labmoss:xanima-self"]);
     expect(woke[0]!.message).toContain("lonely");
     expect(rows("labmoss")).toEqual([{ reason: "lonely", status: "passed" }]);
-    expect(rows("labfern")).toEqual([]);
+    expect(rows("labfern")).toHaveLength(1); // the text from before, and nothing else
   });
 });

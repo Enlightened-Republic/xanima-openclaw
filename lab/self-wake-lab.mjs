@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
 // fast because their needs drain fast (innerLife.needRates), not because a clock is faked.
+// Texts and @s come from a pretend phone service and feed, also on localhost.
 // It checks the plan's "works when" list and prints what each citizen woke for.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -32,7 +33,7 @@ for (const f of ["dist", "openclaw.plugin.json", "package.json", "brain-docs"]) 
 symlinkSync(join(REPO, "node_modules"), join(root, "plugin", "node_modules"), "junction");
 writeFileSync(modelLog, "");
 
-const [gw, mp] = [await port(), await port()];
+const [gw, mp, tp] = [await port(), await port(), await port()], town = `http://127.0.0.1:${tp}`;
 const FAST = 3600; // one real second is an hour of need
 const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, HOME: root, USERPROFILE: root, DO_NOT_TRACK: "1", XANIMA_DATA_DIR: brains, OLLAMA_BASE_URL: "http://127.0.0.1:9", MODEL_LOG: modelLog, PORT: String(mp) };
 for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
@@ -40,7 +41,7 @@ const VERSION = spawnSync(process.execPath, [OPENCLAW, "--version"], { env, enco
 const [year, month] = (/(\d{4})\.(\d+)/.exec(VERSION) ?? []).slice(1).map(Number);
 /** Heartbeats off where they exist. 2026.12 dropped them, and refuses a config that still has the key. */
 const NO_HEARTBEAT = year * 12 + month < 2026 * 12 + 12 ? { heartbeat: { every: "0m" } } : {};
-const config = (selfWake) => ({
+const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, FAST]))) => ({
   update: { checkOnStart: false },
   gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
   models: { mode: "replace", providers: { lab: { baseUrl: `http://127.0.0.1:${mp}/v1`, apiKey: "pretend", api: "openai-completions", models: [{ id: "pretend", name: "pretend", contextWindow: 128000, maxTokens: 4096, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
@@ -49,7 +50,7 @@ const config = (selfWake) => ({
     agents: AGENTS, consolidationCronEnabled: false,
     ...(selfWake ? { innerLife: {
       traitsByAgent: { labmoss: ["social", "warm"], labfern: ["curious", "restless"] },
-      needRates: Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, FAST])),
+      ...(needRates ? { needRates } : {}),
       selfWake: { pulseSeconds: 1, restMinutes: 0.05, sameWantHours: 0.0025, quietMinutes: 0, ...selfWake },
     } } : {}),
   } } } },
@@ -63,8 +64,8 @@ for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { for (const k of kid
 const start = (args, extra = {}) => { const k = spawn(process.execPath, args, { cwd: root, env: { ...env, ...extra } }); k.out = ""; for (const s of [k.stdout, k.stderr]) s.on("data", (d) => { k.out += d; }); kids.add(k); k.on("exit", () => kids.delete(k)); return k; };
 const stop = async (k) => { if (k.exitCode !== null || k.signalCode) return; const gone = new Promise((r) => k.on("exit", r)); k.kill(); await Promise.race([gone, sleep(20_000).then(() => k.kill("SIGKILL"))]); };
 const until = async (what, secs, f) => { for (const end = Date.now() + secs * 1000; Date.now() < end;) { const v = await f(); if (v) return v; await sleep(250); } return null; };
-const gateway = async (selfWake, extra) => {
-  save(config(selfWake));
+const gateway = async (selfWake, extra, ...rates) => {
+  save(config(selfWake, ...rates));
   const g = start(oc("gateway", "--port", String(gw)), extra);
   if (!await until("ready", 60, () => /"op":"gateway_start","outcome":"ready"/.test(g.out) || g.exitCode !== null) || g.exitCode !== null) throw new Error(`the lab gateway did not start:\n${g.out.slice(-3000)}`);
   return g;
@@ -85,7 +86,8 @@ try {
   console.log(`${VERSION} · lab folder ${root}\n`);
 
   let g, w = null, calls = [], t0 = 0;
-  if (flag("--only") !== "failures") {
+  const part = (n) => (flag("--only") ?? n) === n;
+  if (part("wants")) {
   g = await gateway(null);
   await sleep(6000);
   check("off by default: nobody wakes and no model is called", asked().length === 0 && AGENTS.every((a) => wakes(a).length === 0));
@@ -135,8 +137,75 @@ try {
   check("the daily cap stops the one who isn't on the unlimited list, and only that one", wakes("labfern").length === used + 2 && wakes("labmoss").filter((x) => x.at > c1).length >= 5, `capped: ${wakes("labfern").length - used} more wakes, unlimited: ${wakes("labmoss").filter((x) => x.at > c1).length}`);
   await stop(g);
   }
+
+  if (part("contact")) {
+  // New brains, and needs at their real, slow pace: anyone who wakes here was called.
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const asked0 = asked().length, since = () => asked().slice(asked0);
+  const svc = start([join(HERE, "pretend-town.mjs"), "serve"], { PORT: String(tp) });
+  const tell = (path, body) => fetch(town + path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then((r) => r.json());
+  await until("the town", 10, () => tell("/seen").catch(() => null));
+  const cmd = `\`"${process.execPath}" "${join(HERE, "pretend-town.mjs")}" open\``;
+  const LIMIT = 6, contact = (enabled) => ({ enabled: true, unlimited: AGENTS, contact: { enabled, alerts: [{ url: `${town}/alerts`, tokenEnv: "LAB_PHONE" }], feeds: [{ url: `${town}/feed` }], feedDelayMinutes: 0.05, chatTextsPerHour: LIMIT, howToCheck: { phone: `Your phone: ${cmd}`, feed: `The feed: ${cmd}` } } });
+  let from = Date.now();
+  const called = (a) => wakes(a).filter((x) => x.at > from), done = (a) => called(a).filter((x) => x.status !== "started"), mark = async () => { await until("quiet", 20, () => AGENTS.every((a) => wakes(a).every((x) => x.status !== "started"))); from = Date.now(); };
+  const opened = async (who, chat) => (await tell("/seen")).seen.filter((s) => s.who === who && s.chat === chat).length;
+  g = await gateway(contact(false), { LAB_PHONE: "lab-phone", TOWN: town }, null);
+  await mark();
+  await tell("/send", { chat: "c1", members: AGENTS, from: "labfern" });
+  await sleep(4000);
+  check("contact off: a text wakes nobody, and the phones are never asked", AGENTS.every((a) => !called(a).length) && (await tell("/seen")).asked === 0);
+
+  save(config(contact(true), null));
+  const got = await until("the text", 30, async () => done("labmoss").length && await opened("labmoss", "c1"));
+  await sleep(4000);
+  check("one citizen texts the other, who wakes with no heartbeat and opens it themselves, once", !!got && called("labmoss").length === 1 && !called("labfern").length, `woke for: ${called("labmoss").map((x) => `${x.reason} (${x.status})`).join(", ")}`);
+  const buzz = since().map((c) => /Your phone buzzed[^]*?say so\./.exec(c.prompt)?.[0]).filter(Boolean); // the wake itself, without the memory in front of it
+  check("what woke them doesn't say who wrote or what", buzz.length > 0 && !buzz.some((t) => /labfern|labmoss/i.test(t)), buzz[0]);
+
+  await mark();
+  await tell("/send", { chat: "g1", kind: "group", members: AGENTS, from: "someone" });
+  await until("both", 30, () => AGENTS.every((a) => done(a).length));
+  await sleep(3000);
+  const both = AGENTS.flatMap(called).sort((x, y) => x.at - y.at);
+  check("a group message wakes each of them once, one after the other", AGENTS.every((a) => called(a).length === 1) && both[0].ended_at <= both[1].at, `the second started ${both[1]?.at - both[0]?.ended_at} ms after the first finished`);
+
+  await mark();
+  await tell("/post", { author: "labmoss", body: "Nice porch, @LabFern!" });
+  await until("the @", 30, () => done("labfern").length);
+  await sleep(4000);
+  const at1 = AGENTS.map((a) => called(a).length);
+  await mark();
+  await tell("/send", { chat: "wall", kind: "wall", members: ["labmoss"], from: "labfern" });
+  await until("the wall", 30, () => done("labmoss").length);
+  await sleep(3000);
+  check("an @ and a wall post each wake the right one, once", String(at1) === "0,1" && String(AGENTS.map((a) => called(a).length)) === "1,0");
+
+  await mark();
+  for (let i = 0; i < 20; i++) { await tell("/post", { author: "human", body: `@labfern look ${i}` }); await sleep(700); }
+  await sleep(4000);
+  check("twenty @s from a visitor wake them three times and no more", called("labfern").length === 3 && !called("labmoss").length, `${called("labfern").length} wakes`);
+
+  await mark();
+  await tell("/chatty", { on: true });
+  await tell("/send", { chat: "c2", members: AGENTS, from: "labfern" });
+  let size = 0;
+  for (let same = 0; same < 6;) { await sleep(2000); const now = (await tell("/seen")).chats.c2; same = now === size ? same + 1 : 0; size = now; }
+  check("two of them with no cap who always write back: the chat takes a breather", size >= LIMIT * 2 - 1 && size <= LIMIT * 2 + 1, `${size} texts, then quiet (each may get ${LIMIT} an hour in this lab)`);
+
+  await tell("/chatty", { on: false });
+  await chat("labmoss", "/selfwake stop");
+  await mark();
+  await tell("/send", { chat: "c3", members: AGENTS, from: "labfern", as: "owner" });
+  await sleep(5000);
+  const none = AGENTS.every((a) => !called(a).length);
+  await chat("labmoss", "/selfwake start");
+  check("/selfwake stop halts all of it, even for the owner's own text, and start brings it back", none && !!await until("back", 15, () => done("labmoss").length));
+  await stop(g); await stop(svc);
+  }
   await stop(model);
 
+  if (part("failures")) {
   const slow = start([join(HERE, "pretend-model.mjs")], { MODEL_MODE: "slow" });
   const c3 = Date.now(), mine = () => wakes("labmoss").filter((x) => x.at > c3);
   g = await gateway({ enabled: true, agents: ["labmoss"], unlimited: ["*"] });
@@ -156,6 +225,7 @@ try {
   const failed = wakes("labmoss").filter((x) => x.at > c2);
   check("three failed turns in a row stop even an unlimited citizen", !!paused && failed.length === 3 && failed.every((x) => x.status === "failed"), [sql("labmoss", "SELECT paused_reason FROM inner_wake_state")[0]?.paused_reason, ...mine().map((x) => `${x.at > c2 ? "" : "(before) "}${x.status}: ${x.error}`)].join("\n      "));
   await stop(g); await stop(broken);
+  }
 
   check("the lab only used its own brains", readdirSync(brains).filter((d) => !AGENTS.includes(d)).length === 0 && fingerprint() === before, `brains in the lab: ${readdirSync(brains).join(", ")}`);
 
