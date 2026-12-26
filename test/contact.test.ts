@@ -1,4 +1,5 @@
 // Someone reaching out wakes an agent: pretend phones and a pretend feed, real brains, a mock host.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -208,6 +209,18 @@ test("nobody is woken in the middle of a turn: the text waits until it ends", as
   await h.fire("agent_end", { messages: [], success: true }, ctx);
   await h.pulse();
   expect(h.woke).toHaveLength(1);
+});
+
+test("a text that waited for a turn is woken on its own, not as part of the turn that just ended", async () => {
+  // OpenClaw cancels whatever was started inside a turn once that turn is closed.
+  const a = id("labmoss"), turn = new AsyncLocalStorage<string>(), h = await host([a], ON({ alerts: [{ file: phones([text(a)]) }] }));
+  const rt = (h.api.runtime as unknown as { subagent: { run: (p: never) => Promise<unknown> } }).subagent, run = rt.run, inside: unknown[] = [];
+  rt.run = (p) => { inside.push(turn.getStore()); return run(p); };
+  const ctx = { agentId: a, sessionKey: `agent:${a}:main` };
+  await h.fire("before_prompt_build", { prompt: "hi", messages: [] }, ctx);
+  await h.pulse(2);
+  await turn.run("the chat turn", () => h.fire("agent_end", { messages: [], success: true }, ctx)); await new Promise((r) => setTimeout(r, 30));
+  expect(inside).toEqual([undefined]);
 });
 
 test("an @ on the feed, in a post or a comment, wakes the one it names: not their own post, not old ones, not half a name", async () => {

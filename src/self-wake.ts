@@ -19,6 +19,7 @@
 // The brain decides (rest, quiet, daily cap, breaker), so local mode and the brain service
 // behave the same: only the WakeStore differs.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
@@ -138,6 +139,7 @@ export class SelfWaker {
     this.holdUntil = 0;
     s.owner = this;
     s.timer = setInterval(() => void this.pulse(), this.o.pulseMs);
+    this.outside = AsyncLocalStorage.snapshot();
     s.timer.unref?.();
     this.o.log.info(fields({ op: "self_wake", outcome: "armed", pulseSeconds: this.o.pulseMs / 1000, agents: this.o.agents().filter(this.o.isOn).join(",") }));
   }
@@ -219,6 +221,8 @@ export class SelfWaker {
     return p;
   }
   private claiming: Promise<unknown> = Promise.resolve();
+  /** Runs something as the pulse would. A wake started from a hook would belong to the turn that is ending, and OpenClaw stops reporting on it as soon as that turn is closed. */
+  private outside: <T>(f: () => T) => T = (f) => f();
 
   /** Someone just said something to these agents: ask them now, whoever has waited longest first. */
   private async nudge(agentIds: string[]): Promise<void> {
@@ -283,7 +287,7 @@ export class SelfWaker {
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
     const now = Date.now(), last = this.lastTurn.get(agentId);
     this.lastTurn.set(agentId, now);
-    if (this.called.delete(agentId)) void this.nudge([agentId]); // they were spoken to while busy
+    if (this.called.delete(agentId)) void this.outside(() => this.nudge([agentId])); // they were spoken to while busy
     if (last !== undefined && now - last < BACK_AFTER_MS) return;
     const names = [...new Set([agentId, this.o.nameOf?.(agentId)].filter((n): n is string => !!n))];
     for (const other of this.o.agents()) {

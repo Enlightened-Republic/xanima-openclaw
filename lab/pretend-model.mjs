@@ -10,22 +10,32 @@ const text = (m) => (typeof m?.content === "string" ? m.content : (m?.content ??
 let n = 0;
 const outs = {};
 createServer((req, res) => {
-  let raw = "";
+  let raw = "", claude = null;
   req.on("data", (d) => { raw += d; }).on("end", async () => {
-    if (!req.url.includes("chat/completions")) { res.setHeader("content-type", "application/json"); return res.end('{"object":"list","data":[{"id":"pretend","object":"model"}]}'); }
+    // The same few lines through Claude Code: `claude` with ANTHROPIC_BASE_URL set to this server.
+    if (req.url.includes("/v1/messages") && !req.url.includes("count_tokens")) {
+      const b = JSON.parse(raw), str = (c) => (typeof c === "string" ? c : (c ?? []).map((x) => x.text ?? "").join("\n"));
+      claude = b.tools?.map((t) => t.name) ?? [];
+      raw = JSON.stringify({ tools: claude.map((name) => ({ function: { name: name.replace(/^mcp__openclaw__/, "") } })), messages: [{ role: "system", content: str(b.system) }, ...b.messages.filter((m) => m.role !== "system").flatMap((m) => {
+        const c = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
+        const used = c.filter((x) => x.type === "tool_use"), back = c.filter((x) => x.type === "tool_result"), said = c.filter((x) => x.type === "text");
+        return [...back.map((x) => ({ role: "tool", content: str(x.content) })), ...(back.length || (!said.length && !used.length) ? [] : [{ role: m.role, content: str(said), ...(used.length ? { tool_calls: used } : {}) }])];
+      })] });
+    } else if (!req.url.includes("chat/completions")) { res.setHeader("content-type", "application/json"); return res.end('{"object":"list","data":[{"id":"pretend","object":"model"}]}'); }
     const body = JSON.parse(raw), all = body.messages.map(text).join("\n"), asked = body.messages.filter((m) => m.role === "user").map(text).filter((t) => !t.startsWith("OpenClaw runtime context")); // that part can quote an older, interrupted wake
     const now = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant" && !m.tool_calls?.length) + 1).filter((m) => m.role === "user").map(text); // this turn only
     const who = /ws[\\/]+(labmoss|labfern)/.exec(all)?.[1] ?? "labmoss"; // whose workspace: both names can come up in a talk
-    appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
+    const aside = claude && !claude.length; // OpenClaw asks for a title or a recap on the side
+    if (!aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
-    if (process.env.MODEL_MODE === "slow") await new Promise((r) => setTimeout(r, 20_000));
-    if (/take your time/i.test(now.join("\n"))) await new Promise((r) => setTimeout(r, 8000));
+    if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
+    if (!aside && /take your time/i.test(now.join("\n"))) await new Promise((r) => setTimeout(r, 8000));
     // Woken by a text or an @: look first, then say so.
     const last = body.messages.at(-1), call = body.messages.findLastIndex((m) => m.role === "user" && text(m).includes("You haven't read it yet"));
-    const look = call >= 0 && body.messages.slice(call + 1).every((m) => m.role === "user") ? /`([^`]+)`/.exec(text(body.messages[call]))?.[1].replace(/\\+"/g, '"') : null; // a wake that was cut off comes back quoted, with backslashes
+    const look = !aside && call >= 0 && body.messages.slice(call + 1).every((m) => m.role === "user") ? /`([^`]+)`/.exec(text(body.messages[call]))?.[1].replace(/\\+"/g, '"') : null; // a wake that was cut off comes back quoted, with backslashes
     const has = (name) => (body.tools ?? []).some((t) => t.function.name === name);
     // Asked along: say yes with the tool. Out with someone: chat, and after a few lines labfern goes home.
-    const ask = /asks you along[^]*?plan_id: "([0-9a-f]{8})"/.exec(now.join("\n"))?.[1], out = /You're with|From here on you're together/.test(now.join("\n")) && /plan_id: "([0-9a-f]{8})"/.exec(now.join("\n"))?.[1];
+    const ask = !aside && /asks you along[^]*?plan_id: "([0-9a-f]{8})"/.exec(now.join("\n"))?.[1], out = !aside && /You're with|From here on you're together/.test(now.join("\n")) && /plan_id: "([0-9a-f]{8})"/.exec(now.join("\n"))?.[1];
     if (out && last?.role === "user") outs[who] = (outs[who] ?? 0) + 1;
     const going = out && who === "labfern" && outs[who] >= Number(process.env.LEAVE_AFTER ?? 6);
     const act = last?.role !== "user" && last?.role !== "assistant" ? null : ask ? { action: "answer", plan_id: ask, yes: true } : going ? { action: "leave", plan_id: out } : null;
@@ -33,9 +43,19 @@ createServer((req, res) => {
     const tool = look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null
       : has("brain_inner") ? { name: "brain_inner", arguments: set }
       : { name: "dispatch_action", arguments: JSON.stringify({ id: "brain_inner", args: JSON.parse(set) }) }; // 2026.11 keeps plugin tools behind its tool search
-    const beat = !set && now.some((t) => /heartbeat/i.test(t)) && !now.some((t) => /Nobody asked you|You haven't read it yet/.test(t));
-    const say = beat ? "Half the gate is painted, and the left side is next." : last?.role === "tool" ? (ask ? "Yes, see you there." : going ? "Right, I'm heading home. Good night!" : "I read it and wrote back.") : out ? `${who} says line ${outs[who]}.` : who === "labfern" ? "I'll let it pass." : ["I'm going over to Rowan's porch to see how the paint turned out.", "I'll look through that box of old records for a while.", "I've started sketching a sign for the gate."][n++ % 3];
+    const beat = !aside && !set && now.some((t) => /heartbeat/i.test(t)) && !now.some((t) => /Nobody asked you|You haven't read it yet/.test(t));
+    const say = aside ? "A quiet day." : beat ? "Half the gate is painted, and the left side is next." : last?.role === "tool" ? (ask ? "Yes, see you there." : going ? "Right, I'm heading home. Good night!" : "I read it and wrote back.") : out ? `${who} says line ${outs[who]}.` : who === "labfern" ? "I'll let it pass." : ["I'm going over to Rowan's porch to see how the paint turned out.", "I'll look through that box of old records for a while.", "I've started sketching a sign for the gate."][n++ % 3];
     res.writeHead(200, { "content-type": "text/event-stream" });
+    if (claude) {
+      const ev = (type, o) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`), usage = { input_tokens: 1, output_tokens: 1 };
+      ev("message_start", { message: { id: `m${n++}`, type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage } });
+      ev("content_block_start", { index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${n++}`, name: claude.find((t) => t.endsWith(`__${tool.name}`)) ?? tool.name, input: {} } : { type: "text", text: "" } });
+      ev("content_block_delta", { index: 0, delta: tool ? { type: "input_json_delta", partial_json: tool.arguments } : { type: "text_delta", text: say } });
+      ev("content_block_stop", { index: 0 });
+      ev("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage });
+      ev("message_stop", {});
+      return res.end();
+    }
     const chunk = (o) => res.write(`data: ${JSON.stringify({ id: "p", object: "chat.completion.chunk", created: 1, model: "pretend", ...o })}\n\n`);
     chunk({ choices: [{ index: 0, delta: { role: "assistant", ...(tool ? { tool_calls: [{ index: 0, id: `look${n++}`, type: "function", function: tool }] } : { content: say }) }, finish_reason: null }] });
     chunk({ choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] });

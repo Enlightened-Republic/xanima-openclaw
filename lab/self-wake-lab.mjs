@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|phone|own|together|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--only wants|contact|phone|own|together|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -27,7 +27,7 @@ const port = () => new Promise((ok) => { const s = createServer(); s.listen(0, "
 const REAL = [".xanima", ".sharpwave", ".openclaw"].map((d) => join(homedir(), d));
 const fingerprint = () => JSON.stringify(REAL.map((d) => (existsSync(d) ? readdirSync(d).sort() : null)));
 
-const root = mkdtempSync(join(tmpdir(), "xanima-lab-")), brains = join(root, "brains"), state = join(root, ".openclaw-xanimalab"), modelLog = join(root, "model.log");
+const root = mkdtempSync(join(tmpdir(), "xanima-lab-")), SERVICE = flag("--service"), brains = SERVICE ? join(root, "service", "brains") : join(root, "brains"), state = join(root, ".openclaw-xanimalab"), modelLog = join(root, "model.log");
 for (const d of [brains, state, join(root, "plugin")]) mkdirSync(d, { recursive: true });
 for (const f of ["dist", "openclaw.plugin.json", "package.json", "brain-docs"]) cpSync(join(REPO, f), join(root, "plugin", f), { recursive: true });
 symlinkSync(join(REPO, "node_modules"), join(root, "plugin", "node_modules"), "junction");
@@ -45,9 +45,10 @@ const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "insp
   update: { checkOnStart: false },
   gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
   models: { mode: "replace", providers: { lab: { baseUrl: `http://127.0.0.1:${mp}/v1`, apiKey: "pretend", api: "openai-completions", models: [{ id: "pretend", name: "pretend", contextWindow: 128000, maxTokens: 4096, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
-  agents: { ownership: "explicit", defaults: { model: "lab/pretend", workspace: join(root, "ws"), ...NO_HEARTBEAT }, entries: Object.fromEntries(AGENTS.map((a) => [a, { workspace: join(root, "ws", a) }])) },
-  plugins: { allow: ["xanima"], load: { paths: [join(root, "plugin")] }, entries: { xanima: { enabled: true, hooks: { allowConversationAccess: true }, config: {
+  agents: { ownership: "explicit", defaults: { ...(CLAUDE ? { model: "anthropic/claude-sonnet-5-5", models: { "anthropic/claude-sonnet-5-5": { agentRuntime: { id: "claude-cli" } } } } : { model: "lab/pretend" }), workspace: join(root, "ws"), ...NO_HEARTBEAT }, entries: Object.fromEntries(AGENTS.map((a) => [a, { workspace: join(root, "ws", a) }])) },
+  plugins: { allow: ["xanima", ...(CLAUDE ? ["anthropic"] : [])], load: { paths: [join(root, "plugin")] }, entries: { xanima: { enabled: true, hooks: { allowConversationAccess: true }, config: {
     agents: AGENTS, consolidationCronEnabled: false,
+    ...(SERVICE ? { brainMode: "remote", brainUrl: `http://127.0.0.1:${sp}`, brainTokenFile: join(tokens, "{agentId}.token") } : {}),
     ...(selfWake ? { innerLife: {
       traitsByAgent: { labmoss: ["social", "warm"], labfern: ["curious", "restless"] },
       ...(needRates ? { needRates } : {}),
@@ -60,6 +61,30 @@ const file = join(state, "openclaw.json"), save = (c) => writeFileSync(file, JSO
 const settle = async (g, c) => { const n = g.out.split("hot reload applied").length; save(c); await until("the new settings", 20, () => g.out.split("hot reload applied").length > n); await sleep(1500); };
 const oc = (...a) => [OPENCLAW, "--profile", "xanimalab", ...a];
 
+// --claude <path>: turns run through Claude Code, as they do for an agent signed in with a Claude plan.
+// It is still the pretend model: a wrapper on this lab's PATH points Claude Code at it, with a made-up key.
+const CLAUDE = flag("--claude");
+if (CLAUDE) {
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "claude"), `#!/bin/sh\nexport ANTHROPIC_BASE_URL=http://127.0.0.1:${mp} ANTHROPIC_API_KEY=pretend CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec "${CLAUDE}" "$@"\n`, { mode: 0o755 });
+  env.PATH = `${join(root, "bin")}:${env.PATH}`;
+}
+
+// --service <path>: the brains live in a brain service of the lab's own, the way brainMode "remote" has it.
+const sp = SERVICE ? await port() : 0, tokens = join(root, "tokens");
+if (SERVICE) {
+  mkdirSync(tokens);
+  for (const a of AGENTS) writeFileSync(join(tokens, `${a}.token`), JSON.parse(spawnSync(process.execPath, [SERVICE, "token", "mint", "--root", join(root, "service"), "--agent", a, "--scopes", "read,write", "--json"], { env, encoding: "utf8" }).stdout).token, { mode: 0o600 });
+}
+let service = null;
+/** The service has its own settings, read when it starts: self-waking has to be on in both. */
+const serve = async (innerLife) => {
+  if (service) await stop(service);
+  writeFileSync(join(root, "service", "config.json"), JSON.stringify({ brain: { innerLife } }));
+  service = start([SERVICE, "serve", "--root", join(root, "service"), "--port", String(sp), "--tailnet-ip", "none", "--no-sleep", "--no-backup"]);
+  if (!await until("the brain service", 20, () => fetch(`http://127.0.0.1:${sp}/health`).then((r) => r.ok, () => false))) throw new Error(`the lab brain service did not start:\n${service.out.slice(-2000)}`);
+};
+
 const kids = new Set();
 // Stopped by hand: leave no gateway behind. A gentle stop can wait on a running turn.
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { for (const k of kids) k.kill("SIGKILL"); process.exit(1); });
@@ -67,7 +92,9 @@ const start = (args, extra = {}) => { const k = spawn(process.execPath, args, { 
 const stop = async (k) => { if (k.exitCode !== null || k.signalCode) return; const gone = new Promise((r) => k.on("exit", r)); k.kill(); await Promise.race([gone, sleep(20_000).then(() => k.kill("SIGKILL"))]); };
 const until = async (what, secs, f) => { for (const end = Date.now() + secs * 1000; Date.now() < end;) { const v = await f(); if (v) return v; await sleep(250); } return null; };
 const gateway = async (selfWake, extra, ...rates) => {
-  save(config(selfWake, ...rates));
+  const c = config(selfWake, ...rates);
+  save(c);
+  if (SERVICE) await serve(c.plugins.entries.xanima.config.innerLife ?? {});
   const g = start(oc("gateway", "--port", String(gw)), extra);
   if (!await until("ready", 60, () => /"op":"gateway_start","outcome":"ready"/.test(g.out) || g.exitCode !== null) || g.exitCode !== null) throw new Error(`the lab gateway did not start:\n${g.out.slice(-3000)}`);
   return g;
@@ -415,7 +442,7 @@ try {
   await stop(g); await stop(broken);
   }
 
-  check("the lab only used its own brains", readdirSync(brains).filter((d) => !AGENTS.includes(d)).length === 0 && fingerprint() === before, `brains in the lab: ${readdirSync(brains).join(", ")}`);
+  check("the lab only used its own brains", readdirSync(brains).filter((d) => ![...AGENTS, ...(SERVICE ? ["shared"] : [])].includes(d)).length === 0 && fingerprint() === before, `brains in the lab: ${readdirSync(brains).join(", ")}`);
 
   if (w) {
   console.log("\nWhat each citizen woke for (one second here is about an hour of need):");
