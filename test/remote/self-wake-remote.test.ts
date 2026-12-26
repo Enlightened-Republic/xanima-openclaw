@@ -1,5 +1,5 @@
 // Self-waking against a real brain service: the plugin's pulse asks brain_wake, starts the turn and reports back.
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -55,10 +55,33 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
     await sleep(2200); // first pulses start both inner states
     expect(woke).toEqual([]);
     level("labmoss", "social", 0.05);
-    for (let i = 0; i < 40 && !rows("labmoss").some((r) => r.status === "passed"); i++) await sleep(100);
+    for (let i = 0; i < 40 && !rows("labmoss").some((r) => r.reason === "lonely" && r.status === "passed"); i++) await sleep(100);
     expect(woke.map((w) => w.sessionKey)).toEqual(["agent:labmoss:xanima-self"]);
     expect(woke[0]!.message).toContain("lonely");
     expect(rows("labmoss")).toEqual([{ reason: "lonely", status: "passed" }]);
     expect(rows("labfern")).toHaveLength(1); // the text from before, and nothing else
+  });
+
+  test("a letter, a trigger of their own, and where they left off, all kept on the service", async () => {
+    const mail = join(svc.root, "mail"), f = join(svc.root, "events.json"); woke.length = 0;
+    for (const a of AGENTS) mkdirSync(join(mail, a), { recursive: true });
+    writeFileSync(f, JSON.stringify({ events: [] }));
+    const db = new Database(join(svc.root, "brains", "labmoss", "brain.db"));
+    db.prepare("INSERT INTO inner_wake_notes (id, what, on_event, created_at, every) VALUES ('n1', 'Bring the cake', 'Rowan gets home', ?, 'time')").run(Date.now()); db.close();
+    const m = await host({ selfWake: { enabled: true, pulseSeconds: 1, contact: { enabled: true, alerts: [{ file: f }], mailboxes: [{ dir: join(mail, "{agent}") }] } } });
+    writeFileSync(join(mail, "labfern", "l1.json"), "{}");
+    writeFileSync(f, JSON.stringify({ events: [{ id: "e1", what: "Rowan is home", at: new Date().toISOString() }] }));
+    for (let i = 0; i < 80 && woke.length < 2; i++) await sleep(100);
+    await sleep(1500);
+    const got = woke.splice(0);
+    expect(got.map((w) => w.sessionKey).sort()).toEqual(["agent:labfern:xanima-self", "agent:labmoss:xanima-self"]);
+    expect(got.map((w) => w.message).join()).toMatch(/new letter/); expect(got.map((w) => w.message).join()).toMatch(/Bring the cake/);
+
+    const ctx = (s: string) => ({ agentId: "labfern", sessionKey: `agent:labfern:${s}` });
+    await m.fire("llm_output", { assistantTexts: ["The gate is half painted."], prompt: "go" }, ctx("xanima-self"));
+    await m.fire("agent_end", { messages: [], success: true }, ctx("xanima-self"));
+    const next = JSON.stringify(await m.fire("before_prompt_build", { prompt: "Hello?", messages: [] }, ctx("main")));
+    expect(next).toMatch(/where you left off/); expect(next).toMatch(/you said: .*half painted/);
+    await m.fire("gateway_stop", {}, {});
   });
 });

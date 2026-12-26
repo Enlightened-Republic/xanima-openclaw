@@ -2,15 +2,22 @@
 //
 //   PORT=… node pretend-town.mjs serve       the service: /alerts (needs the lab token), /feed, /send, /post, /open, /seen
 //   TOWN=… node pretend-town.mjs open        what a citizen runs to look at their phone. Who they are is the folder they are in.
+//   MAIL=… node pretend-town.mjs mail       the same for their mailbox: read every new letter and put it away.
 //
 // This is the smallest thing that speaks the alert format; a real phone service replaces it.
 import { createServer } from "node:http";
-import { basename } from "node:path";
+import { appendFileSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { basename, join } from "node:path";
 
 const post = (path, body) => fetch(`${process.env.TOWN}${path}`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
 
 if (process.argv[2] === "open") {
   console.log(JSON.stringify(await post("/open", { who: basename(process.cwd()) })));
+} else if (process.argv[2] === "mail") {
+  const who = basename(process.cwd()), box = join(process.env.MAIL, who), letters = readdirSync(join(box, "in"));
+  mkdirSync(join(box, "read"), { recursive: true });
+  for (const l of letters) { renameSync(join(box, "in", l), join(box, "read", l)); appendFileSync(join(process.env.MAIL, "opened.log"), `${who} ${l}\n`); }
+  console.log(JSON.stringify({ read: letters.length }));
 } else {
   const chats = new Map(), posts = [], seen = [], read = {};
   let asked = 0, chatty = false;

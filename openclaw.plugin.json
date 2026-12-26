@@ -776,12 +776,16 @@
                                     "type": "string",
                                     "maxLength": 300
                                   },
+                                  "mail": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
                                   "feed": {
                                     "type": "string",
                                     "maxLength": 300
                                   }
                                 },
-                                "description": "Added to the wake: how they look at their phone, and at the feed."
+                                "description": "Added to the wake: how they look at their phone, their mailbox and the feed."
                               },
                               "visitorWakesPerDay": {
                                 "type": "number",
@@ -817,7 +821,7 @@
                                     }
                                   }
                                 },
-                                "description": "Where to ask who has something unread: a url or a local file."
+                                "description": "Where to ask who has something unread, and what has just happened: a url or a local file."
                               },
                               "feeds": {
                                 "type": "array",
@@ -842,6 +846,33 @@
                                   ]
                                 },
                                 "description": "Public feeds to look for @Name in."
+                              },
+                              "mailboxes": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "dir": {
+                                      "type": "string",
+                                      "description": "The folder new letters arrive in, one file for each. {agent} stands for the agent's id."
+                                    },
+                                    "from": {
+                                      "type": "string",
+                                      "enum": [
+                                        "owner",
+                                        "citizen",
+                                        "visitor"
+                                      ],
+                                      "description": "Who the letters are from, for the limits (default citizen)."
+                                    }
+                                  },
+                                  "required": [
+                                    "dir"
+                                  ]
+                                },
+                                "description": "Mailbox folders to watch for new letters."
                               }
                             }
                           }
@@ -852,6 +883,10 @@
                   }
                 ],
                 "description": "Wants may start a turn. Off unless true or enabled: true, because each wake is a model turn. Stop at any time with /selfwake stop."
+              },
+              "leftOff": {
+                "type": "boolean",
+                "description": "Keep the end of every turn (heartbeats too) and give it back when the next one starts, in any session. Default: on with selfWake."
               }
             }
           }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--keep] [--only wants|contact|own|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -40,7 +40,7 @@ for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
 const VERSION = spawnSync(process.execPath, [OPENCLAW, "--version"], { env, encoding: "utf8" }).stdout.trim();
 const [year, month] = (/(\d{4})\.(\d+)/.exec(VERSION) ?? []).slice(1).map(Number);
 /** Heartbeats off where they exist. 2026.12 dropped them, and refuses a config that still has the key. */
-const NO_HEARTBEAT = year * 12 + month < 2026 * 12 + 12 ? { heartbeat: { every: "0m" } } : {};
+const HAS_HEARTBEAT = year * 12 + month < 2026 * 12 + 12, NO_HEARTBEAT = HAS_HEARTBEAT ? { heartbeat: { every: "0m" } } : {};
 const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, FAST]))) => ({
   update: { checkOnStart: false },
   gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
@@ -159,7 +159,7 @@ try {
   save(config(contact(true), null));
   const got = await until("the text", 30, async () => done("labmoss").length && await opened("labmoss", "c1"));
   await sleep(4000);
-  check("one citizen texts the other, who wakes with no heartbeat and opens it themselves, once", !!got && called("labmoss").length === 1 && !called("labfern").length, `woke for: ${called("labmoss").map((x) => `${x.reason} (${x.status})`).join(", ")}`);
+  check("one citizen texts the other, who wakes with no heartbeat and opens it themselves, once", !!got && called("labmoss").length === 1 && !called("labfern").length, `woke for: ${called("labmoss").map((x) => `${x.reason} (${x.status}${x.error ? `: ${x.error}` : ""})`).join(", ")}`);
   const buzz = since().map((c) => /Your phone buzzed[^]*?say so\./.exec(c.prompt)?.[0]).filter(Boolean); // the wake itself, without the memory in front of it
   check("what woke them doesn't say who wrote or what", buzz.length > 0 && !buzz.some((t) => /labfern|labmoss/i.test(t)), buzz[0]);
 
@@ -215,6 +215,67 @@ try {
   await chat("labmoss", "/selfwake start");
   check("/selfwake stop halts all of it, even for the owner's own text, and start brings it back", none && !!await until("back", 15, () => done("labmoss").length));
   await stop(g); await stop(svc);
+  }
+  if (part("own")) {
+  // Mail, their own triggers, and where they left off. New brains at their real pace again.
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const mail = join(root, "mail"), eventsFile = join(root, "events.json"), events = [], happens = (what) => { events.push({ id: `e${events.length}`, what, at: new Date().toISOString() }); writeFileSync(eventsFile, JSON.stringify({ events })); };
+  for (const a of AGENTS) mkdirSync(join(mail, a, "in"), { recursive: true });
+  writeFileSync(eventsFile, JSON.stringify({ events }));
+  const opened = () => (existsSync(join(mail, "opened.log")) ? readFileSync(join(mail, "opened.log"), "utf8").trim().split("\n") : []);
+  const own = { enabled: true, unlimited: AGENTS, contact: { enabled: true, mailboxes: [{ dir: join(mail, "{agent}", "in") }], alerts: [{ file: eventsFile }], howToCheck: { mail: `Your mailbox: \`"${process.execPath}" "${join(HERE, "pretend-town.mjs")}" mail\`` } } };
+  const tellThem = (a, message) => call("chat.send", { sessionKey: `agent:${a}:main`, message, idempotencyKey: randomUUID() });
+  const notes = (a) => sql(a, "SELECT * FROM inner_wake_notes ORDER BY rowid"), ended = (a) => wakes(a).filter((x) => x.status !== "started").length;
+  g = await gateway(own, { MAIL: mail }, null);
+
+  tellThem("labmoss", `Set this: ${JSON.stringify({ action: "wake_me", what: "Water the porch plants", at: Date.now() + 25_000, every: "day" })}`);
+  tellThem("labfern", `Set this: ${JSON.stringify({ action: "wake_me", what: "Bring Rowan the cake", on: "Rowan gets home", every: "time" })}`);
+  const made = await until("their triggers", 20, () => AGENTS.every((a) => notes(a).length === 1));
+  check("each of them sets a trigger of their own, with their own tool", !!made, AGENTS.map((a) => notes(a).map((x) => `${a}: ${x.what}${x.on_event ? ` when ${x.on_event}` : ""} (${x.every})`).join("; ") || JSON.stringify(asked().filter((c) => c.who === a).slice(-2))).join("\n      "));
+  await until("the habit", 60, () => ended("labmoss") >= 1);
+  await sleep(5000);
+  const habit = notes("labmoss");
+  check("the habit wakes the one who set it, once, and is set again for tomorrow", ended("labmoss") === 1 && !wakes("labfern").length && habit.some((x) => x.due_at > Date.now() + 20 * 3_600_000), wakes("labmoss").map((x) => `${x.reason} (${x.status})`).join(", "));
+
+  happens("Rowan left home"); await sleep(4000);
+  const early = wakes("labfern").length;
+  happens("Rowan is home"); await until("someone home", 30, () => ended("labfern") >= 1); await sleep(4000);
+  happens("Rowan is home"); await until("again", 60, () => ended("labfern") >= 2); await sleep(3000);
+  check("someone getting home wakes whoever was waiting for it, each time, and nobody else", early === 0 && ended("labfern") === 2 && ended("labmoss") === 1, wakes("labfern").map((x) => `${x.reason} (${x.status})`).join(", "));
+
+  const f0 = ended("labfern");
+  writeFileSync(join(mail, "labfern", "in", "letter-1.json"), JSON.stringify({ from: "labmoss", body: "SECRET-WORDS, come over tonight" }));
+  const box = await until("the letter", 30, () => ended("labfern") > f0 && opened().length);
+  await sleep(5000);
+  check("a letter wakes its owner with no heartbeat, who opens it themselves, once", !!box && ended("labfern") === f0 + 1 && ended("labmoss") === 1 && String(opened()) === "labfern letter-1.json", wakes("labfern").at(-1)?.reason);
+  check("what woke them doesn't repeat the letter", !asked().some((c) => c.prompt?.includes("SECRET-WORDS")));
+
+  const a0 = asked().length, words = sql("labmoss", "SELECT said FROM inner_left_off WHERE session_key = 'agent:labmoss:xanima-self'")[0]?.said;
+  tellThem("labmoss", "What have you been up to?");
+  const knew = await until("the chat", 20, () => asked().slice(a0).find((c) => c.who === "labmoss" && c.leftOff));
+  check("a chat afterwards starts with what they were doing on their own", !!words && !!knew?.leftOff.includes(words), knew?.leftOff);
+  await stop(g);
+
+  if (HAS_HEARTBEAT) {
+    const c = config(own, null); c.agents.defaults.heartbeat = { every: "10s", target: "none" }; save(c);
+    g = start(oc("gateway", "--port", String(gw)), { MAIL: mail });
+    const g0 = Date.now(), visits = () => sql("labmoss", `SELECT said FROM inner_left_off WHERE session_key != 'agent:labmoss:xanima-self' AND at > ${g0}`).map((r) => r.said);
+    const beat = await until("a heartbeat", 60, () => visits()[0]);
+    const b0 = asked().length;
+    writeFileSync(join(mail, "labmoss", "in", "letter-2.json"), "{}");
+    const later = await until("the next wake", 40, () => asked().slice(b0).find((x) => x.who === "labmoss" && /new letter/.test(x.prompt) && x.leftOff));
+    check("what they did on a heartbeat is there the next time something wakes them", !!beat && [beat, ...visits()].some((x) => later?.leftOff.includes(x)), later?.leftOff ?? JSON.stringify(sql("labmoss", "SELECT session_key, said FROM inner_left_off")));
+    await stop(g);
+  }
+
+  g = await gateway(own, { MAIL: mail }, null);
+  await until("up", 5, () => false);
+  tellThem("labfern", `Set this: ${JSON.stringify({ action: "unwake", note_id: notes("labfern")[0]?.id })}`);
+  await sleep(6000);
+  const f1 = wakes("labfern").length;
+  happens("Rowan is home"); await sleep(5000);
+  check("a trigger they drop is gone", wakes("labfern").length === f1);
+  await stop(g);
   }
   await stop(model);
 

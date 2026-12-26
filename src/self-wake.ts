@@ -17,6 +17,7 @@
 
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
+import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 
 export const selfWakeSessionKey = (agentId: string): string => `agent:${agentId}:${SELF_WAKE_SESSION}`;
@@ -28,7 +29,9 @@ export interface WakeStore {
   /** Someone reached out. true = news to that brain, null = could not be asked. */
   contact(agentId: string, a: core.ContactAlert): Awaitable<boolean | null>;
   finish(agentId: string, wakeId: string, r: core.FinishInput): Awaitable<{ outcome?: string; paused?: boolean; pausedReason?: string } | null>;
-  signal(agentId: string, event: string): Awaitable<unknown>;
+  /** Something happened. How many of their triggers it set off, or null when the brain could not be asked. */
+  signal(agentId: string, event: string): Awaitable<number | null>;
+  leftOff: LeftOffStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;
   start(agentId: string): Awaitable<unknown>;
   status(agentId: string): Awaitable<core.WakeStatus | null>;
@@ -60,10 +63,13 @@ const WAIT_MS = 5 * 60_000;
 const MAX_TURN_MS = 30 * 60_000;
 /** After a cut-off, leave everyone alone this long: a gateway that is closing would eat one want after another. */
 const HOLD_MS = 60_000;
+/** A gateway that takes in new settings refuses work for a moment too, and is soon back. */
+const BRIEF_HOLD_MS = 10_000;
+const BRIEF = /gateway is temporarily (?:unavailable|paused)/i;
 /** Did a stop or restart cut the turn off? Nobody's fault, so never a failure. Refused calls carry the code; a run's own result only has the words. */
 const cutOff = (err: unknown): boolean => {
   const e = err as { code?: unknown; retryable?: unknown; message?: unknown } | null;
-  return (e?.code === "UNAVAILABLE" && e.retryable === true) || /during gateway restart|aborted for restart|request entry is closed|gateway is closing/i.test(typeof err === "string" ? err : String(e?.message ?? ""));
+  return (e?.code === "UNAVAILABLE" && e.retryable === true) || /during gateway restart|aborted for restart|request entry is closed|gateway is (?:closing|shutting down|restarting|temporarily)/i.test(typeof err === "string" ? err : String(e?.message ?? ""));
 };
 /** Agents that one pulse may wake because someone reached out. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
@@ -150,7 +156,7 @@ export class SelfWaker {
     for (const x of chats) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
     for (const x of chats) { const n = (this.busyChats.get(x) ?? 1) - 1; if (n > 0) this.busyChats.set(x, n); else this.busyChats.delete(x); }
-    if (r.interrupted) this.holdUntil = Date.now() + HOLD_MS;
+    if (r.interrupted) this.holdUntil = Date.now() + (BRIEF.test(r.error ?? "") ? BRIEF_HOLD_MS : HOLD_MS);
     // What they were woken for is waiting again: ask them first when they are next allowed.
     if (!r.ok && wake.kind === "contact") this.called.add(agentId);
     try {
@@ -218,6 +224,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     contact: (a, c) => core.recordContact(a, configFor(a), c),
     finish: (a, id, r) => core.finishWake(a, configFor(a), id, r),
     signal: (a, e) => core.signalWake(a, configFor(a), e),
+    leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
@@ -234,7 +241,11 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
     claim: (a, busyChats) => json(a, { action: "claim", ...(busyChats.length ? { busy_chats: busyChats } : {}) }),
     contact: async (a, c) => (await json<{ recorded?: boolean }>(a, { action: "contact", kind: c.kind, from: c.from, chat: c.chat, count: c.count }))?.recorded ?? null,
     finish: (a, id, r) => json(a, { action: "finish", wake_id: id, ok: r.ok, ...(r.text ? { text: r.text.slice(0, 2000) } : {}), ...(r.error ? { error: r.error.slice(0, 200) } : {}), ...(r.interrupted ? { interrupted: true } : {}) }),
-    signal: (a, event) => json(a, { action: "signal", event }),
+    signal: async (a, event) => (await json<{ matched?: number }>(a, { action: "signal", event }))?.matched ?? null,
+    leftOff: {
+      save: (a, i) => json(a, { action: "left_off", ...i }),
+      read: async (a, r) => (await json<{ text?: string }>(a, { action: "left_off", read: true, ...r }))?.text ?? "",
+    },
     stop: (a, reason) => json(a, { action: "stop", reason }),
     start: (a) => json(a, { action: "start" }),
     status: (a) => json(a, { action: "status" }),
@@ -244,7 +255,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
 type HostApi = {
   runtime?: unknown;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  on: (hook: string, handler: (event: any, ctx: any) => unknown) => void;
+  on: (hook: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number }) => void;
   registerCommand?: (c: { name: string; description: string; acceptsArgs: boolean; requireAuth: boolean; handler: (ctx: { args?: string; senderIsOwner?: boolean }) => Promise<{ text: string }> }) => void;
   lifecycle: { registerRuntimeLifecycle: (l: { id: string; description?: string; cleanup?: (ctx: { reason: string }) => void }) => void };
 };
@@ -257,11 +268,13 @@ export function registerSelfWake(api: HostApi, o: {
   store: WakeStore; resolveAgentId: (ctx: unknown) => string;
 }): SelfWaker | null {
   const inner = (v: unknown) => ({ innerLife: v }) as Partial<core.BrainConfig>;
+  if (o.agents().some((a) => core.leftOffOn(inner(o.innerLife), a)) || core.selfWakeConfig(inner(o.innerLife)).enabled)
+    registerLeftOff(api, { agents: o.agents, isOn: (a) => core.leftOffOn(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, store: o.store.leftOff, log: o.log });
   if (!core.selfWakeConfig(inner(o.innerLife)).enabled || !core.innerLifeEnabled(inner(o.innerLife))) return null;
   const raw = (o.innerLife as { selfWake?: { pulseSeconds?: unknown } | boolean }).selfWake;
   const secs = raw && typeof raw === "object" ? Number(raw.pulseSeconds ?? 60) : 60;
   const contact = new ContactWatch({
-    agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, log: o.log, record: (a, c) => o.store.contact(a, c),
+    agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, log: o.log, record: (a, c) => o.store.contact(a, c), signal: (a, e) => o.store.signal(a, e),
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
   });
   const waker = new SelfWaker({

@@ -133,7 +133,7 @@ test("a turn the gateway shutdown cut off is not counted as a failure", async ()
 
 test("a gateway restart in the middle of a turn, or just as one starts, is written off at once and never trips the breaker", async () => {
   const closing = (m: string) => Object.assign(new Error(m), { code: "UNAVAILABLE", retryable: true });
-  for (const [when, msg] of [["wait", "agent.wait unavailable during gateway restart"], ["run", "agent unavailable during gateway restart"], ["run", "Gateway request entry is closed"], ["run", "some later wording"], ["result", "agent run aborted for restart"]] as const) {
+  for (const [when, msg] of [["wait", "agent.wait unavailable during gateway restart"], ["run", "agent unavailable during gateway restart"], ["run", "Gateway request entry is closed"], ["run", "some later wording"], ["result", "agent run aborted for restart"], ["result", "Gateway is restarting. Please try again shortly."], ["result", "Gateway is temporarily unavailable. Please try again shortly."]] as const) {
     const a = id("labmoss"), h = await host([a], ON({ restMinutes: 10, sameWantHours: 0, quietMinutes: 0 }), () => (when === "result" ? { status: "error", error: msg } : Promise.reject(closing(msg))));
     if (when === "run") (h.api.runtime as unknown as { subagent: { run: () => Promise<never> } }).subagent.run = () => Promise.reject(closing(msg));
     await h.pass(48);
@@ -151,6 +151,15 @@ test("a gateway that is closing down does not use up one want after another: the
   await tries(120);
   expect(await tries(120)).toBeLessThanOrEqual(2);
   expect(await tries(120)).toBeGreaterThan(0);
+});
+
+test("a gateway that is only busy taking in new settings is asked again within seconds", async () => {
+  const a = id("labmoss"), h = await host([a], ON({ unlimited: ["*"], pulseSeconds: 1, restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), () => ({ status: "error", error: "Gateway is temporarily unavailable. Please try again shortly." }));
+  await h.pass(48);
+  const n = h.woke.length;
+  for (let i = 0; i < 60; i++) { vi.advanceTimersByTime(1000); await h.settle(); }
+  expect(h.woke.length - n).toBeGreaterThanOrEqual(3); expect(h.woke.length - n).toBeLessThanOrEqual(7);
+  expect(core.wakeStatus(a, h.live as never)!).toMatchObject({ paused: false, failures: 0 });
 });
 
 test("a host with no way to start a turn: one warning, no wakes used up", async () => {

@@ -307,13 +307,14 @@ someone reaching out wakes them as well, like a phone that buzzes:
   "enabled": true,
   "alerts": [{ "url": "https://phones.example/alerts", "tokenEnv": "PHONE_TOKEN" }],
   "feeds": [{ "url": "https://town.example/api/feed", "ownerNames": ["Sam"] }],
-  "howToCheck": { "phone": "Run `phone read` to see your texts", "feed": "Look at the feed on the town page" }
+  "mailboxes": [{ "dir": "C:/town/mail/{agent}/inbox" }],
+  "howToCheck": { "phone": "Run `phone read` to see your texts", "mail": "Run `mail read`", "feed": "Look at the feed on the town page" }
 } }
 ```
 
 - `alerts` is asked once a minute who has something unread, and answers
   `{ "alerts": [{ "to": "moss", "chat": "c1", "kind": "text", "from": "citizen", "count": 4 }] }`.
-  `to` is an agent's id or name. `kind` is `text`, `group`, `mention` or `wall`.
+  `to` is an agent's id or name. `kind` is `text`, `group`, `mail`, `mention` or `wall`.
   `from` is `owner`, `citizen` or `visitor`. `count` is how many messages that
   agent has received in that chat, ever; it only goes up, and a count that was
   already reported wakes nobody. It is a `url` (https, or http on this computer,
@@ -333,8 +334,37 @@ someone reaching out wakes them as well, like a phone that buzzes:
   one said. An @ or a wall post waits 3 minutes for others to join it.
 - The daily cap (for everyone but you), the stop after failures and
   `/selfwake stop` still apply. The rest period is skipped.
-- Remote mode: also turn `contact` on in the service's `brain.innerLife`. `alerts`
-  and `feeds` are read here.
+- `mailboxes` are folders with one file for each letter; `{agent}` stands for the
+  agent's id. A new file directly in the folder is new mail. Moving or deleting a
+  letter wakes nobody. Letters are not opened, so the wake can't say who wrote.
+- The same JSON as `alerts` can say what happened, for agents that asked to be
+  woken by it (below):
+  `{ "events": [{ "id": "e1", "what": "Rowan is home", "at": "2026-11-02T18:00:00Z" }] }`.
+  Each `id` counts once, for an hour. Add `"to": "moss"` for one agent only. The
+  words are only compared with the agent's own note and never put in a prompt.
+- Remote mode: also turn `contact` on in the service's `brain.innerLife`. `alerts`,
+  `mailboxes` and `feeds` are read here.
+
+**Their own triggers.** With `selfWake` on, an agent can set these itself with
+`brain_inner`, as often as it likes, and change or drop them later:
+
+| | |
+|---|---|
+| At a time | `wake_me { what: "Meet Fern at the pier", at: "2026-11-02T19:00:00Z" }` or `hours: 2` |
+| A habit | `every: "day"`, `"week"`, `"2 hours"`, `"90 minutes"` |
+| When something happens | `on: "Rowan gets home"`, with `every: "time"` for each time |
+| Whichever is first | `on: "Rowan writes back"` and `hours: 3` |
+
+These come before texts and don't wait for a rest period. Agents in `unlimited`
+keep as many as they like, the others 20. `<agent> is back` is noticed by the
+plugin; anything else has to be reported as an event.
+
+**Where they left off.** A chat, a heartbeat and a self-started turn are separate
+sessions. On with `selfWake` (or by itself with `innerLife.leftOff: true`), the
+end of every turn is kept, heartbeats too, and the next turn in another session
+starts with it: what they said last, how they felt, what they were working on and
+which triggers are coming up. It is not given in group chats, channels or
+conversations kept for one person. `leftOff: false` turns it off.
 
 **Try it without your own agents.** `npm run build && node lab/self-wake-lab.mjs`
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
@@ -737,7 +767,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.2.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.3.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

@@ -1,22 +1,27 @@
 // Contact (innerLife.selfWake.contact, off by default): finds out that an agent has something
 // unread and tells its brain, so the next pulse can wake it (xanima-core's inner-contact).
 //
-// Two kinds of source, both read once per pulse and both set by the owner in the config:
+// Its sources are read once per pulse, and all of them are set by the owner in the config:
 //
 //   alerts  a phone service (or anything else) that says who has something unread:
 //             GET <url>  ->  { "alerts": [ { "to": "moss", "chat": "c1", "kind": "text", "from": "citizen", "count": 4 } ] }
 //           `count` is how many messages that agent has received in that chat, ever. A `file`
 //           with the same JSON works too, for something running on the same computer.
+//           It may also say what happened, for whoever set a trigger on it (brain_inner wake_me):
+//             { "events": [ { "id": "e1", "what": "Rowan is home", "at": "2026-11-02T12:00:00Z", "to"?: "moss" } ] }
+//   mailboxes  a folder for each agent with one file for each letter. A new file is new mail.
 //   feeds   a public feed with { "posts": [ { id, author, at, body, replies? } ] }. A post or a
 //           comment with "@Name" in it is an alert for that agent.
 //
 // Everything read here is outside content. Only the fields above are used, each one checked,
 // and no text from it is logged, kept or put in a prompt.
 
-import { open } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
 import * as core from "xanima-core";
 
 export interface AlertSource { url?: string; file?: string; /** Name of the environment variable that holds the bearer token. */ tokenEnv?: string }
+export interface MailboxSource { /** The folder new letters arrive in. "{agent}" stands for the agent's id. */ dir: string; /** Who the letters are from, for the limits. Default "citizen". */ from?: core.ContactFrom }
 export interface FeedSource { url: string; /** Names on that feed that only the owner can have. Their posts count as the owner's. */ ownerNames?: string[] }
 type Log = { warn: (m: string) => void };
 export interface ContactWatchOptions {
@@ -27,6 +32,8 @@ export interface ContactWatchOptions {
   nameOf?: (agentId: string) => string | undefined;
   /** true = news to that brain, false = not, null = the brain could not be asked. */
   record: (agentId: string, a: core.ContactAlert) => Promise<boolean | null> | boolean | null;
+  /** Something happened. How many triggers it set off, null = the brain could not be asked. */
+  signal: (agentId: string, event: string) => Promise<number | null> | number | null;
   log: Log;
 }
 
@@ -36,6 +43,10 @@ const MAX_ALERTS = 500;
 const MAX_SOURCES = 5;
 /** Posts older than this are not news, so turning this on does not wake anyone for last week. */
 const FEED_FRESH_MS = 60 * 60_000;
+/** Letters wait longer: one that came while the computer was off should still be found. */
+const MAIL_FRESH_MS = 24 * 60 * 60_000;
+const MAX_LETTERS = 2000;
+const MAX_EVENTS_SEEN = 5000;
 
 const sources = <T>(v: unknown): T[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object").slice(0, MAX_SOURCES) as T[] : []);
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -44,19 +55,24 @@ export class ContactWatch {
   /** Last count passed on, so an unread text costs nothing after the first look. */
   private readonly told = new Map<string, number>();
   private readonly failing = new Set<string>();
+  /** The newest letter seen, by agent and mailbox. */
+  private readonly mail = new Map<string, number>();
+  /** Events already passed on, by agent. */
+  private readonly seen = new Set<string>();
   constructor(private readonly o: ContactWatchOptions) {}
 
   /** Look at every source once. Returns the agents that have something new. Never throws. */
   async check(now = Date.now()): Promise<string[]> {
-    const c = this.o.live() as { alerts?: unknown; feeds?: unknown } | null;
+    const c = this.o.live() as { alerts?: unknown; feeds?: unknown; mailboxes?: unknown } | null;
     if (!c || typeof c !== "object") return [];
     const on = this.o.agents().filter(this.o.isOn);
     if (!on.length) return [];
+    const news = new Set<string>();
     const found = (await Promise.all([
-      ...sources<AlertSource>(c.alerts).map((s, i) => this.read(`alerts[${i}]`, async () => this.fromAlerts(await load(s), on))),
+      ...sources<AlertSource>(c.alerts).map((s, i) => this.read(`alerts[${i}]`, async () => { const j = await load(s); await this.events(j, `alerts[${i}]`, on, now, news); return this.fromAlerts(j, on); })),
+      ...sources<MailboxSource>(c.mailboxes).map((s, i) => this.read(`mailboxes[${i}]`, () => this.fromMailbox(s, i, on, now))),
       ...sources<FeedSource>(c.feeds).map((s, i) => this.read(`feeds[${i}]`, async () => this.fromFeed(await load({ url: s.url }), s, on, now))),
     ])).flat();
-    const news = new Set<string>();
     for (const { agentId, alert } of found) {
       const key = `${agentId}\n${alert.kind}\n${alert.from}\n${alert.chat}`;
       if (this.told.get(key) === alert.count) continue;
@@ -81,7 +97,8 @@ export class ContactWatch {
   }
 
   private fromAlerts(j: unknown, on: string[]): Array<{ agentId: string; alert: core.ContactAlert }> {
-    const list = (j as { alerts?: unknown } | null)?.alerts;
+    const all = j as { alerts?: unknown; events?: unknown } | null, list = all?.alerts;
+    if (list === undefined && Array.isArray(all?.events)) return [];
     if (!Array.isArray(list)) throw new SourceError("no alerts list in it");
     const who = new Map<string, string>();
     for (const a of on) for (const n of this.names(a)) who.set(n.toLowerCase(), a);
@@ -89,6 +106,50 @@ export class ContactWatch {
       const agentId = who.get(String(x?.to ?? "").trim().toLowerCase());
       return x && agentId ? [{ agentId, alert: { kind: x.kind!, from: x.from!, chat: x.chat!, count: x.count! } }] : []; // the brain refuses what makes no sense
     });
+  }
+
+  /** Things that happened. Each one is passed on once, and only to ask whose own trigger it matches. */
+  private async events(j: unknown, source: string, on: string[], now: number, news: Set<string>): Promise<void> {
+    const list = (j as { events?: unknown } | null)?.events;
+    if (!Array.isArray(list)) return;
+    for (const e of list.slice(0, MAX_ALERTS) as Array<{ id?: unknown; what?: unknown; at?: unknown; to?: unknown } | null>) {
+      const at = typeof e?.at === "string" ? Date.parse(e.at) : NaN;
+      if (!e || typeof e.what !== "string" || !e.what || e.what.length > 200 || e.id === undefined || !(at > now - FEED_FRESH_MS && at <= now + 60_000)) continue;
+      const to = e.to === undefined ? null : String(e.to).trim().toLowerCase();
+      for (const a of on) {
+        if (to !== null && !this.names(a).some((n) => n.toLowerCase() === to)) continue;
+        const key = `${a}\n${source}\n${String(e.id).slice(0, 100)}`;
+        if (this.seen.has(key)) continue;
+        const n = await this.o.signal(a, e.what);
+        if (n === null) continue; // ask again next time
+        this.seen.add(key);
+        if (n > 0) news.add(a);
+      }
+    }
+    for (const k of this.seen) { if (this.seen.size <= MAX_EVENTS_SEEN) break; this.seen.delete(k); }
+  }
+
+  /** The time of the newest letter is a count that only goes up. Putting a letter away can only lower it, and that wakes nobody. */
+  private async fromMailbox(s: MailboxSource, i: number, on: string[], now: number): Promise<Array<{ agentId: string; alert: core.ContactAlert }>> {
+    if (typeof s.dir !== "string" || !s.dir.includes("{agent}")) throw new SourceError("dir needs {agent} in it, the folder of each agent");
+    const from = core.CONTACT_FROM.includes(s.from as never) ? s.from! : "citizen", out: Array<{ agentId: string; alert: core.ContactAlert }> = [];
+    let there = 0;
+    for (const agentId of on) {
+      if (!/^[\w-][\w.-]*$/.test(agentId)) continue;
+      const dir = s.dir.replaceAll("{agent}", agentId);
+      let files: string[];
+      try { files = (await readdir(dir, { withFileTypes: true })).filter((f) => f.isFile() && !f.name.startsWith(".")).map((f) => f.name); there++; }
+      catch { continue; } // no mailbox for this one
+      if (files.length > MAX_LETTERS) throw new SourceError(`more than ${MAX_LETTERS} letters in one mailbox`);
+      let newest = 0;
+      for (const f of files) try { newest = Math.max(newest, Math.floor((await stat(join(dir, f))).mtimeMs)); } catch { /* put away just now */ }
+      const key = `${agentId}\n${i}`;
+      if (newest <= Math.max(now - MAIL_FRESH_MS, this.mail.get(key) ?? 0)) continue;
+      this.mail.set(key, newest);
+      out.push({ agentId, alert: { kind: "mail", from, chat: `mailbox:${i}`, count: newest } });
+    }
+    if (!there) throw new SourceError("no such folder for any agent");
+    return out;
   }
 
   private fromFeed(j: unknown, s: FeedSource, on: string[], now: number): Array<{ agentId: string; alert: core.ContactAlert }> {
