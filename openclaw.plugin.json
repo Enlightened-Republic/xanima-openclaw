@@ -791,7 +791,7 @@
                               "chatTextsPerHour": {
                                 "type": "number",
                                 "minimum": 0,
-                                "description": "Messages an agent receives in one chat in an hour before new ones wait for its next wake (default 20, 0 = no limit). Yours never wait."
+                                "description": "Messages an agent receives in one chat in an hour before new ones wait for its next wake (default 20, 0 = no limit). Yours never wait, and unlimited agents have no such limit."
                               },
                               "feedDelayMinutes": {
                                 "type": "number",

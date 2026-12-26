@@ -282,7 +282,7 @@ until you say so:
 
 - `agents`: who may wake themselves (default: everyone with the inner-life layer).
 - `dailyMax`: wakes per 24 hours for each agent (default 12). `unlimited: ["moss"]`
-  or `["*"]` lifts that cap, and only that cap.
+  or `["*"]` lifts that cap.
 - For everyone: 30 minutes of rest after a wake, six quiet hours for the same want
   (twelve after "let it pass"), never in the middle of a conversation, and a stop
   after three failed turns in a row. All settings: `docs/INNER-LIFE.md` in the
@@ -324,9 +324,11 @@ someone reaching out wakes them as well, like a phone that buzzes:
   `ownerNames` if nobody else can post under it.
 - They are told that something is waiting and how to look, never who wrote or what
   it says. Reading and answering is up to them.
-- Visitors can wake each agent 3 times a day (`visitorWakesPerDay`), and after 20
-  messages in an hour a chat waits for the next wake (`chatTextsPerHour`). Both
-  hold for `unlimited` agents too. Your own messages always get through.
+- Visitors can wake each agent 3 times a day (`visitorWakesPerDay`), `unlimited`
+  agents too. After 20 messages in an hour a chat waits for the next wake
+  (`chatTextsPerHour`). Agents in `unlimited` don't have that limit: they talk as
+  long as they like, and every reply is a model call. Your own messages always get
+  through.
 - In a group chat they are woken one after another, so each reads what the last
   one said. An @ or a wall post waits 3 minutes for others to join it.
 - The daily cap (for everyone but you), the stop after failures and
@@ -735,7 +737,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.1.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.2.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

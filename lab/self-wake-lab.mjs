@@ -146,7 +146,7 @@ try {
   const tell = (path, body) => fetch(town + path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then((r) => r.json());
   await until("the town", 10, () => tell("/seen").catch(() => null));
   const cmd = `\`"${process.execPath}" "${join(HERE, "pretend-town.mjs")}" open\``;
-  const LIMIT = 6, contact = (enabled) => ({ enabled: true, unlimited: AGENTS, contact: { enabled, alerts: [{ url: `${town}/alerts`, tokenEnv: "LAB_PHONE" }], feeds: [{ url: `${town}/feed` }], feedDelayMinutes: 0.05, chatTextsPerHour: LIMIT, howToCheck: { phone: `Your phone: ${cmd}`, feed: `The feed: ${cmd}` } } });
+  const LIMIT = 6, contact = (enabled, caps = { unlimited: AGENTS }) => ({ enabled: true, ...caps, contact: { enabled, alerts: [{ url: `${town}/alerts`, tokenEnv: "LAB_PHONE" }], feeds: [{ url: `${town}/feed` }], feedDelayMinutes: 0.05, chatTextsPerHour: LIMIT, howToCheck: { phone: `Your phone: ${cmd}`, feed: `The feed: ${cmd}` } } });
   let from = Date.now();
   const called = (a) => wakes(a).filter((x) => x.at > from), done = (a) => called(a).filter((x) => x.status !== "started"), mark = async () => { await until("quiet", 20, () => AGENTS.every((a) => wakes(a).every((x) => x.status !== "started"))); from = Date.now(); };
   const opened = async (who, chat) => (await tell("/seen")).seen.filter((s) => s.who === who && s.chat === chat).length;
@@ -186,16 +186,29 @@ try {
   await sleep(4000);
   check("twenty @s from a visitor wake them three times and no more", called("labfern").length === 3 && !called("labmoss").length, `${called("labfern").length} wakes`);
 
+  save(config(contact(true, { dailyMax: 1000 }), null));
+  await sleep(3000);
   await mark();
   await tell("/chatty", { on: true });
   await tell("/send", { chat: "c2", members: AGENTS, from: "labfern" });
   let size = 0;
   for (let same = 0; same < 6;) { await sleep(2000); const now = (await tell("/seen")).chats.c2; same = now === size ? same + 1 : 0; size = now; }
-  check("two of them with no cap who always write back: the chat takes a breather", size >= LIMIT * 2 - 1 && size <= LIMIT * 2 + 1, `${size} texts, then quiet (each may get ${LIMIT} an hour in this lab)`);
+  check("two who are not unlimited and always write back: the chat takes a breather", size >= LIMIT * 2 - 1 && size <= LIMIT * 2 + 1, `${size} texts, then quiet (each may get ${LIMIT} an hour in this lab)`);
 
-  await tell("/chatty", { on: false });
+  save(config(contact(true), null));
+  await sleep(3000);
+  await tell("/send", { chat: "c4", members: AGENTS, from: "labfern" });
+  const long = async () => (await tell("/seen")).chats.c4;
+  await until("a long talk", 60, async () => await long() > LIMIT * 4);
+  const n4 = await long();
+  check("two unlimited ones just keep talking", n4 > LIMIT * 4, `${n4} texts and still going`);
+
   await chat("labmoss", "/selfwake stop");
   await mark();
+  const n5 = await long();
+  await sleep(4000);
+  check("/selfwake stop ends that too", await long() === n5);
+  await tell("/chatty", { on: false });
   await tell("/send", { chat: "c3", members: AGENTS, from: "labfern", as: "owner" });
   await sleep(5000);
   const none = AGENTS.every((a) => !called(a).length);
