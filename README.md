@@ -268,6 +268,44 @@ hooks, tools and the sleep timers. `emotionalProfile` is accepted and stored
 but has no engine field yet. In remote mode the engine runs on the brain
 service, so persona overrides have no effect there.
 
+### Self-waking (off by default)
+
+Agents with the inner-life layer can start a turn themselves when a want gets
+strong enough: lonely, bored, itching to finish something, or a "wake me when"
+note they left. No heartbeat and no message is involved. Each wake is a normal
+turn with the agent's normal tools, **and costs a model call**, so it stays off
+until you say so:
+
+```json
+"innerLife": { "selfWake": { "enabled": true, "agents": ["moss"], "dailyMax": 12 } }
+```
+
+- `agents`: who may wake themselves (default: everyone with the inner-life layer).
+- `dailyMax`: wakes per 24 hours for each agent (default 12). `unlimited: ["moss"]`
+  or `["*"]` lifts that cap, and only that cap.
+- For everyone: 30 minutes of rest after a wake, six quiet hours for the same want
+  (twelve after "let it pass"), never in the middle of a conversation, and a stop
+  after three failed turns in a row. All settings: `docs/INNER-LIFE.md` in the
+  xanima repo.
+- `/selfwake status`, `/selfwake stop`, `/selfwake start`, each with an agent's id
+  after it for just one. Stop means no new wakes from that moment; a turn that is
+  already running finishes. Setting `enabled` to `false` in the config file works
+  too, without a restart.
+- These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
+  not delivered to any chat. What the agent does there is kept as its own memory,
+  and never counts as the owner speaking.
+- After three failures the agent stops waking and the log and `/selfwake status`
+  say why. Nobody is messaged about it.
+- Remote mode: turn it on in both the plugin config and the service's
+  `brain.innerLife`. The service's limits are the ones that count.
+
+**Try it without your own agents.** `npm run build && node lab/self-wake-lab.mjs`
+starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
+brains), with two pretend agents, no channels and a pretend model that costs
+nothing. It checks all of the above and prints what each one woke for. It takes
+a few minutes. Point `--openclaw` at another version's `openclaw.mjs` to try
+that one.
+
 ### System turns
 
 OpenClaw runs heartbeat polls, exec-completion / cron / session-event wakes and
@@ -660,8 +698,9 @@ pick up engine changes, build and `npm pack` `packages/core` in the xanima
 repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
-engine is currently `xanima-core` 0.6.0 (`vendor/xanima-core-0.6.0.tgz`); add an
-engine-commit suffix to the file name only when vendoring an unreleased engine.
+engine is currently an unreleased build of `xanima-core` with self-waking
+(`vendor/xanima-core-0.9.0-selfwake.0.tgz`); swap it for the released engine
+before the next plugin release.
 
 ### Remote-mode tests
 
@@ -688,6 +727,10 @@ this checkout. CI does not build the server, so the remote suites skip there.
 
 ## Release notes
 
+- **Unreleased** — self-waking, off by default (`innerLife.selfWake`, schema v32):
+  an agent's own want can start a turn. `/selfwake status | stop | start`,
+  `brain_inner` in the tool list when the inner-life layer is on, and a throwaway
+  lab (`lab/self-wake-lab.mjs`).
 - **0.7.0** — engine `xanima-core` 0.7.0 (schema v28): the current task and
   handoffs. Every turn starts with `[BRAIN: now]` (what this conversation is
   working on, the plan step, recent handoffs); `brain_now`; `brain_plan` /

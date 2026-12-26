@@ -54,7 +54,8 @@
       "brain_unpublish",
       "brain_room_query",
       "brain_subscribe",
-      "brain_identity"
+      "brain_identity",
+      "brain_inner"
     ]
   },
   "configSchema": {
@@ -679,6 +680,85 @@
         "type": "boolean",
         "default": true,
         "description": "0.5.0: rooms (named shared namespaces with members) on the brain service; no room exists until an admin creates one. Local mode has no rooms."
+      },
+      "innerLife": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "selfWake": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean",
+                        "description": "Must be true for any agent to wake itself."
+                      },
+                      "agents": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Only these agents wake themselves. Unset: every served agent."
+                      },
+                      "unlimited": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Agents with no daily cap (\"*\" = all)."
+                      },
+                      "dailyMax": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Wakes per 24 h for every other agent (default 12)."
+                      },
+                      "restMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Rest after any wake (default 30)."
+                      },
+                      "sameWantHours": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Quiet for the want that caused a wake (default 6, doubled after \"let it pass\")."
+                      },
+                      "quietMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "No wake while the last conversation turn is newer than this (default 10)."
+                      },
+                      "maxFailures": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "Failed turns in a row before that agent's self-waking stops (default 3). Applies to unlimited agents too."
+                      },
+                      "pulseSeconds": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "How often to check (default 60). A check is arithmetic only, no model call."
+                      }
+                    }
+                  }
+                ],
+                "description": "Wants may start a turn. Off unless true or enabled: true, because each wake is a model turn. Stop at any time with /selfwake stop."
+              }
+            }
+          }
+        ],
+        "description": "Inner life (off by default): needs, moods and wants; see docs/INNER-LIFE.md in the xanima repo. true or an object turns it on. On the brain service the same block in its config.json holds the limits."
       },
       "roomRecallMax": {
         "type": "number",

@@ -160,7 +160,8 @@ test("an agent openwave does not serve is refused", async () => {
 });
 
 test("every tool name in the manifest is registered (contracts.tools must match registerTool)", async () => {
-  const mock = setup();
+  const mock = makeMockApi({ enabled: true, config: { agents: [A], innerLife: true } }); // brain_inner is registered only with the inner life on
+  plugin.register(mock.api as never);
   const registered = mock.rec.tools.map((e: unknown) => (typeof e === "function" ? (e as (c: ToolCtx) => { name: string })({ agentId: A }) : (e as { name: string })).name).sort();
   const manifest = (await import("../openclaw.plugin.json", { with: { type: "json" } })).default as { contracts: { tools: string[] } };
 

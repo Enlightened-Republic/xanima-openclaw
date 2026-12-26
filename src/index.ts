@@ -45,8 +45,9 @@ import {
   type RemoteConfigFields,
 } from "./remote/settings.js";
 import { NoisePairTracker, classifySystemTurn, isHeartbeatSessionKey, resolveSystemNoiseSettings, type InputProvenanceLike } from "./system-noise.js";
+import { localWakeStore, registerSelfWake } from "./self-wake.js";
 import { registerRemoteMode, type RemoteRuntime } from "./remote/register.js";
-import { AgentRoster, isDynamicAgents, type AutoAgentsConfig, type AgentsSpec } from "./remote/agents.js";
+import { AgentRoster, isDynamicAgents, listConfiguredAgents, type AutoAgentsConfig, type AgentsSpec } from "./remote/agents.js";
 import { BRAIN_TOOL_OUTPUT_SCHEMA, brainToolResult } from "./tool-result.js";
 import { RESET_REFUSED_TEXT, RESET_TOOL, agentResetAllowed } from "./reset-guard.js";
 import type { BrainConnectionInfo } from "./settings-contract.js";
@@ -201,6 +202,7 @@ export type OpenClawPluginApi = {
   runtime?: {
     cron?: CronService;
     config?: ConfigMutationApi;
+    subagent?: unknown; // read by self-wake.ts
     // docs/plugins/sdk-runtime/agent.md: resolves an agent's OpenClaw workspace dir.
     agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, agentId: string) => string | undefined };
   };
@@ -252,6 +254,8 @@ export type OpenClawPluginApi = {
     }>>;
     get: (params: { lookup: string; fromLine?: number; lineCount?: number; agentSessionKey?: string }) => Promise<unknown>;
   }) => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerCommand?: (command: any) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on: (hookName: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number }) => void;
 };
@@ -770,6 +774,17 @@ export default definePluginEntry({
       return { agentId: candidate };
     };
 
+    // innerLife as the config file has it now, so the self-wake switch works without a restart.
+    // Unreadable or not configured there (older hosts, the legacy entry): what this registration was given.
+    const liveInner = (): unknown => {
+      try {
+        const e = (api.runtime?.config?.current?.() as { plugins?: { entries?: Record<string, { enabled?: boolean; config?: { innerLife?: unknown } }> } } | undefined)?.plugins?.entries?.[PLUGIN_ID];
+        if (e?.enabled === false) return false;
+        return e?.config ? e.config.innerLife : config.innerLife;
+      } catch { return config.innerLife; }
+    };
+    const agentName = (id: string): string | undefined => { try { return listConfiguredAgents(api.runtime?.config?.current?.()).find((a) => a.id === id)?.name; } catch { return undefined; } };
+
     // ─── Remote brain mode ──────────────────────────────────────────────────────
     // brainMode: "remote" → the SharpWave brain service owns storage and sleep.
     // Hand off to src/remote/register.ts and return BEFORE any local wiring, so
@@ -783,6 +798,8 @@ export default definePluginEntry({
         clearSessionAgent,
         contextOptsFor,
         stripControlDirectives,
+        liveInner,
+        agentName,
       });
       remoteRuntime = rt;
       isServed = rt.served;
@@ -829,6 +846,7 @@ export default definePluginEntry({
     };
 
     for (const name of OPENWAVE_TOOL_NAMES) {
+      if (name === "brain_inner" && !core.innerLifeEnabled(config)) continue; // it would only answer "off"
       api.registerTool(
         (toolContext: ToolContextLike) => ({
           name,
@@ -1761,6 +1779,17 @@ export default definePluginEntry({
         log.warn(logFields({ agentId, op: "after_compaction.handle", outcome: "error", error: String(err) }));
       }
     });
+
+    // Self-waking (innerLife.selfWake, off by default): see self-wake.ts.
+    try {
+      registerSelfWake(api, {
+        innerLife: config.innerLife, liveInner, agents: () => config.agents, nameOf: agentName, log,
+        store: localWakeStore((agentId) => ({ ...configFor(agentId), innerLife: liveInner() as OpenwaveConfig["innerLife"] })),
+        resolveAgentId: (ctx) => resolveAgentId(undefined, ctx, config.agents),
+      });
+    } catch (err) {
+      log.warn(logFields({ op: "registerSelfWake", outcome: "error", error: String(err) }));
+    }
 
     try {
       registerPersonaSettingsFeature(api, config, log);

@@ -79,7 +79,7 @@ describe.skipIf(!HAVE_SERVER)("remote brain mode (real sharpwave-server)", () =>
   test("registers only the 13 service tools and no local cron; removes a stale openwave:consolidation job", async () => {
     const h = remote(["ow-alpha"]);
     expect(h.runtime).not.toBeNull();
-    expect(h.rec.tools.map((t: (c: unknown) => { name: string }) => t({ agentId: "ow-alpha" }).name).sort()).toEqual([...REMOTE_TOOL_NAMES].sort());
+    expect(h.rec.tools.map((t: (c: unknown) => { name: string }) => t({ agentId: "ow-alpha" }).name).sort()).toEqual(REMOTE_TOOL_NAMES.filter((n) => n !== "brain_inner").sort()); // inner life is off here
     h.cron.jobs.push({ id: "openwave:consolidation", name: "openwave:consolidation" });
     await h.start();
     expect(h.cron.added).toEqual([]);

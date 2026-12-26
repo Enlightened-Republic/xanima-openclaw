@@ -7,7 +7,7 @@
 // here (any model-supplied value is overwritten).
 //
 //   owner_turn        the run started from an owner message (commands.ownerAllowFrom)          → applies
-//   reflection        a cron / heartbeat (self-reflection) run with no outside input            → applies
+//   reflection        a cron / heartbeat / self-started run with no outside input               → applies
 //   agent_turn        clean own turn, sender not classifiable (no owner list: single-user box) → applies
 //   tool_output       a non-memory tool (web_fetch, read, exec, …) returned output in this run   → refused
 //   untrusted_sender  the run started from a non-owner message (only when ownerAllowFrom is set) → refused
@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isCronSessionKey } from "./provenance.js";
-import { isHeartbeatSessionKey } from "./system-noise.js";
+import { isHeartbeatSessionKey, isSelfWakeSessionKey } from "./system-noise.js";
 
 export const IDENTITY_TOOL = "brain_identity";
 /** Catalog / plumbing tools whose output is not outside content. */
@@ -81,7 +81,7 @@ export class IdentityProvenanceTracker {
     if (sender === "untrusted") return { origin: "untrusted_sender", via: "openclaw" };
     if ((Array.isArray(proposedText) ? proposedText : [proposedText]).some((t) => this.echoes(session, t))) return { origin: "tool_output_echo", via: "openclaw" };
     if (sender === "owner") return { origin: "owner_turn", via: "openclaw" };
-    if (isCronSessionKey(session) || isHeartbeatSessionKey(session)) return { origin: "reflection", via: "openclaw" };
+    if (isCronSessionKey(session) || isHeartbeatSessionKey(session) || isSelfWakeSessionKey(session)) return { origin: "reflection", via: "openclaw" };
     return { origin: "agent_turn", via: "openclaw" };
   }
   private echoes(session: string, text: string): boolean {

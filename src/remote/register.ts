@@ -18,6 +18,7 @@
 
 import * as core from "xanima-core";
 import { BRAIN_TOOL_DEFS } from "xanima-core";
+import { registerSelfWake, remoteWakeStore } from "../self-wake.js";
 import { capImportance, classifyOrigin, readOwnerAllowFrom } from "../provenance.js";
 import { CONSOLIDATION_CRON_ID, type CronService } from "../engram-graft.js";
 import { RemoteBrainClient, RemoteBrainError, checkHealth } from "./client.js";
@@ -110,13 +111,17 @@ export const REMOTE_TOOL_NAMES = [
   "brain_subscribe",
   "brain_focus",
   "brain_identity",
+  // Xanima 0.8 inner life (served by xanima-server >= 0.8.0). Registered only with innerLife on here too.
+  "brain_inner",
 ] as const;
+/** Service plumbing (xanima-server >= 0.9): the self-wake checks. Not exposed to the model. */
+export const WAKE_TOOL = "brain_wake";
 
 /** Service plumbing (xanima-server >= 0.2.0): alignment note + goal triggers for this turn. Not exposed to the model. */
 export const TURN_CONTEXT_TOOL = "brain_turn_context";
 const CONTINUITY_TOOLS = new Set<string>(["brain_record_decision", "brain_update_decision_outcome", "brain_query_decisions", "brain_set_goal", "brain_update_goal", "brain_list_goals",
   "brain_reflect", "brain_replay", "brain_hypothesis", "brain_question", "brain_list_open", "brain_commit", "brain_commitments", "brain_plan", "brain_now", "brain_changes", "brain_conflicts", "brain_briefing", "brain_forget_impact", "brain_export_soul",
-  "brain_room", "brain_publish", "brain_unpublish", "brain_room_query", "brain_subscribe", "brain_focus", "brain_identity"]);
+  "brain_room", "brain_publish", "brain_unpublish", "brain_room_query", "brain_subscribe", "brain_focus", "brain_identity", "brain_inner"]);
 
 // Copied verbatim from xanima-core buildRecallContext so the injected block
 // is byte-identical in shape to local mode.
@@ -147,6 +152,9 @@ export type RemoteHelpers = {
   clearSessionAgent: (key: string | undefined) => void;
   contextOptsFor: (agentId: string) => { externalMemoryActive: boolean };
   stripControlDirectives: (text: string) => string;
+  /** innerLife from the live config file. */
+  liveInner: () => unknown;
+  agentName: (agentId: string) => string | undefined;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -461,6 +469,7 @@ export function registerRemoteMode(
   // Results go through brainToolResult so `details` carries the text: OpenClaw
   // Code Mode / catalog calls hand the model ONLY `details` (see tool-result.ts).
   for (const name of REMOTE_TOOL_NAMES) {
+    if (name === "brain_inner" && !core.innerLifeEnabled(config)) continue;
     const schema = remoteToolSchema(name);
     api.registerTool(
       (toolContext: ToolContextLike) => ({
@@ -1031,6 +1040,17 @@ export function registerRemoteMode(
       appendEpisodeRemote(agentId, sessionKey, "tool", `[compaction: ${event?.compactedCount ?? 0} of ${event?.messageCount ?? 0} messages compacted]`, 0.1);
     } catch { /* never fail a hook */ }
   });
+
+  // Self-waking: needs innerLife.selfWake here (the pulse) AND on the service (the limits). Either one off = off.
+  try {
+    registerSelfWake(api, {
+      innerLife: config.innerLife, liveInner: helpers.liveInner, agents: () => roster.ids(), nameOf: helpers.agentName, log,
+      store: remoteWakeStore(async (agentId, args) => ((await ensureAgent(agentId)) ? call(agentId, `self_wake.${String(args["action"])}`, WAKE_TOOL, args) : null)),
+      resolveAgentId: (ctx) => helpers.resolveAgentId(undefined, ctx),
+    });
+  } catch (err) {
+    log.warn(logFields({ op: "registerSelfWake", outcome: "error", error: redact(String(err)) }));
+  }
 
   log.info(logFields({
     op: "register", outcome: "ok", brainMode: "remote", url: settings.url, agents: dynamic ? `* (${roster.ids().length})` : roster.ids().length,
