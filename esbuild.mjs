@@ -20,7 +20,8 @@ await build({
     "sqlite-vec-windows-x64",
     "node:*",
   ],
-  banner: { js: `// xanima-openclaw — built ${new Date().toISOString()}\n` },
+  // pngjs is CommonJS and asks for node:zlib and friends with require(), which an ES module does not have.
+  banner: { js: `// xanima-openclaw — built ${new Date().toISOString()}\nimport { createRequire as __createRequire } from "node:module";\nconst require = __createRequire(import.meta.url);\n` },
 });
 
 console.log("xanima-openclaw built to dist/index.js");

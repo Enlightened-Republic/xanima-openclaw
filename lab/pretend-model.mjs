@@ -9,17 +9,19 @@
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
+import { glance } from "./pretend-eyes.mjs";
 
 const text = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => p.text ?? "").join("\n"));
 let n = 0;
 const outs = {}, hang = {};
 const play = process.env.PLAY ? (await import(pathToFileURL(process.env.PLAY).href)).play : null;
 createServer((req, res) => {
-  let raw = "", claude = null;
+  let raw = "", claude = null, shown = 0;
   if (req.url.startsWith("/hang")) { const q = new URL(req.url, "http://x").searchParams; hang[q.get("who")] = Number(q.get("secs")); return res.end("ok"); }
   req.on("data", (d) => { raw += d; }).on("end", async () => {
     // The same few lines through Claude Code: `claude` with ANTHROPIC_BASE_URL set to this server.
     if (req.url.includes("/v1/messages") && !req.url.includes("count_tokens")) {
+      shown = raw.match(/"type":"image"/g)?.length ?? 0;
       const b = JSON.parse(raw), str = (c) => (typeof c === "string" ? c : (c ?? []).map((x) => x.text ?? "").join("\n"));
       claude = b.tools?.map((t) => t.name) ?? [];
       raw = JSON.stringify({ tools: claude.map((name) => ({ function: { name: name.replace(/^mcp__openclaw__/, "") } })), messages: [{ role: "system", content: str(b.system) }, ...b.messages.filter((m) => m.role !== "system").flatMap((m) => {
@@ -28,11 +30,13 @@ createServer((req, res) => {
         return [...back.map((x) => ({ role: "tool", content: str(x.content) })), ...(back.length || (!said.length && !used.length) ? [] : [{ role: m.role, content: str(said), ...(used.length ? { tool_calls: used } : {}) }])];
       })] });
     } else if (!req.url.includes("chat/completions")) { res.setHeader("content-type", "application/json"); return res.end('{"object":"list","data":[{"id":"pretend","object":"model"}]}'); }
+    const real = raw.match(/data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]{200}|"media_type":"image\/(?:png|jpeg)","data":"[A-Za-z0-9+/]{200}/g)?.length ?? 0; // pictures, not words about them
+    if (!claude && JSON.parse(raw).model === "pretend-glance") { appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "glance", pictures: real }) + "\n"); res.setHeader("content-type", "application/json"); return res.end(JSON.stringify({ choices: [{ message: { content: glance() } }] })); }
     const body = JSON.parse(raw), all = body.messages.map(text).join("\n"), asked = body.messages.filter((m) => m.role === "user").map(text).filter((t) => !t.startsWith("OpenClaw runtime context")); // that part can quote an older, interrupted wake
     const now = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant" && !m.tool_calls?.length) + 1).filter((m) => m.role === "user").map(text); // this turn only
     const who = /ws[\\/]+(labmoss|labfern)/.exec(all)?.[1] ?? "labmoss"; // whose workspace: both names can come up in a talk
     const aside = claude && !claude.length; // OpenClaw asks for a title or a recap on the side
-    if (!aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
+    if (!aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, front: /\[What you see right now[^\]]*\]\n[^\n]*/.exec(all)?.[0], own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
     if (!aside && process.env.THINK) await new Promise((r) => setTimeout(r, Number(process.env.THINK)));
@@ -47,7 +51,9 @@ createServer((req, res) => {
     const going = out && who === "labfern" && outs[who] >= Number(process.env.LEAVE_AFTER ?? 6);
     const act = last?.role !== "user" && last?.role !== "assistant" ? null : ask ? { action: "answer", plan_id: ask, yes: true } : going ? { action: "leave", plan_id: out } : null;
     const set = look || last?.role === "tool" ? null : act ? JSON.stringify(act) : now.map((t) => /Set this: (\{.*\})\s*(?:\n\nRuntime: .*)?$/.exec(t)?.[1]).find(Boolean);
-    const acted = !aside && play?.({ who, now: now.join("\n"), after: last?.role === "tool" ? text(last) : null });
+    // A picture from a tool can come behind it, in a message of its own.
+    const back = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant") + 1), tool_ = last?.role === "tool" ? last : real ? back.findLast((m) => m.role === "tool") : null;
+    const acted = !aside && play?.({ who, now: now.join("\n"), after: tool_ ? text(tool_) : null, pictures: shown || real });
     if (!aside && last?.role === "tool" && hang[who]) { const s = hang[who]; hang[who] = 0; await new Promise((r) => setTimeout(r, s * 1000)); }
     const named = (name, args) => (has(name) ? { name, arguments: JSON.stringify(args) } : { name: "dispatch_action", arguments: JSON.stringify({ id: name, args }) }); // 2026.11 keeps plugin tools behind its tool search
     const tool = acted ? (acted.tool ? named(...acted.tool) : null) : look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null

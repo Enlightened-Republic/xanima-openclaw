@@ -434,6 +434,28 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   with the most words in common, else the first. The world gets what was `meant`, so
   it can list what to draw next. Once it is drawn, the move uses it by itself.
 
+**Eyes.** With `selfWake.eyes` they see that world, and nobody has to describe it to them:
+
+```jsonc
+"world": { "url": "http://127.0.0.1:8123" },
+"eyes": { "glance": { "url": "https://ai-gateway.vercel.sh/v1/chat/completions", "model": "alibaba/qwen3.7-flash", "tokenEnv": "GLANCE_KEY", "extra": { "reasoning": { "enabled": false } } }, "perHour": 240 }
+```
+
+- **It is just there.** About once a second the world gives the picture from where they
+  stand. The brain notices, for free, whether anything in it is new. Only then a small
+  model glances at the last three pictures. Every turn starts with what is in front of them.
+- **Something can catch their eye.** What a person would stop for wakes them, once.
+- **`brain_look`** gives their own mind the picture itself, sharp. `at: "Algen's shop"`
+  turns their eyes to where they last saw it.
+- **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
+  `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
+  this, without a world or a glance model. Their model has to take pictures.
+- **What it costs.** A glance is a call to that model with three small pictures, at most
+  `perHour` for each agent. The pictures go to whoever runs it.
+
+`src/eyes.ts` says what the world has to answer to `see`. It needs a brain with schema v38,
+and in remote mode a service that has it too.
+
 The world answers `POST <url>` with JSON: `where`, `look`, `body`, `do`, `try` and
 `turn`. The questions and answers are at the top of `src/world.ts`, and
 `lab/pretend-world.mjs` is a small world that does all of it. What it says is given
@@ -841,7 +863,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.8.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.9.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

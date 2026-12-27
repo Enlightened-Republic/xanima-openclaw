@@ -1,0 +1,156 @@
+// Eyes, through the plugin: real brains, a mock host, a little world that draws what they see, and a pretend model that glances.
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer as createHttp, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PNG } from "pngjs";
+import jpeg from "jpeg-js";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as core from "xanima-core";
+import plugin from "../src/index.js";
+import { Eyes, enlarge, greyOf, pictureType, type SightStore } from "../src/eyes.js";
+import { remoteWakeStore } from "../src/self-wake.js";
+import { makeMockApi } from "./mock-api.js";
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (f: () => unknown, ms = 10_000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) if (f()) return; throw new Error("it never happened"); };
+let proc: ChildProcess, model: Server, url = "", glanceUrl = "", dir = "";
+let answer: (n: number) => { status?: number; text: string } = () => ({ text: "{}" });
+const glances: Array<{ key?: string; body: { model: string; reasoning?: unknown; messages: Array<{ content: Array<{ type: string; image_url?: { url: string }; text?: string }> }> } }> = [];
+const log = () => readFileSync(join(dir, "world.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, any>);
+const seen = (stop: number, what = "A red cart under a lamp.") => ({ text: `Here you go: ${JSON.stringify({ see: what, things: [{ what: "Fern's cart", x: 500, y: 400 }], stop })}` });
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), "xanima-eyes-"));
+  writeFileSync(join(dir, "world.log"), "");
+  model = createHttp((q, r) => { let raw = ""; q.on("data", (d) => { raw += d; }).on("end", () => { glances.push({ key: q.headers.authorization, body: JSON.parse(raw) }); const a = answer(glances.length); r.writeHead(a.status ?? 200, { "content-type": "application/json" }); r.end(JSON.stringify({ choices: [{ message: { content: a.text } }] })); }); });
+  const free = createHttp();
+  await new Promise<void>((ok) => free.listen(0, "127.0.0.1", ok)); const port = (free.address() as AddressInfo).port; await new Promise((ok) => free.close(ok));
+  await new Promise<void>((ok) => model.listen(0, "127.0.0.1", ok));
+  url = `http://127.0.0.1:${port}`; glanceUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1/chat/completions`;
+  proc = spawn(process.execPath, [resolve(__dirname, "../lab/pretend-world.mjs")], { env: { ...process.env, PORT: String(port), SIGHT: "1", LOG: join(dir, "world.log"), SPEED: "2000" } });
+  for (let i = 0; i < 100 && !(await fetch(url, { method: "POST", body: "{}" }).then(() => true, () => false)); i++) await wait(50);
+});
+afterAll(() => { proc.kill(); model.close(); rmSync(dir, { recursive: true, force: true }); });
+
+describe("pictures", () => {
+  it("become 32 x 24 in grey", () => {
+    const data = Buffer.alloc(64 * 48 * 4, 255); for (let i = 0; i < 64 * 24 * 4; i++) data[i] = 0;
+    const g = greyOf(jpeg.encode({ data, width: 64, height: 48 }, 95).data);
+    expect(g).toHaveLength(768); expect(g[0]).toBeLessThan(20); expect(g[767]).toBeGreaterThan(235);
+  });
+  it("small art is enlarged with hard edges, on light grey where it is see-through", () => {
+    const p = new PNG({ width: 2, height: 1 }); p.data = Buffer.from([255, 0, 0, 255, 0, 0, 0, 0]);
+    const e = enlarge(PNG.sync.write(p)), b = PNG.sync.read(e.data);
+    expect(e).toMatchObject({ w: 2, h: 1, times: 384 }); expect(b.width).toBe(768);
+    const px = (x: number) => [...b.data.subarray(x * 4, x * 4 + 4)];
+    expect(px(383)).toEqual([255, 0, 0, 255]); expect(px(384)).toEqual([205, 205, 205, 255]);
+  });
+  it("are known by their bytes", () => { expect(pictureType(Buffer.from("GIF89a......"))).toBe("image/gif"); expect(pictureType(Buffer.from("<svg></svg>"))).toBeNull(); });
+});
+
+describe("in the plugin", () => {
+  let stop: (() => Promise<unknown>) | null = null;
+  afterEach(async () => { await stop?.(); stop = null; glances.length = 0; });
+  const start = (agent: string, eyes: unknown) => {
+    process.env.LAB_EYES_KEY = "ey3";
+    const pc = { agents: [agent], consolidationCronEnabled: false, innerLife: { needRates: { social: 0, novelty: 0, competence: 0, autonomy: 0, rest: 0 }, selfWake: { enabled: true, unlimited: ["*"], pulseSeconds: 600, restMinutes: 0, world: { url }, eyes } } };
+    const m = makeMockApi(pc, { configFile: { plugins: { entries: { xanima: { enabled: true, config: pc } } } } }), asked: string[] = [];
+    (m.api.runtime as Record<string, unknown>)["subagent"] = { async run(p: { message: string }) { asked.push(p.message); return { runId: String(asked.length) }; }, async waitForRun() { return { status: "ok", terminalReply: { text: "Oh, look at that." } }; } };
+    plugin.register(m.api as never);
+    stop = () => m.fire("gateway_stop", {}, {});
+    const ctx = { sessionKey: `agent:${agent}:main`, agentId: agent, workspaceDir: join(dir, "ws") };
+    const tool = () => m.rec.tools.map((t) => (typeof t === "function" ? t(ctx) : t)).find((t) => t.name === "brain_look");
+    return { m, asked, ctx, tool, front: async () => ((await m.fire("before_prompt_build", { prompt: "hi", messages: [] }, ctx)) as Array<{ prependContext?: string } | undefined>).map((r) => r?.prependContext ?? "").join("\n") };
+  };
+
+  it("they see by themselves, are woken by what a person would stop for, know it in every turn, and can look at it", async () => {
+    answer = () => seen(9);
+    const t = start("labmoss", { glance: { url: glanceUrl, model: "small-eyes", tokenEnv: "LAB_EYES_KEY", extra: { reasoning: { enabled: false } } } });
+    await t.m.fire("gateway_start", {}, {});
+    await until(() => t.asked.length);
+    expect(t.asked[0]).toMatch(/Something caught your eye: A red cart under a lamp\./);
+    expect(glances[0]!.key).toBe("Bearer ey3"); expect(glances[0]!.body).toMatchObject({ model: "small-eyes", reasoning: { enabled: false } });
+    expect(glances[0]!.body.messages[0]!.content[0]!.image_url!.url).toMatch(/^data:image\/jpeg;base64,\/9j/);
+    expect(await t.front()).toMatch(/What you see right now[^]*A red cart under a lamp/);
+    const n = glances.length; await wait(2500); expect(glances.length).toBeLessThanOrEqual(n + 1); // nothing new to see, nothing to pay
+
+    const now = await t.tool().execute("l1", {});
+    expect(now.content.map((c: { type: string }) => c.type)).toEqual(["text", "image"]);
+    expect(jpeg.decode(Buffer.from(now.content[1].data, "base64")).width).toBe(512); // the sharp one
+    const at = await t.tool().execute("l2", { at: "Fern's cart" });
+    expect(at.content[0].text).toMatch(/^You look at Fern's cart\./); expect(at.content[1].mimeType).toBe("image/jpeg");
+    expect(log().find((e) => e.kind === "looks")).toMatchObject({ who: "labmoss", what: "look at Fern's cart", at: { x: 0.5, y: 0.4 } });
+    const never = await t.tool().execute("l3", { at: "the lighthouse" });
+    expect(never.details.error).toMatch(/haven't seen "the lighthouse"/); expect(never.content).toHaveLength(1);
+  }, 20_000);
+
+  it("something nice to see is kept, and wakes nobody", async () => {
+    answer = () => seen(4, "A quiet pond.");
+    const t = start("labfern", { glance: { url: glanceUrl, model: "small-eyes" } });
+    await t.m.fire("gateway_start", {}, {});
+    await until(() => glances.length); await wait(400);
+    expect(await t.front()).toMatch(/A quiet pond/); expect(t.asked).toEqual([]);
+  }, 20_000);
+
+  it("they see a picture of their own, and nobody else's files", async () => {
+    const ws = join(dir, "ws"); mkdirSync(join(ws, "art"), { recursive: true });
+    const p = new PNG({ width: 16, height: 16 }); p.data.fill(200); writeFileSync(join(ws, "art/fox.png"), PNG.sync.write(p));
+    writeFileSync(join(ws, "notes.png"), "not a picture"); writeFileSync(join(dir, "secret.png"), PNG.sync.write(p)); symlinkSync(join(dir, "secret.png"), join(ws, "link.png"));
+    writeFileSync(join(ws, "broken.png"), PNG.sync.write(p).subarray(0, 40));
+    const t = start("labart", true), look = async (picture: string) => t.tool().execute(picture, { picture });
+    const fox = await look("art/fox.png");
+    expect(fox.content[0].text).toMatch(/This is fox\.png\. It is 16 x 16, shown 48 times as big/); expect(PNG.sync.read(Buffer.from(fox.content[1].data, "base64")).width).toBe(768);
+    expect(core.sightsOf("labart", { innerLife: { selfWake: true } }, {})[0]).toMatchObject({ what: "A picture of mine: fox.png", picture: "art/fox.png" });
+    for (const f of ["../secret.png", join(dir, "secret.png"), "link.png", "gone.png"]) expect((await look(f)).details.error).toMatch(/isn't in your workspace/);
+    expect((await look("notes.png")).details.error).toMatch(/isn't a picture/); expect((await look("broken.png")).details.error).toMatch(/broken/);
+  });
+
+  it("without eyes there is no brain_look", () => { expect(start("labmoss", undefined).tool()).toBeUndefined(); });
+});
+
+describe("what can go wrong", () => {
+  const make = (over: object = {}, eyes: object = {}) => {
+    let t = 1_000_000, n = 0;
+    const store = { see: vi.fn(() => ({ look: true, why: "new", novelty: 1, change: 1, view: "v" }) as core.Glimpse), keep: vi.fn(() => ({ ok: true, id: `s${++n}` })), find: () => null, inFront: () => null } satisfies SightStore;
+    const see = vi.fn(async () => ({ id: "p1", jpeg: Buffer.from("x").toString("base64"), grey: Buffer.alloc(768, 9).toString("base64"), moving: false, blocked: false }) as never), warn = vi.fn(), nudge = vi.fn();
+    return { store, see, warn, nudge, on: (ms: number) => { t += ms; }, e: new Eyes({ live: () => ({ glance: { url: glanceUrl, model: "m" }, ...eyes }), agents: () => ["x"], isOn: () => true, world: { on: true, see, act: vi.fn() } as never, store, nudge, log: { info: vi.fn(), warn }, now: () => t, ...over }) };
+  };
+  const done = async (id: string, w: ReturnType<typeof make>, n: number) => { await w.e.tick(id); await until(() => glances.length >= n); await wait(60); };
+  afterEach(() => { glances.length = 0; });
+
+  it("a glance limit an hour, and the eyes stay free after it", async () => {
+    answer = () => seen(1);
+    const w = make({}, { perHour: 2 });
+    await done("lim", w, 1); await done("lim", w, 2); await w.e.tick("lim"); await wait(60);
+    expect(glances).toHaveLength(2); expect(w.store.see).toHaveBeenCalledTimes(3);
+    w.on(3600_001); await done("lim", w, 3); expect(glances).toHaveLength(3);
+  });
+  it("a model that is out, or talks nonsense, costs them nothing but that glance", async () => {
+    answer = () => ({ status: 429, text: "" });
+    const w = make();
+    await done("out", w, 1); await w.e.tick("out");
+    expect(w.see).toHaveBeenCalledTimes(1); expect(w.warn).toHaveBeenCalledTimes(1); // resting
+    w.on(10_001); answer = () => ({ text: "I see a lovely" });
+    await done("out", w, 2); expect(w.store.keep).not.toHaveBeenCalled(); expect(w.warn).toHaveBeenCalledTimes(1);
+  });
+  it("eyes that are closed are asked again only after a while, and a surprise does not wait forever", async () => {
+    const w = make(); w.see.mockResolvedValueOnce(null as never);
+    await w.e.tick("shut"); await w.e.tick("shut"); expect(w.see).toHaveBeenCalledTimes(1);
+    w.on(10_001); answer = () => seen(8);
+    await done("shut", w, 1);
+    expect(w.nudge).toHaveBeenCalledWith("shut"); expect(w.e.saw("shut")).toMatchObject({ id: "s1", picture: "p1" });
+    w.on(60_001); expect(w.e.saw("shut")).toBeUndefined();
+  });
+});
+
+it("a brain service is asked the same, in its own words", async () => {
+  const calls: Array<Record<string, unknown>> = [], out: Record<string, unknown> = { see: { look: true, view: "v" }, sight_keep: { ok: true, id: "s" }, look_for: { found: null }, sights: { sights: [], inFront: { text: "A cart." } } };
+  const s = remoteWakeStore(async (_a, args) => { calls.push(args); return { text: JSON.stringify(out[args["action"] as string]) }; }).sight;
+  expect(await s.see("a", { grey: new Uint8Array(768) })).toMatchObject({ look: true }); expect(calls[0]!["view"]).toMatchObject({ grey: expect.any(Array) });
+  expect(await s.keep("a", { what: "x" })).toMatchObject({ id: "s" }); expect(await s.find("a", "cart")).toBeNull(); expect(await s.inFront("a")).toEqual({ text: "A cart." });
+  out["see"] = { off: true }; expect(await s.see("a", { grey: [] })).toBeNull();
+  expect(await remoteWakeStore(async () => ({ text: "unknown action", isError: true })).sight.see("a", { grey: [] })).toBeNull();
+});

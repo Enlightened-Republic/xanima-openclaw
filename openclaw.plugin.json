@@ -56,7 +56,8 @@
       "brain_subscribe",
       "brain_identity",
       "brain_inner",
-      "brain_do"
+      "brain_do",
+      "brain_look"
     ]
   },
   "configSchema": {
@@ -919,6 +920,59 @@
                           }
                         },
                         "description": "A world these agents have a body in: they sense it on every wake, act in it with their answer, and make up moves of their own. Off unless set."
+                      },
+                      "eyes": {
+                        "description": "Eyes in that world, and for pictures of their own (brain_look). Off unless true or an object. They see by themselves only with glance set.",
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "glance": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "url",
+                                  "model"
+                                ],
+                                "properties": {
+                                  "url": {
+                                    "type": "string",
+                                    "description": "An OpenAI-style chat completions address."
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "description": "A small model that sees pictures."
+                                  },
+                                  "tokenEnv": {
+                                    "type": "string",
+                                    "description": "Name of the environment variable that holds its key. Never the key itself."
+                                  },
+                                  "extra": {
+                                    "type": "object",
+                                    "description": "Sent along with each request, such as { \"reasoning\": { \"enabled\": false } }."
+                                  }
+                                },
+                                "description": "The small model that glances when something is new. It gets the last three pictures, and costs money."
+                              },
+                              "perHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Most glances an hour for each agent (default 240)."
+                              },
+                              "folders": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Folders besides their workspace with pictures they may open."
+                              }
+                            }
+                          }
+                        ]
                       }
                     }
                   }

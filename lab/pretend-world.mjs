@@ -9,6 +9,7 @@
 // STATE survives a restart of the world itself. LOG gets one line for each thing that happens.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import jpeg from "jpeg-js";
 
 /** Without a word from the turn for this long, it is gone. */
 const HOLD = 6000;
@@ -123,6 +124,7 @@ function act(p, b) {
     seen(p, `${p.name} starts pouring cocoa for ${q === p ? "themselves" : q.name}.`);
     return go({ id: b.id, verb: "pour", by: p.id, to: q.id, ms: POUR, done: q.cup });
   }
+  if (/^look at/.test(text) && b.at) { if (!pictures.has(b.at.picture)) return no("that picture is too long ago"); p.eyes = { x: b.at.x, y: b.at.y }; log("looks", { who: p.id, what: b.what, at: b.at }); return { ok: true, did: b.what }; }
   const now_ = (did, tells) => { p.now = { what: did, why: b.because ?? null, since: now }; seen(p, tells); log("does", { who: p.id, what: did, because: b.because }); return { ok: true, did }; };
   if (/^sit/.test(text)) {
     if (p.seat) return no("you're sitting already");
@@ -135,6 +137,30 @@ function act(p, b) {
   return no(`that can't be done here. You can: ${can(p).join(", ")}`);
 }
 
+/** What they see: the other places as blocks side by side, a cross where they turned their eyes, and a tall white figure for whoever is there. SIGHT=1 gives them eyes. */
+const pictures = new Map();
+let shot = 0;
+function see(p, b) {
+  if (b.again) { const old = pictures.get(b.again); return old ? { ok: true, ...old, jpeg: paint(old.of, b.sharp ? 4 : 1) } : { ok: false }; }
+  const names = Object.keys(scene.places), of = { here: names.indexOf(p.place), n: names.length, at: p.eyes ?? null, people: near(p).length };
+  const one = { id: `${p.id}-${++shot}`, place: p.place, position: { x: p.x, y: p.y }, walking: p.act?.verb === "go" && !p.act.half, turning: false, blocked: false, of };
+  pictures.set(one.id, one);
+  if (pictures.size > 200) pictures.delete(pictures.keys().next().value);
+  return { ok: true, ...one, jpeg: paint(of, 1) };
+}
+function paint(o, big) {
+  const w = 128 * big, h = 96 * big, data = Buffer.alloc(w * h * 4, 255);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = x / w, v = y / h, k = Math.floor(u * o.n), i = (y * w + x) * 4;
+    let c = v > 0.7 ? [70, 120, 60] : [150, 190, 230];
+    if (k !== o.here && v > 0.3 + 0.1 * (k % 3) && v < 0.7 && (u * o.n) % 1 > 0.2 && (u * o.n) % 1 < 0.8) c = [[200, 40, 40], [40, 40, 160], [240, 220, 90]][k % 3];
+    if (o.people && Math.abs(u - 0.5) < 0.06 && v > 0.35 && v < 0.9) c = [250, 250, 250];
+    if (o.at && (Math.abs(u - o.at.x) < 0.02 || Math.abs(v - o.at.y) < 0.02)) c = [0, 0, 0];
+    data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2];
+  }
+  return jpeg.encode({ data, width: w, height: h }, 80).data.toString("base64");
+}
+
 function answer(b) {
   tick();
   const p = S.people[b.agent];
@@ -142,6 +168,7 @@ function answer(b) {
   if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half && !p.act.turn ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
+  if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);
   if (b.op === "try") return can(p).some((c) => c.toLowerCase() === String(b.move?.name).toLowerCase()) ? no("that name is taken by something everyone can do") : (b.move?.steps ?? []).every((s) => Object.entries(s.hold ?? {}).every(([k, v]) => (S.poses ? k === "pose" && poseNames().includes(v) : BODY[k]))) ? { ok: true } : no("this body can't do that");
   if (b.op === "do") {
     if (S.done[b.id]) return S.done[b.id]; // the same act, sent again

@@ -24,6 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
+import { Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore } from "./eyes.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
@@ -49,6 +50,8 @@ export interface WakeStore {
   leftOff: LeftOffStore;
   /** Moves they made up for their body in a world. */
   moves: MoveStore;
+  /** What they saw. */
+  sight: SightStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;
   start(agentId: string): Awaitable<unknown>;
   status(agentId: string): Awaitable<core.WakeStatus | null>;
@@ -73,6 +76,8 @@ export interface SelfWakerOptions {
   contact?: ContactWatch;
   /** The world they have a body in. Unset, or not configured: they only talk and use their tools. */
   world?: World;
+  /** Their eyes in it. Unset or off: they know the world only by what it tells them. */
+  eyes?: Eyes;
   /** This gateway, and this run of it: turns of an earlier run died with it. */
   host?: { id: string; run: string };
   log: Log;
@@ -151,6 +156,7 @@ export class SelfWaker {
     s.timer = setInterval(() => void this.pulse(), this.o.pulseMs);
     this.outside = AsyncLocalStorage.snapshot();
     s.timer.unref?.();
+    this.o.eyes?.open();
     this.o.log.info(fields({ op: "self_wake", outcome: "armed", pulseSeconds: this.o.pulseMs / 1000, agents: this.o.agents().filter(this.o.isOn).join(",") }));
   }
   disarm(): void {
@@ -163,6 +169,7 @@ export class SelfWaker {
     s.inTurn.clear(); // the gateway is closing: whatever ran is over, and may never say so
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
+    this.o.eyes?.close();
     void this.o.world?.close();
   }
 
@@ -226,8 +233,8 @@ export class SelfWaker {
   /** Ask one brain, one question at a time: whoever is asked next already knows which chats are being answered. */
   private claim(agentId: string): Promise<core.WakeClaim | null> {
     const p = this.claiming.then(async () => {
-      const world = this.o.world?.on ? await this.o.world.where(agentId) : undefined;
-      const c = await this.o.store.claim(agentId, [...this.busyChats.keys()], { ...(world ? { world } : {}), ...(this.o.host ? { host: this.o.host } : {}) });
+      const world = this.o.world?.on ? await this.o.world.where(agentId) : undefined, saw = world && this.o.eyes?.on ? this.o.eyes.saw(agentId) : undefined;
+      const c = await this.o.store.claim(agentId, [...this.busyChats.keys()], { ...(world ? { world: { ...world, ...(saw ? { saw } : {}) } } : {}), ...(this.o.host ? { host: this.o.host } : {}) });
       for (const x of c?.wake?.chats ?? []) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
       return c;
     });
@@ -381,6 +388,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
     moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
+    sight: { see: (a, v) => core.see(a, configFor(a), v), keep: (a, s) => core.keepSight(a, configFor(a), s), find: (a, about) => core.lookFor(a, configFor(a), about), inFront: (a) => core.inFront(a, configFor(a)) },
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
@@ -411,6 +419,12 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       list: async (a) => (await json<{ moves?: core.Move[] }>(a, { action: "moves" }))?.moves ?? null,
       keep: (a, m) => json(a, { action: "move_keep", ...m }),
       used: (a, name) => json(a, { action: "move_used", name }),
+    },
+    sight: {
+      see: async (a, v) => { const g = await json<core.Glimpse & { off?: boolean }>(a, { action: "see", view: { ...v, grey: Array.from(v.grey) } }); return g && !g.off ? g : null; },
+      keep: (a, sight) => json(a, { action: "sight_keep", sight }),
+      find: async (a, about) => (await json<{ found?: core.Found | null }>(a, { action: "look_for", about }))?.found ?? null,
+      inFront: async (a) => (await json<{ inFront?: { text: string } | null }>(a, { action: "sights" }))?.inFront ?? null,
     },
     stop: (a, reason) => json(a, { action: "stop", reason }),
     start: (a) => json(a, { action: "start" }),
@@ -447,8 +461,12 @@ export function registerSelfWake(api: HostApi, o: {
   });
   const liveWorld = () => (o.liveInner() as { selfWake?: { world?: unknown } } | undefined)?.selfWake?.world;
   const world = new World({ live: liveWorld, moves: o.store.moves, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
+  const eyes = new Eyes({
+    live: () => (o.liveInner() as { selfWake?: { eyes?: unknown } } | undefined)?.selfWake?.eyes, agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a),
+    world, store: o.store.sight, log: o.log, nudge: (a) => (shared().owner ?? waker).later(a, 0),
+  });
   const waker: SelfWaker = new SelfWaker({
-    agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, host: hostRun(),
+    agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, eyes, host: hostRun(),
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
     pulseMs: Math.max(1, Number.isFinite(secs) ? secs : 60) * 1000,
   });
@@ -465,6 +483,18 @@ export function registerSelfWake(api: HostApi, o: {
       return brainToolResult(r.text, { isError: r.isError === true });
     },
   }), { name: DO_TOOL });
+  if (eyes.on) {
+    api.on("before_prompt_build", async (_e, ctx: { sessionKey?: string }) => { const a = o.resolveAgentId(ctx), text = o.agents().includes(a) ? await eyes.before(a) : ""; return text ? { prependContext: text } : undefined; });
+    api.registerTool?.((ctx: { sessionKey?: string; workspaceDir?: string } | undefined) => ({
+      name: LOOK_TOOL, ...LOOK_TOOL_DEF, catalogMode: "direct-only",
+      async execute(callId: string, params: Record<string, unknown> | undefined) {
+        const a = o.resolveAgentId(ctx);
+        if (!o.agents().includes(a)) return brainToolResult("No agent is known for this call.", { isError: true });
+        const r = await eyes.lookTool(a, ctx?.sessionKey, callId, params, ctx?.workspaceDir), t = brainToolResult(r.text, { isError: r.isError === true });
+        return r.image ? { ...t, content: [...t.content, { type: "image" as const, ...r.image }] } : t;
+      },
+    }), { name: LOOK_TOOL });
+  }
   // `restart` keeps the pulse: a citizen alone has no next turn to re-arm it, and a new
   // generation takes it over in arm(). Every other reason means the plugin is going away.
   api.lifecycle.registerRuntimeLifecycle({ id: "xanima-self-wake", description: "xanima self-wake pulse", cleanup: ({ reason }) => { if (reason !== "restart") waker.disarm(); } });

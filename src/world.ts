@@ -44,8 +44,10 @@ export interface MoveStore {
   keep(agentId: string, m: { name: string; like: string; steps: core.MoveStep[] }): Awaitable<{ ok?: boolean; error?: string } | null>;
   used(agentId: string, name: string): Awaitable<unknown>;
 }
-export interface Act { what?: string; because?: string; move?: core.MoveInput; error?: string }
+export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string }
+/** What is before their eyes. `jpeg` and `grey` in base64. */
+export interface Seen { id: string; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean }
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
@@ -57,7 +59,7 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
-const TIMEOUT_MS = 3000, MAX_BYTES = 64 * 1024;
+const TIMEOUT_MS = 3000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
 export const HOLD_MS = 2000;
 const MAX_LATER = 60 * 60_000;
@@ -114,7 +116,7 @@ export class World {
   get on(): boolean { return this.source() !== null; }
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
-  private async ask(op: string, agent: string, more: object = {}): Promise<Record<string, unknown> | null> {
+  private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES): Promise<Record<string, unknown> | null> {
     const s = this.source();
     if (!s) return null;
     try {
@@ -122,7 +124,7 @@ export class World {
       const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more }) });
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
-      if (text.length > MAX_BYTES) throw new Error("its answer is too long");
+      if (text.length > max) throw new Error("its answer is too long");
       const j = JSON.parse(text) as unknown;
       if (!j || typeof j !== "object") throw new Error("its answer is not an object");
       this.down = false;
@@ -139,6 +141,13 @@ export class World {
     const j = await this.ask("where", agentId);
     if (j) this.expect(agentId, j["readyIn"]);
     return core.readWhereabouts(j);
+  }
+  /** The picture from where they stand (eyes.ts). null when there is none: a world without eyes, or theirs are closed. */
+  async see(agentId: string, o: { again?: string; sharp?: boolean } = {}): Promise<Seen | null> {
+    const j = await this.ask("see", agentId, o, MAX_PICTURE);
+    if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
+    const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);
+    return id ? { id, jpeg: j["jpeg"], ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true } : null;
   }
   private readonly due = new Map<string, number>();
   private expect(agentId: string, ms: unknown): void {
@@ -206,7 +215,7 @@ export class World {
       if (missing.length) note = `Your move "${c.name}" is kept. Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.`;
       r = await send({ move: { name: c.name, steps: c.steps } });
     } else if (own) { name = own.name; const body = await this.body(agentId); r = await send({ move: { name: own.name, steps: body ? core.fitMove(own.steps, body) : own.steps } }); }
-    else if (a.what) r = await send({ what: line(a.what, 300) });
+    else if (a.what) r = await send({ what: line(a.what, 300), ...(a.at ? { at: a.at } : {}) });
     else return fail("say what you want to do");
     if (r?.["ok"] !== true) return fail(line(r?.["why"], 300) || "the world did not answer");
     if (name) await this.o.moves.used(agentId, name);

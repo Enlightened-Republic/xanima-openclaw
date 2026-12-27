@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|eyes|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -10,6 +10,7 @@
 // The bench they meet at is pretend-world.mjs, and what they say there is pretend-citizens.mjs.
 // It checks the plan's "works when" list and prints what each citizen woke for.
 import { spawn, spawnSync } from "node:child_process";
+import { PNG } from "pngjs";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
@@ -45,7 +46,7 @@ const HAS_HEARTBEAT = year * 12 + month < 2026 * 12 + 12, NO_HEARTBEAT = HAS_HEA
 const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, FAST]))) => ({
   update: { checkOnStart: false },
   gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
-  models: { mode: "replace", providers: { lab: { baseUrl: `http://127.0.0.1:${mp}/v1`, apiKey: "pretend", api: "openai-completions", models: [{ id: "pretend", name: "pretend", contextWindow: 128000, maxTokens: 4096, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
+  models: { mode: "replace", providers: { lab: { baseUrl: `http://127.0.0.1:${mp}/v1`, apiKey: "pretend", api: "openai-completions", models: [{ id: "pretend", name: "pretend", contextWindow: 128000, maxTokens: 4096, input: ["text", "image"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
   agents: { ownership: "explicit", defaults: { ...(CLAUDE ? { model: "anthropic/claude-sonnet-5-5", models: { "anthropic/claude-sonnet-5-5": { agentRuntime: { id: "claude-cli" } } } } : { model: "lab/pretend" }), workspace: join(root, "ws"), ...NO_HEARTBEAT }, entries: Object.fromEntries(AGENTS.map((a) => [a, { workspace: join(root, "ws", a) }])) },
   plugins: { allow: ["xanima", ...(CLAUDE ? ["anthropic"] : [])], load: { paths: [join(root, "plugin")] }, entries: { xanima: { enabled: true, hooks: { allowConversationAccess: true }, config: {
     agents: AGENTS, consolidationCronEnabled: false,
@@ -471,6 +472,38 @@ try {
   check("a no is a no: the one who said it stays where they are, and nothing starts", !!said("labmoss", /worn out/) && !log(null, "labfern").length && !AGENTS.flatMap(out).length, `${said("labfern", /rather sleep/)?.answer} / ${said("labmoss", /worn out/)?.answer.split("\n")[0]}`);
   check("nobody was moved by anyone but themselves", happened().filter((e) => e.kind === "starts" && !String(e.because).startsWith("the lab")).every((e) => asked().slice(a0).some((c) => c.who === e.who && c.at <= e.at && ((c.answer ?? "").includes(e.because) || JSON.stringify(c.tool ?? "").includes(e.because)))));
   check("the world's key is in no brain, log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-world")));
+  await stop(g); await stop(m); await stop(world);
+  model = start([join(HERE, "pretend-model.mjs")]);
+  }
+  if (part("eyes")) {
+  // They stand at the pond and see. Something catches their eye, they look, and what comes back is the picture itself.
+  await stop(model);
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const worldLog = join(root, "eyes-world.log"), a0 = asked().length, mine = () => asked().slice(a0), said = (re) => mine().find((c) => re.test(c.answer ?? ""));
+  const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), LOG: worldLog, SIGHT: "1" });
+  await until("the world", 10, () => fetch(`${town}/state`, { method: "POST", body: "{}" }).then(() => true, () => false));
+  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-eyes.mjs") }), fox = new PNG({ width: 16, height: 16 });
+  for (let i = 0; i < 256; i++) fox.data.set([200, (i * 7) % 256, 40, (i % 16) + (i >> 4) < 6 ? 0 : 255], i * 4);
+  mkdirSync(join(root, "ws", "labmoss"), { recursive: true });
+  writeFileSync(join(root, "ws", "labmoss", "fox.png"), PNG.sync.write(fox));
+  const g = await gateway({ enabled: true, unlimited: AGENTS, agents: ["labmoss"], world: { url: town }, eyes: { glance: { url: `http://127.0.0.1:${mp}/v1/chat/completions`, model: "pretend-glance", tokenEnv: "LAB_GLANCE" } } }, { LAB_GLANCE: "lab-glance" }, Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, 0])));
+  const woke = await until("a wake", 40, () => wakes("labmoss").find((x) => x.key.startsWith("world-saw:")));
+  check("something they saw wakes them, and nobody asked them to look", !!woke, woke?.reason);
+  const front = await until("a look", 40, () => said(/real picture/));
+  check("they look, and the picture itself reaches their mind", /[1-9]\d* real picture/.test(front?.answer ?? ""), front?.answer);
+  const say = (message) => call("chat.send", { sessionKey: "agent:labmoss:main", message, idempotencyKey: randomUUID() });
+  say("Look at the cart.");
+  const cart = await until("the cart", 40, () => said(/You look at the red cart/)), turned = existsSync(worldLog) && readFileSync(worldLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.kind === "looks");
+  check("\"look at the cart\" turns their eyes to where they saw it", !!cart && turned?.at?.x === 0.25, cart?.answer);
+  check("a turn starts with what is in front of them", mine().some((c) => c.front), mine().find((c) => c.front)?.front);
+  say("Look at your fox.");
+  const art = await until("the fox", 40, () => said(/This is fox\.png/));
+  check("they see a picture they made", /[1-9]\d* real picture/.test(art?.answer ?? "") && /16 x 16/.test(art?.answer ?? ""), art?.answer);
+  const n = () => mine().filter((c) => c.who === "glance").length, n0 = n();
+  await sleep(8000);
+  check("nothing new to see costs next to nothing", n() - n0 <= 2, `${n() - n0} glances in 8 seconds, ${n()} in all`);
+  check("whoever has no eyes switched on sees nothing", sql("labfern", "SELECT * FROM inner_sights").length === 0);
+  check("the glance key is in no log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-glance")));
   await stop(g); await stop(m); await stop(world);
   model = start([join(HERE, "pretend-model.mjs")]);
   }
