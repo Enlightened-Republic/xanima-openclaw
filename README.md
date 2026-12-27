@@ -872,7 +872,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.10.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.11.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

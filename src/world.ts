@@ -59,7 +59,7 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
-const TIMEOUT_MS = 3000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
+const TIMEOUT_MS = 3000, PICTURE_MS = 8000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
 export const HOLD_MS = 2000;
 const MAX_LATER = 60 * 60_000;
@@ -116,12 +116,12 @@ export class World {
   get on(): boolean { return this.source() !== null; }
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
-  private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES): Promise<Record<string, unknown> | null> {
+  private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES, ms = TIMEOUT_MS): Promise<Record<string, unknown> | null> {
     const s = this.source();
     if (!s) return null;
     try {
       const token = s.tokenEnv ? process.env[s.tokenEnv] : undefined;
-      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more }) });
+      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more }) });
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
       if (text.length > max) throw new Error("its answer is too long");
@@ -144,7 +144,7 @@ export class World {
   }
   /** The picture from where they stand (eyes.ts). null when there is none: a world without eyes, or theirs are closed. */
   async see(agentId: string, o: { again?: string; sharp?: boolean } = {}): Promise<Seen | null> {
-    const j = await this.ask("see", agentId, o, MAX_PICTURE);
+    const j = await this.ask("see", agentId, o, MAX_PICTURE, PICTURE_MS);
     if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
     const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);
     return id ? { id, jpeg: j["jpeg"], ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true } : null;

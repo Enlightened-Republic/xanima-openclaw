@@ -3,7 +3,7 @@
 const did = new Set();
 export function play({ now, after, pictures }) {
   if (after !== null) {
-    if (/haven't seen|can't see|broken|isn't/.test(after)) return { say: `It didn't work: ${after.slice(0, 200)}` };
+    if (/haven't seen|can't turn|broken|isn't/.test(after)) return { say: `It didn't work: ${after.slice(0, 200)}` };
     return { say: `I looked, and ${pictures} real picture${pictures === 1 ? "" : "s"} came: ${after.split("\n")[0].slice(0, 120)}` };
   }
   if (/Something caught your eye/.test(now) && !did.has("front")) { did.add("front"); return { tool: ["brain_look", {}] }; }

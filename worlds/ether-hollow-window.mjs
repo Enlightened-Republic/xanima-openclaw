@@ -42,7 +42,7 @@ export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Mat
 export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
 
 export function makeWindow({ agent, site, port, launch, log = () => {} }) {
-  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, used = 0, still = 0, shot = 0, line = Promise.resolve();
+  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, used = 0, still = 0, shot = 0, line = Promise.resolve();
   const shots = new Map(), here = `http://127.0.0.1:${port}`;
   const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
 
@@ -69,6 +69,8 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
       log(`eyes open after ${round((Date.now() - t) / 1000)} s`);
     })().catch(async (e) => { log(`could not open: ${String(e.message).split("\n")[0]}`); await close("trouble"); }));
   }
+  /** The page says every two seconds or so where it stands. */
+  const near = (p, m = 0.8) => !!seenAt && Math.hypot(seenAt.x - p.x, seenAt.z - p.z) < m;
   const say = (what) => page.evaluate((m) => window.postMessage(m, "*"), what);
   /** The page follows a spot, and lets go of it there. */
   async function stand(x, z) {
@@ -77,15 +79,19 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
       const at = spotFor(x, z, facing);
       spot = at; seenAt = null;
       await say("eh-follow:Eyes");
-      for (let i = 0; i < 40 && !(seenAt && Math.hypot(seenAt.x - x, seenAt.z - z) < 0.6); i++) await sleep(250);
-      const there = seenAt && Math.hypot(seenAt.x - x, seenAt.z - z) < 0.6;
+      for (let i = 0; i < 60 && !near({ x, z }); i++) await sleep(250);
       await say("eh-follow:");
+      await sleep(2500); // it has to let go first, or it goes along
       spot = FAR; // whoever was followed is not in the picture
-      await sleep(3000);
+      seenAt = null;
+      for (let i = 0; i < 60 && !seenAt; i++) await sleep(250);
+      await sleep(1500);
+      if (!near({ x, z })) { stands = null; log("did not get there, trying again"); return false; }
       await page.keyboard.press("f"); // through their own eyes
       await sleep(1000);
       stands = { x, z };
-      log(`stands at ${round(x)}, ${round(z)}${there ? "" : " (not sure)"}`);
+      log(`stands at ${round(x)}, ${round(z)}`);
+      return true;
     } finally { walking = false; }
   }
   /** Degrees, left is more. */
@@ -100,7 +106,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
   /** The body and the eyes in the same place. */
   async function follow(b) {
     if (stands && Math.hypot(stands.x - b.x, stands.z - b.z) < 0.5) return;
-    await stand(b.x, b.z);
+    if (!(await stand(b.x, b.z))) return;
     await turn(turnBy(facing, b.yaw + 180)); // a body with yaw 0 looks south
   }
   const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, jpeg: s.jpeg });
@@ -112,11 +118,14 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
     if (!me || me.asleep) return { ok: false, why: "asleep" };
     if (!page) { void open(); return { ok: false, why: "waking up" }; }
     const last = [...shots.values()].at(-1);
-    if (last && Date.now() - last.at < 700) return picture(last);
+    if (stands && !walking && seenAt && !near(stands, 3)) { log("was moved, going back"); stands = null; }
+    if (stands && !walking && last && (turning || taking || Date.now() - last.at < 700)) return picture({ ...last, turning });
     if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (Date.now() - still > STILL_MS) await turn(60); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`)); // nobody stares at one spot all day
     if (walking || !stands) return { ok: false, why: "on the way" };
     const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, jpeg: "" };
-    s.jpeg = (await page.screenshot({ type: "jpeg", quality: 85, clip: CLIP, timeout: 10_000 })).toString("base64");
+    taking = true;
+    try { s.jpeg = (await page.screenshot({ type: "jpeg", quality: 85, clip: CLIP, timeout: 10_000 })).toString("base64"); } finally { taking = false; }
+    if (walking || !stands) return { ok: false, why: "on the way" }; // they left while it was taken
     s.turning ||= turning;
     shots.set(s.id, s);
     if (shots.size > 200) shots.delete(shots.keys().next().value);
@@ -138,7 +147,8 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
     else if (/\b(?:look behind|turn around|look back)\b/.test(what)) by = 180;
     else if (/\blook around\b/.test(what)) by = 120;
     if (by === null || !Number.isFinite(by)) return no("from here you can only look. Your body goes where your day takes it");
-    await queue(() => turn(by));
+    turning = true; // from now on, so that nobody takes the old picture for the new one
+    void queue(() => (page ? turn(by) : undefined)).catch((e) => log(`could not turn: ${String(e.message).split("\n")[0]}`)).finally(() => { turning = false; });
     return { ok: true, did: String(b.what).slice(0, 200) };
   }
   async function answer(b) {
