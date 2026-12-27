@@ -12,7 +12,7 @@ import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
 import { plain, things } from "../src/glance-words.js";
-import { bodyOf, makeWindow, spotFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
+import { bodyOf, makeWindow, nextOf, spotFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -259,6 +259,16 @@ describe("what a small model says, as they would have seen it", () => {
 });
 
 describe("the window on the town as it is now", () => {
+  it("goes round among those who share it, and first to who is thinking", () => {
+    const a = (id: string, had: number, waits = true, thinks = false) => ({ id, had, waits, thinks });
+    expect(nextOf([a("x", 0)], "x", 99, 20)).toBeNull();
+    expect(nextOf([a("x", 0), a("y", 5), a("z", 3)], "x", 10, 20)).toBeNull(); // not yet
+    expect(nextOf([a("x", 0), a("y", 5), a("z", 3)], "x", null, 20)).toBeNull(); // still on the way
+    expect(nextOf([a("x", 0), a("y", 5), a("z", 3)], "x", 21, 20)).toBe("z");
+    expect(nextOf([a("x", 0), a("y", 5, true, true), a("z", 3)], "x", 21, 20)).toBe("y");
+    expect(nextOf([a("x", 0), a("y", 5, true, true), a("z", 3)], "x", 7, 20)).toBe("y"); expect(nextOf([a("x", 0, true, true), a("y", 5, true, true)], "x", 7, 20)).toBeNull();
+    expect(nextOf([a("x", 0, false), a("y", 5), a("z", 3, false)], "x", 1, 20)).toBe("y"); // nobody holds it who doesn't look
+  });
   it("says who can be in view, better one too many", () => {
     const crew = { cade: { x: 0, z: 0 }, wren: { x: 0, z: -30 }, mila: { x: 0, z: 40 }, gano: { x: 3, z: 3 }, gion: { x: 0, z: -90 }, tripp: {} };
     expect(whoIn({ crew }, "cade", { x: 0, z: 0 }, 0)).toEqual({ who: ["Wren", "Gano"], names: ["Cade", "Wren", "Mila", "Gano", "Gion", "Tripp"] });

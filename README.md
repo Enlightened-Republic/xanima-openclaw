@@ -497,8 +497,10 @@ start with, and what they cost.
   `perHour` and `perDay` for each agent. The pictures go to whoever runs it.
 
 - **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
-  --agent <name>` does it for one agent, with a hidden browser on the same computer, and only
-  reads the town. It takes about 2 GB of memory while the agent is awake in town, and stays
+  --agent <name>` does it for an agent, with a hidden browser on the same computer, and only
+  reads the town. Several (`--agent <name>,<name>`) share that one browser and its memory: each
+  sees for about 20 seconds in turn, whoever is thinking goes first, and changing over takes 10 to 20.
+  With many awake at once they see less often. It takes about 2 GB of memory while the agent is awake in town, and stays
   shut when less than `--spare` (3) GB is free. With `--ready` it stays open while
   they sleep, so that they see the moment they are up; else opening takes most of a minute. When it isn't running, the agent just has
   nothing in front of them.

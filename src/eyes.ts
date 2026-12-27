@@ -226,7 +226,7 @@ export class Eyes {
       turned = `You look at ${f.what}. `;
     }
     let s = await this.o.world.see(agentId, this.awake(e));
-    for (let i = 0; turned && s?.moving && i < 20; i++) { await new Promise((r) => setTimeout(r, 300)); s = await this.o.world.see(agentId, this.awake(e)); } // a head takes a moment to turn
+    for (let i = 0; turned && s?.moving && i < 100; i++) { await new Promise((r) => setTimeout(r, 300)); s = await this.o.world.see(agentId, this.awake(e)); } // a head takes a moment to turn, longer where several share one pair of eyes
     if (!s) return { text: `${turned}There is nothing to see right now.`.trim(), isError: true };
     const sharp = (await this.o.world.see(agentId, { again: s.id, sharp: true })) ?? s;
     return { text: `${turned}This is what you see${s.blocked ? ". Something is right in front of your face; step back to see more" : ""}.`, image: { data: sharp.jpeg, mimeType: "image/jpeg" } };
