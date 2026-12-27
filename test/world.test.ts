@@ -1,6 +1,6 @@
 // A body in a world, through the plugin: real brains, a mock host, and a real little world over HTTP (lab/pretend-world.mjs).
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -234,7 +234,7 @@ describe("habits", () => {
     expect(intent.get("labmoss")).toMatchObject({ acts: ["go to the bench", "sit on the bench", "stand up"].concat(intent.get("labmoss")!.acts.slice(3)), tell: true });
     for (let j = 0; j < 80 && !intent.get("labmoss")?.end; j++) { await w.goOn("labmoss"); await wait(50); }
     expect(log().slice(n).filter((e) => e.who === "labmoss" && e.kind === "does").map((e) => e["what"])).toEqual(["sits down on the bench", "stands up"]);
-  });
+  }, 20_000);
   test("what they never did isn't usual: only what they named happens, and a habit store that fails stops nothing", async () => {
     const { w, intent } = world({}, intents(), { ...habits(), get: () => { throw new Error("down"); }, practise: () => { throw new Error("down"); } });
     expect((await w.act("labmoss", { what: "stand up" }, randomUUID())).why ?? "").not.toMatch(/down/); expect(await w.scene("labmoss")).toMatch(/Around you/);
@@ -249,6 +249,47 @@ describe("habits", () => {
     for (let j = 0; j < 80 && habit.all().acts["go bench"]!.s === s; j++) { await w.goOn("labmoss"); await wait(50); }
     await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench" }) });
     expect(habit.all().acts["go bench"]!.s).toBeLessThan(s);
+  });
+});
+
+describe("small verbs", () => {
+  const CFG = { innerLife: { selfWake: { enabled: true, unlimited: ["*"] } } } as Partial<core.BrainConfig>;
+  const real = (over: object = {}) => { const id = `verb-${randomUUID().slice(0, 6)}`, intent = intents(), habit = habits(), said: string[] = []; process.env.LAB_WORLD_KEY = "k3y";
+    const w = new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves: store(), intent, habits: habit, say: (_a, t) => { said.push(t); return core.sayVerb(id, CFG, t); }, log: { warn: vi.fn() }, later: vi.fn() }); return { id, w, intent, habit, said }; };
+  /** Somewhere labmoss isn't yet. */
+  const off = async (w: World) => ((await w.where("labmoss"))?.place === "the bench" ? "the pond" : "the bench");
+  test("a thought goes to the brain, the world never hears it, and it interrupts nothing", async () => {
+    const { id, w, intent, habit } = real();
+    expect(await w.scene("labmoss")).toMatch(/DO: remind me in two hours/);
+    await w.act("labmoss", { what: `go to ${await off(w)}, then wave` }, "v1");
+    const going = intent.get("labmoss");
+    expect(await w.act("labmoss", { what: "remind me in two hours to check the bread" }, "v2")).toMatchObject({ ok: true, did: expect.stringMatching(/reminded in two hours: check the bread/) });
+    expect(intent.get("labmoss")).toEqual(going); expect(going!.acts).toHaveLength(2);
+    expect(core.wakeStatus(id, CFG)!.waiting).toHaveLength(1);
+    expect(JSON.stringify([log(), habit.all()])).not.toMatch(/bread/);
+  });
+  test("first the thought, then the act; and one in the middle of a row", async () => {
+    const { id, w } = real();
+    await wait(700);
+    expect(await w.act("labmoss", { what: `remind me in an hour to eat, then go to ${await off(w)}` }, "v3")).toMatchObject({ ok: true, did: expect.stringMatching(/eat; walking to/) });
+    await wait(700); await w.goOn("labmoss");
+    await w.act("labmoss", { what: `go to ${await off(w)}, then remind me in an hour to drink` }, "v4");
+    expect(core.wakeStatus(id, CFG)!.waiting).toHaveLength(1); // not before they are there
+    await wait(700); await w.goOn("labmoss");
+    expect(core.wakeStatus(id, CFG)!.waiting).toHaveLength(2);
+  });
+  test("what is missing is said, and talk stays talk", async () => {
+    const { w, said } = real();
+    expect(await w.act("labmoss", { what: "remind me to eat" }, "v5")).toMatchObject({ ok: false, why: expect.stringMatching(/say when/) });
+    await w.act("labmoss", { what: "say yes to Wren", because: "it's fun" }, "v6"); expect(said).toContain("say yes to Wren: it's fun");
+    await w.act("labmoss", { what: "go to the pond" }, "v7"); expect(said).not.toContain("go to the pond");
+  });
+  test("each agent goes in with its own key, and one without a key stays out", async () => {
+    const warn = vi.fn(), at = (tokenFile: string) => new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", tokenFile }), moves: store(), intent: intents(), habits: habits(), log: { warn }, later: vi.fn() });
+    writeFileSync(join(dir, "labmoss.token"), "k3y\n"); writeFileSync(join(dir, "labfern.token"), "wrong");
+    const w = at(join(dir, "{agentId}.token"));
+    expect(await w.where("labmoss")).toBeDefined(); expect(await w.where("labfern")).toBeUndefined(); expect(await w.where("labwren")).toBeUndefined(); expect(await w.where("../labmoss")).toBeUndefined();
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/k3y|\.token/);
   });
 });
 

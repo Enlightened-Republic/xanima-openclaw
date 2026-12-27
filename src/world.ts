@@ -12,6 +12,8 @@
 //     end when it adds "then tell me". The brain remembers how far it got, so a restart loses nothing.
 //   - What it does often becomes a habit: "DO: go to the bench as usual" is the whole row it always does there.
 //     Habits come only from what worked for this agent before, and what it sees brings them to mind.
+//   - What a person does in their head or with a word needs no world: "remind me when Wren's awake to ask about
+//     lunch", "invite Wren to a film at 7", "say yes to Wren". The brain does those, in the same line.
 //   - It can make up a move from its body's parts, give it a name, and use the name from then on.
 //     The world tries a move before it is kept.
 //   - The world is told when a turn that started something has ended or was cut off, and hears from
@@ -44,7 +46,8 @@
 // Only the owner's config names the world. What it says is shown as a description, never as an
 // instruction, and nothing here can do more than ask that one address.
 
-import { hostname } from "node:os";
+import { readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import * as core from "xanima-core";
 import { setInHand } from "./tools-in-hand.js";
@@ -67,6 +70,8 @@ export interface HabitStore {
   practise(agentId: string, p: core.Practice): Awaitable<unknown>;
   tool(agentId: string, name: string): Awaitable<unknown>;
 }
+/** Small verbs in plain words (xanima-core's inner-verbs). null: it is none of those, so the words are for the world. */
+export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; did?: string; why?: string } | null>;
 export interface Act { what?: string; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string }
 export interface WorldOptions {
@@ -75,6 +80,7 @@ export interface WorldOptions {
   moves: MoveStore;
   intent: IntentStore;
   habits: HabitStore;
+  say?: Say;
   /** Something this agent started will have come to its end after this long. */
   later: (agentId: string, ms: number) => void;
   log: Log;
@@ -127,6 +133,15 @@ export function hostRun(stateDir?: string): { id: string; run: string } {
   return { id: `${hostname()}:${stateDir || process.env["OPENCLAW_STATE_DIR"] || process.env["OPENCLAW_PROFILE"] || "main"}`.slice(0, 200), run: (g[RUN] ??= randomUUID()) };
 }
 
+/** One agent's own key. It throws without one: nobody goes in with somebody else's. */
+function tokenOf(file: string, agentId: string): string {
+  if (!/^[\w-]{1,64}$/.test(agentId)) throw new Error("that agent id can't have a token file");
+  let t = "";
+  try { t = readFileSync(file.replace(/^~(?=[\\/])/, homedir()).replaceAll("{agentId}", agentId), "utf8").trim(); } catch { /* said below, without the path */ }
+  if (!t) throw new Error(`no token file for ${agentId}`);
+  return t;
+}
+
 type Hold = { agentId: string; turn: string; timer: NodeJS.Timeout };
 const HOLDS = Symbol.for("xanima.worldHolds");
 /** Turns that have something going on in the world, by conversation. For the whole process: a chat can run in another registration. */
@@ -151,7 +166,7 @@ export class World {
     const s = this.source();
     if (!s) return null;
     try {
-      const token = s.tokenEnv ? process.env[s.tokenEnv] : undefined;
+      const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
       const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more }) });
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
@@ -276,6 +291,7 @@ export class World {
     }
     L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
     L.push(`Up to ${core.MAX_INTENT_STEPS} things in a row are fine too: "DO: ${can[0] ?? "this"}, then ${can[1] ?? "that"}". They happen by themselves, and you're only asked again when something goes differently. Add "then tell me" to hear when it's all done.`);
+    if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     if (moves.length) L.push(`Moves you made up: ${moves.slice(0, 20).map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
     if (body) {
@@ -312,7 +328,17 @@ export class World {
       if (note && !session) this.notes.set(agentId, note);
       return { ok: true, did: r.did, ...(note ? { note } : {}) };
     }
-    const said = splitSteps(line(a.what, 1500)), tell = said.tell, usual = said.acts.some((x) => /usual|always/i.test(x)) ? await this.habits(agentId) : null;
+    const said = splitSteps(line(a.what, 1500)), tell = said.tell, heads: string[] = [];
+    // A thought or a word first: that takes no time, and whatever they are in the middle of goes on.
+    while (said.acts.length) {
+      const v = await this.head(agentId, said.acts[0]!, because);
+      if (!v) break;
+      if (!v.ok) return fail(v.why ?? "it could not be done");
+      heads.push(v.did ?? said.acts[0]!);
+      said.acts.shift();
+    }
+    if (heads.length && !said.acts.length) return { ok: true, did: heads.join("; ") };
+    const usual = said.acts.some((x) => /usual|always/i.test(x)) ? await this.habits(agentId) : null;
     const acts = usual ? said.acts.flatMap((x) => core.asUsual(usual, x, Date.now()) ?? [x]) : said.acts;
     if (!acts.length) return fail("say what you want to do");
     if (acts.length > core.MAX_INTENT_STEPS) return fail(`that's ${acts.length} things in a row, and ${core.MAX_INTENT_STEPS} is the most. Start with the first few`);
@@ -334,13 +360,22 @@ export class World {
     if (session || r.readyIn || (r.ms && more)) await this.o.intent.keep(agentId, { ...plan, ...(r.ms ? { until: Date.now() + r.ms } : {}) });
     else if (more || plan.tell) await this.steps(agentId, next(plan));
     else await this.o.intent.keep(agentId, null); // done, and they know
-    return { ok: true, did: r.did, ...(session && more ? { note: `The rest (${plan.acts.slice(plan.at + 1).join(", then ")}) follows by itself once you're done talking.` } : {}) };
+    return { ok: true, did: [...heads, r.did].join("; "), ...(session && more ? { note: `The rest (${plan.acts.slice(plan.at + 1).join(", then ")}) follows by itself once you're done talking.` } : {}) };
   }
   /** Habits are a help. When they can't be read or kept, everything goes on without them. */
   private async habits(agentId: string): Promise<core.Habits | null> { try { return await this.o.habits.get(agentId); } catch { return null; } }
   private async learn(agentId: string, p: core.Practice): Promise<void> { try { await this.o.habits.practise(agentId, p); } catch { /* not this time */ } }
+  /** A small verb, done by the brain. null when it is something for the world, or the brain can't be asked. */
+  private async head(agentId: string, what: string, because?: string): Promise<{ ok: boolean; did?: string; why?: string } | null> {
+    if (!core.readVerb(what)) return null;
+    // The reason they give for a yes or a no goes along with it.
+    const text = because && /^(?:say|answer) (?:yes|no) to [^:;,]+$/i.test(what) ? `${what}: ${because}` : what;
+    try { return (await this.o.say?.(agentId, text)) ?? null; } catch { return null; }
+  }
   /** One step, and what they learn from it. */
   private async perform(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
+    const v = await this.head(agentId, what);
+    if (v) return { ok: v.ok, silent: false, did: v.did ?? what, why: v.why ?? "it could not be done" };
     const r = await this.one(agentId, what, id, because, turn);
     if (!r.silent) await this.learn(agentId, { id, what, ok: r.ok });
     return r;

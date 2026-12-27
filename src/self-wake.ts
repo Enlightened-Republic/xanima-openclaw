@@ -28,7 +28,7 @@ import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
 import { onToolUsed } from "./tools-in-hand.js";
-import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type HabitStore, type IntentStore, type MoveStore } from "./world.js";
+import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
 
 export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
 
@@ -53,6 +53,7 @@ export interface WakeStore {
   /** What they set out to do in a world. */
   intent: IntentStore;
   habits: HabitStore;
+  say: Say;
   stop(agentId: string, reason: string): Awaitable<unknown>;
   start(agentId: string): Awaitable<unknown>;
   status(agentId: string): Awaitable<core.WakeStatus | null>;
@@ -389,6 +390,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
     intent: { get: (a) => core.intentOf(a, configFor(a)), keep: (a, it) => core.keepIntent(a, configFor(a), it) },
     habits: { get: (a) => core.habitsOf(a, configFor(a)), practise: (a, p) => core.practiseAct(a, configFor(a), p), tool: (a, n) => core.practiseTool(a, configFor(a), n) },
+    say: (a, t) => core.sayVerb(a, configFor(a), t),
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
@@ -429,6 +431,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       practise: (a, practice) => json(a, { action: "practise", practice }),
       tool: (a, name) => json(a, { action: "tool_used", name }),
     },
+    say: async (a, text) => (await json<{ said?: { ok: boolean; did?: string; why?: string } | null }>(a, { action: "say", text }))?.said ?? null,
     stop: (a, reason) => json(a, { action: "stop", reason }),
     start: (a) => json(a, { action: "start" }),
     status: (a) => json(a, { action: "status" }),
@@ -463,7 +466,7 @@ export function registerSelfWake(api: HostApi, o: {
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
   });
   const liveWorld = () => (o.liveInner() as { selfWake?: { world?: unknown } } | undefined)?.selfWake?.world;
-  const world = new World({ live: liveWorld, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
+  const world = new World({ live: liveWorld, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
   const waker: SelfWaker = new SelfWaker({
     agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, host: hostRun(),
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,

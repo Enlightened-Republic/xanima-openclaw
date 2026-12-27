@@ -916,6 +916,10 @@
                           "tokenEnv": {
                             "type": "string",
                             "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                          },
+                          "tokenFile": {
+                            "type": "string",
+                            "description": "Instead of tokenEnv, a file with each agent's own bearer token: {agentId} in the path is the agent, ~ is your home folder. An agent without one stays out of the world."
                           }
                         },
                         "description": "A world these agents have a body in: they sense it on every wake, act in it with their answer, and make up moves of their own. Off unless set."

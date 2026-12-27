@@ -413,6 +413,10 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 "selfWake": { "enabled": true, "world": { "url": "http://127.0.0.1:8123", "tokenEnv": "WORLD_KEY" } }
 ```
 
+With a key for each agent, give `"tokenFile": "~/keys/world/{agentId}.token"` instead of
+`tokenEnv`. An agent without a file there stays out of the world. It never uses another
+one's key.
+
 - **One answer.** Every turn they start says what is around them and what they can
   do. What they say and what they do come back together: `Cold out here.` and then
   `DO: sit on the bench, because my feet hurt`. In any other turn the tool
@@ -434,6 +438,10 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   did with that before. Nobody writes these. They grow from what worked for that
   agent, fade when it stops working or isn't done any more, and something it has
   never seen brings nothing to mind.
+- **Small verbs.** "remind me when Wren's awake to ask about lunch", "invite Wren to a
+  film at 7" and "say yes to Wren" work in the same line, with no id to look up and no
+  date to work out. They go to the brain, not to the world, and whatever the agent is
+  in the middle of goes on. Times are on the clock of the computer the brain runs on.
 - **Tools in hand.** OpenClaw keeps most brain tools behind its tool search. The ones
   an agent keeps using (at most four) stay in full view for that agent, from its next
   conversation (or compaction) on, since OpenClaw fixes the tools of a conversation
@@ -856,7 +864,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.10.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.11.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests
