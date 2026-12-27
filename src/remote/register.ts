@@ -459,6 +459,7 @@ export function registerRemoteMode(
   const basics = new BasicsKeeper({
     ask: async (agentId, tool, args) => (conns.get(agentId)?.client?.inBackoff() === false ? call(agentId, "basics", tool, args, 15_000) : null),
     failed: (agentId, error) => log.debug?.(logFields({ op: "basics", outcome: "error", agentId, error: redact(error) })),
+    memories: () => config.injectionCategories?.recall !== false,
   });
 
   // identityMirror (default off): write the brain's identity back to the workspace IDENTITY.md / SOUL.md.
