@@ -963,6 +963,11 @@
                                 "minimum": 0,
                                 "description": "Most glances an hour for each agent (default 240)."
                               },
+                              "perDay": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Most glances in 24 hours for each agent, counted since OpenClaw started (default: no limit)."
+                              },
                               "everySeconds": {
                                 "type": "number",
                                 "minimum": 0,

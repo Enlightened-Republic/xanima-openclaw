@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { PROMPT, plain, things } from "../src/glance-words.ts";
 import { makeWindow } from "../worlds/ether-hollow-window.mjs";
 
 const flag = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -27,13 +28,19 @@ const SPOTS = [
 ];
 const keep = flag("pics"), dir = keep ? resolve(keep) : mkdtempSync(join(tmpdir(), "xanima-glance-"));
 mkdirSync(dir, { recursive: true });
+const people = (s, v) => join(dir, `${s.name}-${v}.json`);
 const file = (s, v, n) => join(dir, `${s.name}-${v}-${n}.jpg`);
 
 async function takePictures() {
   let at = SPOTS[0];
   const site = flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), port = Number(flag("port", 8131)), real = globalThis.fetch;
   // The window stands where the town says the body is. Here that is a spot of ours; nobody's body is moved.
-  globalThis.fetch = async (u, o) => (String(u) === `${site}/live/state.json` ? new Response(JSON.stringify({ crew: { tester: { x: at.x, z: at.z, yaw: 180, activity: "looking around" } } }), { headers: { "content-type": "application/json" } }) : real(u, o));
+  globalThis.fetch = async (u, o) => {
+    const r = await real(u, o);
+    if (String(u) !== `${site}/live/state.json` || !r.ok) return r;
+    const s = await r.json();
+    return new Response(JSON.stringify({ ...s, crew: { ...s.crew, tester: { x: at.x, z: at.z, yaw: 180, activity: "looking around" } } }), { headers: { "content-type": "application/json" } });
+  };
   const lib = createRequire(pathToFileURL(resolve(flag("playwright", import.meta.dirname), "x.js")).href), pw = (() => { try { return lib("playwright-core"); } catch { return lib("playwright"); } })(), chrome = flag("chrome");
   const args = ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", ...(process.argv.includes("--software") ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : [])];
   const w = makeWindow({ agent: "tester", port, site, every: 1, log: (m) => console.log(m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
@@ -47,6 +54,7 @@ async function takePictures() {
       for (let v = 0; v < s.views.length; v++) {
         if (v) { const old = last.facing; await ask({ op: "do", what: "turn left" }); last = await next((p) => p.facing !== old); }
         for (let n = 0; n < 3; n++) { if (n) { const id = last.id; last = await next((p) => p.id !== id); } writeFileSync(file(s, v, n), Buffer.from(last.jpeg, "base64")); }
+        writeFileSync(people(s, v), JSON.stringify({ who: last.who, names: last.names.filter((n) => n !== "Tester") }));
       }
       console.log(`pictures taken: ${s.name}`);
     }
@@ -55,7 +63,6 @@ async function takePictures() {
 
 const mid = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)] ?? 0, times = (a) => `middle ${Math.round(mid(a))} ms, slowest ${Math.round(Math.max(0, ...a))} ms (${a.length})`;
 async function glance(url) {
-  const prompt = /const PROMPT = `([\s\S]*?)`;/.exec(readFileSync(new URL("../src/eyes.ts", import.meta.url), "utf8"))[1].replaceAll('\\"', '"');
   const model = flag("model"), key = flag("key-env") && process.env[flag("key-env")], extra = JSON.parse(flag("extra", "{}")), gap = Number(flag("gap", 1)) * 1000, embed = flag("embed");
   const took = { before: [], during: [] }; let phase = "before", on = !!embed;
   const embeds = (async () => { while (on) { const t = performance.now(); try { const r = await fetch(new URL("/api/embeddings", url), { method: "POST", body: JSON.stringify({ model: embed, prompt: `someone at the station ${t}` }), signal: AbortSignal.timeout(20_000) }); if (!r.ok) throw new Error(String(r.status)); await r.arrayBuffer(); took[phase].push(performance.now() - t); } catch (e) { console.log(`embedding failed: ${e.message}`); } await sleep(500); } })();
@@ -63,17 +70,18 @@ async function glance(url) {
   phase = "during";
   let usable = 0, all = 0, found = 0, first = 0, looks = 0; const ms = [];
   for (const s of SPOTS) for (const [v, want] of s.views.entries()) {
-    const t = performance.now(); let text = "", why = ""; looks++;
+    const t = performance.now(), c = existsSync(people(s, v)) ? JSON.parse(readFileSync(people(s, v), "utf8")) : {}; let text = "", why = ""; looks++;
     try {
-      const r = await fetch(url, { method: "POST", signal: AbortSignal.timeout(60_000), headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify({ max_tokens: 500, ...extra, model, messages: [{ role: "user", content: [...[0, 1, 2].map((n) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${readFileSync(file(s, v, n)).toString("base64")}` } })), { type: "text", text: prompt }] }] }) });
+      const r = await fetch(url, { method: "POST", signal: AbortSignal.timeout(60_000), headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify({ max_tokens: 500, ...extra, model, messages: [{ role: "user", content: [...[0, 1, 2].map((n) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${readFileSync(file(s, v, n)).toString("base64")}` } })), { type: "text", text: PROMPT }] }] }) });
       if (r.ok) text = (await r.json()).choices?.[0]?.message?.content ?? ""; else why = `answered ${r.status}: ${(await r.text()).slice(0, 150)}`;
     } catch (e) { why = e.message; }
     const d = performance.now() - t; if (first) ms.push(d); else first = d;
     let a = null; try { a = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { why ||= `not JSON: ${text.slice(0, 150)}`; }
-    if (a?.see) usable++;
-    const said = `${a?.see ?? ""} ${(Array.isArray(a?.things) ? a.things : []).map((x) => x?.what).join(" | ")}`.toLowerCase(), missed = Object.entries(want).filter(([, re]) => !re.test(said)).map(([k]) => k);
+    const kept = plain(a?.see ?? "", c), raw = (Array.isArray(a?.things) ? a.things : []).map((x) => ({ what: String(x?.what ?? ""), x: Number(x?.x) / 1000, y: Number(x?.y) / 1000 })), listed = things(raw, c).map((x) => x.what);
+    if (kept) usable++;
+    const said = `${kept} ${listed.join(" | ")}`.toLowerCase(), missed = Object.entries(want).filter(([, re]) => !re.test(said)).map(([k]) => k);
     all += Object.keys(want).length; found += Object.keys(want).length - missed.length;
-    console.log(`${s.name} ${v}: ${Math.round(d)} ms, stop ${a?.stop ?? "-"}${missed.length ? `, missed ${missed.join(", ")}` : ""}: ${a?.see ?? why}`);
+    console.log(`${s.name} ${v}: ${Math.round(d)} ms, stop ${a?.stop ?? "-"}${missed.length ? `, missed ${missed.join(", ")}` : ""}:${c.who ? ` (can be there: ${c.who.join(", ") || "nobody"})` : ""}\n    said: ${a?.see ?? why}\n    kept: ${kept}\n    things said: ${raw.map((x) => x.what).join(", ")}\n    things kept: ${listed.join(", ")}`);
     await sleep(gap);
   }
   on = false; await embeds;
