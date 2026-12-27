@@ -39,6 +39,7 @@
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn? }      the same id again is the same act, never a second one
+//                                                `did` can be up to 1000 characters (what a letter says), `why` up to 600; the rest is cut off
 //                                                When the world made steps out of free wording ("crouch low, spin twice"), it
 //                                                may add `move: { steps }`, so "call that storm dance" can keep them.
 //   try    { agent, move: { name, steps } }      -> { ok, why? }                      nothing moves
@@ -100,6 +101,8 @@ const BODY_MS = 60_000;
 const TIMEOUT_MS = 3000, MAX_BYTES = 64 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
 export const HOLD_MS = 2000;
+/** What they did can be reading a letter or a sign: then this is what it said. */
+export const MAX_DID = 1000;
 const MAX_LATER = 60 * 60_000;
 
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
@@ -331,6 +334,8 @@ export class World {
     return L.join("\n");
   }
 
+  /** What came of the last line of a turn that was over by then, when it is more than a word about it: they read it the next time they look. */
+  cameOf(agentId: string, r: ActResult): void { if (r.ok && (r.did?.length ?? 0) > 120) this.notes.set(agentId, [`What you did last: ${r.did}`, r.note].filter(Boolean).join(" ")); }
   /** Do it. `id` makes it one act however often it is sent. With `session`, a turn is still running and holds on to what it starts. */
   act(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> { return this.inLine(agentId, () => this.begin(agentId, a, id, session)); }
   private async begin(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
@@ -458,7 +463,7 @@ export class World {
   }
   private async send(agentId: string, what: object, id: string, because?: string, turn?: string): Promise<Did> {
     const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"];
-    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], 600), why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
+    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], MAX_DID), why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string): void {

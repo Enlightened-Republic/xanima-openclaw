@@ -301,6 +301,18 @@ describe("small verbs", () => {
 });
 
 describe("their own words and moves", () => {
+  it("a letter they read arrives whole up to 1000 characters, also after a turn that was over", async () => {
+    const letter = "x".repeat(1100);
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); r.end(JSON.stringify(j.op === "do" ? { ok: true, did: letter } : j.op === "look" ? { sees: ["Here."], can: [] } : {})); }); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+    const r = await w.act("labmoss", { what: "read the letter" }, "letter-1");
+    expect(r.did).toHaveLength(1000);
+    w.cameOf("labmoss", r);
+    expect(await w.scene("labmoss")).toContain(`What you did last: ${"x".repeat(1000)}`);
+    expect(await w.scene("labmoss")).not.toContain("What you did last");
+    srv.close();
+  });
   test("what they write arrives whole, too long is said, and it is never a habit", async () => {
     const { w, habit } = world(), got: string[] = [];
     const server = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); if (j.op === "do") got.push(j.what); r.end(JSON.stringify(j.op === "do" ? { ok: true, did: "sent" } : {})); }); });
