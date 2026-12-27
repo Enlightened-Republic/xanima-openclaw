@@ -20,6 +20,7 @@ import * as core from "xanima-core";
 import { BRAIN_TOOL_DEFS } from "xanima-core";
 import { inHand } from "../tools-in-hand.js";
 import { registerSelfWake, remoteWakeStore } from "../self-wake.js";
+import { remembered } from "../said-do.js";
 import { capImportance, classifyOrigin, readOwnerAllowFrom } from "../provenance.js";
 import { CONSOLIDATION_CRON_ID, type CronService } from "../engram-graft.js";
 import { RemoteBrainClient, RemoteBrainError, checkHealth } from "./client.js";
@@ -1013,7 +1014,7 @@ export function registerRemoteMode(
       const agentId = helpers.resolveAgentId(undefined, hookCtx);
       if (!served(agentId)) return;
       const texts = event?.assistantTexts ?? (event?.content ? [event.content] : []);
-      const content = helpers.stripControlDirectives(texts.join("\n").trim());
+      const content = helpers.stripControlDirectives(remembered(agentId, texts.join("\n").trim()));
       if (!content) return;
       const sessionKey = hookCtx?.sessionKey ?? hookCtx?.sessionId ?? "";
       const sessionId = hookCtx?.sessionId ?? sessionKey;

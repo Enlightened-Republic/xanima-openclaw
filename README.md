@@ -419,7 +419,7 @@ one's key.
 
 - **One answer.** Every turn they start says what is around them and what they can
   do. What they say and what they do come back together: `Cold out here.` and then
-  `DO: sit on the bench, because my feet hurt`. In any other turn the tool
+  `DO: sit on the bench, because my feet hurt`. In any turn the tool
   `brain_do` does the same.
 - **Nobody is moved.** A hangout at a place the world knows starts for each of them
   when they have walked there. They are told when it's time, and go or don't.
@@ -427,6 +427,21 @@ one's key.
   turn that ended runs on by itself. When that turn was cut off (stopped, a dead
   model, a killed gateway), it stays exactly where it was, and its agent is woken
   about a minute later to carry on or leave it. Never twice.
+- **In every turn.** When somebody talks to them, in a group chat or on a heartbeat, the
+  same `DO:` line at the end of the answer works too. It is done once, after the answer
+  is finished, and the agent reads what came of it the next time that conversation goes
+  on. The line is taken out of what is sent (chat replies, messages sent with a tool) and
+  out of the conversation OpenClaw keeps. Only the agent's own line counts: one that is
+  quoted, in a code block, or was in anything it read in that conversation is not done,
+  and the agent is told so. An answer that is only a `DO:` line sends nothing.
+  - While a world is set, chat apps show no live preview of an answer, for any agent on
+    this gateway: OpenClaw holds it back so that the line can be taken out first.
+  - OpenClaw's own web chat shows words while they are typed, and a plugin can't change
+    those. There the agent is asked to use `brain_do`. If it writes the line anyway, it
+    is done, and can be read there until the conversation is opened again (with Claude
+    Code turns it stays, because Claude Code keeps its own copy). The same goes for
+    watching a chat app's conversation in that window.
+  - A reply that is read aloud has not been tried.
 - **Decided once.** `DO: go to the pond, then sit on the bench, then drink my cocoa`
   is one thought. The steps (up to five) follow one another by themselves, without a
   turn in between, also after a restart. The agent is asked again when a step goes
@@ -475,7 +490,7 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `habits` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `said`, `habits` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 

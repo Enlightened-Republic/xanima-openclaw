@@ -27,6 +27,7 @@ import { ContactWatch } from "./contact.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
+import { registerSaidDo } from "./said-do.js";
 import { onToolUsed } from "./tools-in-hand.js";
 import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
 
@@ -339,6 +340,14 @@ export class SelfWaker {
     return { text: `${r ? (r.ok ? `Done: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
   }
 
+  /** The "DO:" line of a turn somebody else started, once that turn is over. */
+  async sayDo(agentId: string, sessionKey: string, act: Act, id: string): Promise<{ ok: boolean; did?: string; why?: string; note?: string }> {
+    const world = this.o.world;
+    if (!world?.on || !this.o.isOn(agentId)) return { ok: false, why: "you have no body in this world" };
+    await world.turnOver(agentId, sessionKey, true); // what the tool began in that turn comes first
+    return world.act(agentId, act, id);
+  }
+
   /** agent_end: a real turn after an hour of quiet is "<name> is back" for whoever asked to be woken then. */
   async noteTurn(agentId: string, ctx: { sessionKey?: string; trigger?: string } | undefined, well = true): Promise<void> {
     shared().inTurn.delete(turnKey(agentId, ctx?.sessionKey));
@@ -478,6 +487,10 @@ export function registerSelfWake(api: HostApi, o: {
   api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { waker.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
   api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? waker).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
   onToolUsed(world.on ? (a, name) => { if (o.agents().includes(a) && core.selfWakeOn(inner(o.liveInner()), a)) return o.store.habits.tool(a, name); } : null);
+  if (world.on) registerSaidDo(api, {
+    isOn: (a) => world.on && o.agents().includes(a) && core.selfWakeOn(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, log: o.log,
+    act: (a, session, act, id) => (shared().owner ?? waker).sayDo(a, session, act, id),
+  });
   if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => ({
     name: DO_TOOL, ...DO_TOOL_DEF, catalogMode: "direct-only",
     async execute(callId: string, params: Record<string, unknown> | undefined) {
