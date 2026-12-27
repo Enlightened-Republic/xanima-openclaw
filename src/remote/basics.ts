@@ -73,12 +73,13 @@ function promisesOf(list: Record<string, unknown>, now: number): string {
   }).join("; ");
 }
 
-/** From the agent's own export, which leaves out what is marked sensitive, no longer true or only guessed. */
+/** From the agent's own export, which leaves out what is marked sensitive, no longer true or only guessed. "Confirm before
+ *  acting" stays out as well: nobody is there to ask. */
 function memoriesOf(pkg: Record<string, unknown>): string {
   const content = (pkg["content"] ?? {}) as Record<string, unknown>, num = (v: unknown) => (typeof v === "number" ? v : 0.5);
   const weight = (m: Record<string, unknown>) => num(m["importance"]) * num((m["provenance"] as Record<string, unknown> | undefined)?.["confidence"]);
   const say = (m: Record<string, unknown>) => { const all = line(m["content"], 1000) || line(m["label"], 200); return (all.length > 160 ? `${all.slice(0, 159).replace(/\s+\S*$/, "")}…` : all).replace(/[.;]+$/, ""); };
-  return [...new Set(rows(content["facts"]).filter((m) => !core.looksLikeInjection(`${String(m["label"])} ${String(m["content"])}`)).sort((a, b) => weight(b) - weight(a)).map(say).filter(Boolean))].slice(0, MEMORIES).join("; ");
+  return [...new Set(rows(content["facts"]).filter((m) => (m["sensitivity"] ?? "normal") === "normal" && !core.looksLikeInjection(`${String(m["label"])} ${String(m["content"])}`)).sort((a, b) => weight(b) - weight(a)).map(say).filter(Boolean))].slice(0, MEMORIES).join("; ");
 }
 
 /** Asks for a new copy after turns, one at a time for each agent. `ask` gives null when the brain didn't answer. */
@@ -87,7 +88,7 @@ export class BasicsKeeper {
   private readonly running = new Map<string, Promise<void>>();
   private readonly dropped = new Set<string>();
   private readonly remembered = new Map<string, { at: number; text: string }>();
-  constructor(private readonly o: { ask: Ask; failed: (agentId: string, error: string) => void; now?: () => number }) {}
+  constructor(private readonly o: { ask: Ask; failed: (agentId: string, error: string) => void; /** False where turns get no memories at all (injectionCategories.recall). */ memories?: () => boolean; now?: () => number }) {}
 
   refresh(agentId: string): Promise<void> {
     const now = (this.o.now ?? Date.now)(), busy = this.running.get(agentId);
@@ -116,7 +117,9 @@ export class BasicsKeeper {
       const text = r.isError ? old?.[part] : read(parsed(r));
       if (text) b[part] = text;
     }
-    let m = b.text === undefined ? this.remembered.get(agentId) : { at: now, text: "" }; // its own text has them already
+    const off = this.o.memories?.() === false;
+    if (off && b.text) b.text = b.text.split("\n").filter((x) => !x.startsWith("You remember: ")).join("\n");
+    let m = off || b.text !== undefined ? { at: now, text: "" } : this.remembered.get(agentId); // its own text has them already
     if (!m || now - m.at >= MEMORIES_FRESH_MS) {
       const r = await this.o.ask(agentId, "brain_export_soul", { profile: "compact", format: "json" });
       if (!r) return;
