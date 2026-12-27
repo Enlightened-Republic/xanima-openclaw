@@ -108,6 +108,14 @@ describe("in the plugin", () => {
     expect(never.details.error).toMatch(/haven't seen "the lighthouse"/); expect(never.content).toHaveLength(1);
   }, 20_000);
 
+  it("whoever has no eyes is not offered the tools for them", () => {
+    const pc = { agents: ["labmoss", "labfern"], consolidationCronEnabled: false, innerLife: { selfWake: { enabled: true, agents: ["labmoss"], world: { url }, eyes: true } } };
+    const m = makeMockApi(pc, { configFile: { plugins: { entries: { xanima: { enabled: true, config: pc } } } } }); plugin.register(m.api as never);
+    const has = (ctx?: object) => m.rec.tools.map((t) => (typeof t === "function" ? t(ctx) : t)?.name).filter((n) => n === "brain_look" || n === "brain_do").sort();
+    expect(has({ agentId: "labmoss", sessionKey: "agent:labmoss:main" })).toEqual(["brain_do", "brain_look"]);
+    expect(has({ agentId: "labfern", sessionKey: "agent:labfern:main" })).toEqual([]); expect(has()).toEqual(["brain_do", "brain_look"]);
+  });
+
   it("something nice to see is kept, and wakes nobody", async () => {
     answer = () => seen(4, "A quiet pond.");
     const t = start("labfern", { glance: { url: glanceUrl, model: "small-eyes" } });

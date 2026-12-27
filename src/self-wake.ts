@@ -505,7 +505,9 @@ export function registerSelfWake(api: HostApi, o: {
   api.on("gateway_stop", () => { w.disarm(); });
   api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { w.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
   api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? w).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
-  if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => ({
+  // Whoever has no body or eyes here has no tools for them to think about. The host also asks for no agent, to learn what there is.
+  const idle = (ctx: { agentId?: string; sessionKey?: string } | undefined) => { if (!ctx?.agentId && !ctx?.sessionKey) return false; const a = o.resolveAgentId(ctx); return o.agents().includes(a) && !core.selfWakeOn(inner(o.liveInner()), a); };
+  if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => (idle(ctx) ? null : {
     name: DO_TOOL, ...DO_TOOL_DEF, catalogMode: "direct-only",
     async execute(callId: string, params: Record<string, unknown> | undefined) {
       const a = o.resolveAgentId(ctx);
@@ -516,7 +518,7 @@ export function registerSelfWake(api: HostApi, o: {
   }), { name: DO_TOOL });
   if (eyes.on) {
     api.on("before_prompt_build", async (_e, ctx: { sessionKey?: string }) => { const a = o.resolveAgentId(ctx), text = o.agents().includes(a) ? await eyes.before(a) : ""; return text ? { prependContext: text } : undefined; });
-    api.registerTool?.((ctx: { sessionKey?: string; workspaceDir?: string } | undefined) => ({
+    api.registerTool?.((ctx: { sessionKey?: string; workspaceDir?: string } | undefined) => (idle(ctx) ? null : {
       name: LOOK_TOOL, ...LOOK_TOOL_DEF, catalogMode: "direct-only",
       async execute(callId: string, params: Record<string, unknown> | undefined) {
         const a = o.resolveAgentId(ctx);
