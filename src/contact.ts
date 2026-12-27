@@ -18,7 +18,8 @@
 //           comment with "@Name" in it is an alert for that agent.
 //
 // Everything read here is outside content. Only the fields above are used, each one checked,
-// and no text from it is logged, kept or put in a prompt.
+// and no text from it is logged, kept or put in a prompt. (feed-news.ts, which tells an agent who
+// answered it, does pass on a short quote.)
 
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -216,6 +217,7 @@ export class ContactWatch {
 /** Safe to log: written here, never from what was read. */
 class SourceError extends Error {}
 
+export { load as loadSource };
 async function load(s: AlertSource): Promise<unknown> {
   const text = s.file ? await readFile(s.file) : await get(s);
   try { return JSON.parse(text); } catch { throw new SourceError("not JSON"); }

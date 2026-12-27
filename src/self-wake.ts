@@ -24,6 +24,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
+import { FeedNews } from "./feed-news.js";
+import { KeptFiles, changes } from "./kept.js";
+import { registerTalks, type Talked } from "./talks.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
@@ -47,6 +50,8 @@ export interface WakeStore {
   /** Something happened. How many of their triggers it set off, or null when the brain could not be asked. */
   signal(agentId: string, event: string): Awaitable<number | null>;
   leftOff: LeftOffStore;
+  /** The agent and someone the host vouches for said something to each other. */
+  talked(agentId: string, t: Talked): Awaitable<unknown>;
   /** Moves they made up for their body in a world. */
   moves: MoveStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;
@@ -379,7 +384,12 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     finish: (a, id, r) => core.finishWake(a, configFor(a), id, r),
     together: { take: (a) => core.takeOut(a, configFor(a)), deliver: (a, m) => core.deliverIn(a, configFor(a), m), sent: (a, ids, lost) => core.sentOut(a, configFor(a), ids, lost) },
     signal: (a, e) => core.signalWake(a, configFor(a), e),
-    leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
+    talked: (a, t) => core.noticeTalk(a, configFor(a), t),
+    leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, { about, world, news, ...r }) => {
+      // First: what they just know goes by when they were last up, and asking for it is what counts as being up.
+      const known = core.buildEveryday(a, configFor(a), { ...r, ...(about ? { text: about } : {}), ...(world ? { world } : {}), ...(news ? { news } : {}) });
+      return [known, core.buildLeftOff(a, configFor(a), r)].filter(Boolean).join("\n\n");
+    } },
     moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
@@ -403,6 +413,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       sent: (a, ids, lost) => json(a, { action: "together_sent", ids, ...(lost ? { lost } : {}) }),
     },
     signal: async (a, event) => (await json<{ matched?: number }>(a, { action: "signal", event }))?.matched ?? null,
+    talked: (a, t) => json(a, { action: "talk", ...t }),
     leftOff: {
       save: (a, i) => json(a, { action: "left_off", ...i }),
       read: async (a, r) => (await json<{ text?: string }>(a, { action: "left_off", read: true, ...r }))?.text ?? "",
@@ -418,7 +429,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
   };
 }
 
-type HostApi = {
+export type HostApi = {
   runtime?: unknown;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerTool?: (t: any, o?: any) => void;
@@ -436,8 +447,30 @@ export function registerSelfWake(api: HostApi, o: {
   store: WakeStore; resolveAgentId: (ctx: unknown) => string;
 }): SelfWaker | null {
   const inner = (v: unknown) => ({ innerLife: v }) as Partial<core.BrainConfig>;
-  if (o.agents().some((a) => core.leftOffOn(inner(o.innerLife), a)) || core.selfWakeConfig(inner(o.innerLife)).enabled)
-    registerLeftOff(api, { agents: o.agents, isOn: (a) => core.leftOffOn(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, store: o.store.leftOff, log: o.log });
+  let waker: SelfWaker | null = null;
+  const startsOn = (v: unknown, a: string) => core.leftOffOn(inner(v), a) || core.everydayOn(inner(v), a);
+  const liveSelf = () => (o.liveInner() as { selfWake?: { contact?: unknown; world?: unknown } } | undefined)?.selfWake;
+  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, log: o.log, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
+  const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf });
+  const around = async (a: string, mine: boolean, waitMs: number) => {
+    const late = <T>(p: Promise<T>): Promise<T | undefined> => { let t: NodeJS.Timeout | undefined; return Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { t = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(t)); };
+    const [where, news] = await Promise.all([world.on ? late(world.where(a)) : undefined, mine ? feed.for(a, waitMs) : []]);
+    return { ...(where ? { world: where } : {}), ...(news.length ? { news } : {}) };
+  };
+  if (o.agents().some((a) => startsOn(o.innerLife, a)))
+    registerTalks(api, { agents: o.agents, isOn: (a) => core.innerLifeEnabled(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, nameOf: o.nameOf, talked: o.store.talked, log: o.log });
+  const kept = new KeptFiles();
+  if (o.agents().some((a) => core.everydayOn(inner(o.innerLife), a)))
+    api.on("before_tool_call", async (e: { toolName?: string; params?: Record<string, unknown>; derivedPaths?: readonly string[] } | undefined, ctx: { sessionKey?: string }) => {
+      const a = o.resolveAgentId(ctx), c = changes(e?.toolName ?? "", e?.params, e?.derivedPaths);
+      if (!c || !o.agents().includes(a) || !core.everydayOn(inner(o.liveInner()), a)) return;
+      const rt = api.runtime as { config?: { current?: () => unknown }; agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string | undefined } } | undefined;
+      let base: string | undefined;
+      try { base = rt?.agent?.resolveAgentWorkspaceDir?.(rt.config?.current?.(), a); } catch { /* only full paths, then */ }
+      for (const f of c.paths) await kept.keep(a, f, c.whole, base, c.whole ? e?.params?.["content"] : undefined);
+    }, { priority: 0, timeoutMs: 2000 });
+  if (o.agents().some((a) => startsOn(o.innerLife, a)) || core.selfWakeConfig(inner(o.innerLife)).enabled)
+    registerLeftOff(api, { agents: o.agents, isOn: (a) => startsOn(o.liveInner(), a), resolveAgentId: o.resolveAgentId, store: o.store.leftOff, log: o.log, around, kept: (a) => kept.tell(a) });
   if (!core.selfWakeConfig(inner(o.innerLife)).enabled || !core.innerLifeEnabled(inner(o.innerLife))) return null;
   const raw = (o.innerLife as { selfWake?: { pulseSeconds?: unknown } | boolean }).selfWake;
   const secs = raw && typeof raw === "object" ? Number(raw.pulseSeconds ?? 60) : 60;
@@ -445,32 +478,30 @@ export function registerSelfWake(api: HostApi, o: {
     agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, log: o.log, record: (a, c) => o.store.contact(a, c), signal: (a, e) => o.store.signal(a, e),
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
   });
-  const liveWorld = () => (o.liveInner() as { selfWake?: { world?: unknown } } | undefined)?.selfWake?.world;
-  const world = new World({ live: liveWorld, moves: o.store.moves, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
-  const waker: SelfWaker = new SelfWaker({
+  const w: SelfWaker = waker = new SelfWaker({
     agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, host: hostRun(),
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
     pulseMs: Math.max(1, Number.isFinite(secs) ? secs : 60) * 1000,
   });
-  api.on("gateway_start", () => { waker.arm(); });
-  api.on("gateway_stop", () => { waker.disarm(); });
-  api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { waker.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
-  api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? waker).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
+  api.on("gateway_start", () => { w.arm(); });
+  api.on("gateway_stop", () => { w.disarm(); });
+  api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { w.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
+  api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? w).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
   if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => ({
     name: DO_TOOL, ...DO_TOOL_DEF, catalogMode: "direct-only",
     async execute(callId: string, params: Record<string, unknown> | undefined) {
       const a = o.resolveAgentId(ctx);
       if (!o.agents().includes(a)) return brainToolResult("No agent is known for this call.", { isError: true });
-      const r = await waker.doTool(a, ctx?.sessionKey, callId, params);
+      const r = await w.doTool(a, ctx?.sessionKey, callId, params);
       return brainToolResult(r.text, { isError: r.isError === true });
     },
   }), { name: DO_TOOL });
   // `restart` keeps the pulse: a citizen alone has no next turn to re-arm it, and a new
   // generation takes it over in arm(). Every other reason means the plugin is going away.
-  api.lifecycle.registerRuntimeLifecycle({ id: "xanima-self-wake", description: "xanima self-wake pulse", cleanup: ({ reason }) => { if (reason !== "restart") waker.disarm(); } });
+  api.lifecycle.registerRuntimeLifecycle({ id: "xanima-self-wake", description: "xanima self-wake pulse", cleanup: ({ reason }) => { if (reason !== "restart") w.disarm(); } });
   api.registerCommand?.({
     name: "selfwake", description: "Agents that wake themselves: status, stop or start (all, or one agent id)", acceptsArgs: true, requireAuth: true,
-    handler: async (ctx) => ({ text: await waker.command(ctx.args, ctx.senderIsOwner) }),
+    handler: async (ctx) => ({ text: await w.command(ctx.args, ctx.senderIsOwner) }),
   });
-  return waker;
+  return w;
 }

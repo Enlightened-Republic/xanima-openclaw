@@ -928,6 +928,10 @@
               "leftOff": {
                 "type": "boolean",
                 "description": "Keep the end of every turn (heartbeats too) and give it back when the next one starts, in any session. Default: on with selfWake."
+              },
+              "everyday": {
+                "type": "boolean",
+                "description": "Start each turn with what anyone would simply know: the time, how long they were away, where they are, what they promised, what is waiting; and keep a copy of a file before they write over it. Default: on with selfWake."
               }
             }
           }
