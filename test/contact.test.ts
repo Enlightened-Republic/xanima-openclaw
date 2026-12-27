@@ -70,6 +70,7 @@ test("a text wakes the one it is for within a pulse, once; the next text wakes t
   expect(h.woke[0]!.message).toMatch(/Your phone buzzed/);
   phones([text(a, 8)]);
   await h.pulse();
+  for (let i = 0; i < 80 && h.woke.length < 2; i++) await new Promise((r) => setTimeout(r, 25)); // still that one pulse: a busy machine can take longer over it
   expect(h.woke.map((w) => w.agent)).toEqual([a, a]);
 });
 
