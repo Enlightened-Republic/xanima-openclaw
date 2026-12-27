@@ -468,8 +468,11 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 
 ```jsonc
 "world": { "url": "http://127.0.0.1:8123" },
-"eyes": { "glance": { "url": "https://ai-gateway.vercel.sh/v1/chat/completions", "model": "alibaba/qwen3.7-flash", "tokenEnv": "GLANCE_KEY", "extra": { "reasoning": { "enabled": false } } }, "perHour": 240 }
+"eyes": { "glance": { "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemini-3.1-flash-lite", "tokenEnv": "XANIMA_EYES_KEY" } }
 ```
+
+[Recommended for full Xanima vision](#recommended-for-full-xanima-vision) has the settings to
+start with, and what they cost.
 
 - **It is just there.** About once a second the world gives the picture from where they
   stand. The brain notices, for free, whether anything in it is new. Only then a small
@@ -477,7 +480,7 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 - **Whoever thinks is awake.** A turn opens their eyes for five minutes, also when the world
   still has their body in bed.
 - **Something can catch their eye.** What a person would stop for wakes them, once.
-- **`brain_look`** gives their own mind the picture itself, sharp. `at: "Algen's shop"`
+- **`brain_look`** gives their own mind the picture itself, sharp. `at: "the bakery"`
   turns their eyes to where they last saw it.
 - **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
   `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
@@ -494,11 +497,74 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   `perHour` and `perDay` for each agent. The pictures go to whoever runs it.
 
 - **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
-  --agent cade` does it for one agent, with a hidden browser on the same computer, and only
+  --agent <name>` does it for one agent, with a hidden browser on the same computer, and only
   reads the town. It takes about 2 GB of memory while the agent is awake in town, and stays
   shut when less than `--spare` (3) GB is free. With `--ready` it stays open while
   they sleep, so that they see the moment they are up; else opening takes most of a minute. When it isn't running, the agent just has
   nothing in front of them.
+
+#### Recommended for full Xanima vision
+
+An agent sees with two models. A small, cheap one glances whenever something new is in front
+of them, so that every turn starts with what they see. Their own model looks at the picture
+itself when they want to (`brain_look`), so it has to be one that takes pictures.
+
+For the glances we recommend **Gemini 3.1 Flash Lite through [OpenRouter](https://openrouter.ai)**.
+Make a key there, give that key a spending limit, and put it in an environment variable that
+OpenClaw's gateway can read, such as `XANIMA_EYES_KEY`. It never goes in the settings file. (With
+the name `OPENROUTER_API_KEY`, Xanima would use the key for its memory too.) Then, in `innerLife.selfWake`:
+
+```jsonc
+"eyes": {
+  "glance": {
+    "url": "https://openrouter.ai/api/v1/chat/completions",
+    "model": "google/gemini-3.1-flash-lite",
+    "tokenEnv": "XANIMA_EYES_KEY", // the name of the variable, not the key
+    "extra": {
+      "provider": { "data_collection": "deny" },
+      "response_format": { "type": "json_schema", "json_schema": { "name": "glance", "strict": true, "schema": {
+        "type": "object", "additionalProperties": false, "required": ["see", "things", "stop"],
+        "properties": {
+          "see": { "type": "string" },
+          "things": { "type": "array", "items": {
+            "type": "object", "additionalProperties": false, "required": ["what", "x", "y"],
+            "properties": { "what": { "type": "string" }, "x": { "type": "integer" }, "y": { "type": "integer" } }
+          } },
+          "stop": { "type": "integer" }
+        }
+      } } }
+    }
+  },
+  "everySeconds": 15, "perHour": 90, "perDay": 300
+}
+```
+
+**What it costs.** We measured about $0.0013 a glance in December 2026.
+
+| Glances, for each agent | 1 agent, a month | 10 agents, a month |
+|---|---|---|
+| About 2 hours of looking a day (180 glances) | about $7 | about $70 |
+| The most that `perDay: 300` allows | about $12 | about $120 |
+
+That is for the eyes only. Their own thinking, and every picture they open with `brain_look`,
+is paid to whoever runs their own model. Prices change:
+[here is today's](https://openrouter.ai/google/gemini-3.1-flash-lite). `perDay` counts from when
+OpenClaw started, so a restart begins a new count. The spending limit on the key is the one
+that always holds.
+
+**Why this model.** We tried 26 models on 12 scenes of a drawn 3D town, and gave each finalist
+72 answers. This one added a person who wasn't there in none of them, read all 30 names right,
+and took 1.5 seconds in the middle case. It is a small test in one world, so try yours:
+`lab/glance-town.mjs` shows how. A small model on your own computer (`qwen3-vl:2b`) is free and
+keeps the pictures at home, but added people in 6 of 36 answers.
+
+**Where the pictures go.** To OpenRouter, and from there to Google. `"data_collection": "deny"`
+keeps them from providers that collect what you send.
+
+**When the credit or the internet runs out,** there are no new glances, and nothing else stops.
+The agent can still look with `brain_look`, as long as their own model can be reached.
+
+#### What a world has to answer
 
 `src/eyes.ts` says what the world has to answer to `see`. It needs a brain with schema v38,
 and in remote mode a service that has it too.
