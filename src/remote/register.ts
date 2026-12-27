@@ -127,6 +127,9 @@ const CONTINUITY_TOOLS = new Set<string>(["brain_record_decision", "brain_update
 // is byte-identical in shape to local mode.
 export const RECALL_BLOCK_HEADER =
   "[BRAIN: on your mind — ·gist items are rough unattributed fragments; do not assert them as facts about the user without checking]";
+/** The service is up and the memory search just took too long. Whatever else arrived is still given. */
+export const REMOTE_SLOW_NOTICE =
+  "[Xanima remote] Your brain is running but was slow this turn: the memory search did not finish, so memories about this message are missing. brain_query works; search again if you need them.";
 export const REMOTE_BANNER =
   "[Xanima remote] Memories (private, shared, subscribed rooms) are pre-loaded below with their age; (?) = low confidence; [type·room·agent] = from a room. Tools: brain_query (as_of = past beliefs), brain_write, brain_retract / brain_supersede (with a reason), brain_status, brain_record_decision / brain_set_goal, brain_plan / brain_commit, brain_briefing / brain_changes, brain_focus, brain_room / brain_publish.";
 export const REMOTE_DOWN_NOTICE =
@@ -403,11 +406,11 @@ export function registerRemoteMode(
 
   const reportFailure = (agentId: string, op: string, e: RemoteBrainError) => {
     const c = conns.get(agentId);
-    if (c) {
+    if (c && !e.slow) {
       c.status = e.kind === "unauthorized" ? "unauthorized" : "unreachable";
       c.lastError = e.message;
     }
-    const key = `${agentId}:${e.kind}`;
+    const key = `${agentId}:${e.slow ? "slow" : e.kind}`;
     const suppressed = warn.take(key);
     if (suppressed === null) return;
     if (e.kind === "unauthorized") {
@@ -417,7 +420,7 @@ export function registerRemoteMode(
         ...(suppressed ? { suppressed } : {}),
       }));
     } else {
-      log.warn(logFields({ agentId, op, outcome: e.kind, error: e.message, url: settings.url, ...(suppressed ? { suppressed } : {}) }));
+      log.warn(logFields({ agentId, op, outcome: e.slow ? "slow" : e.kind, error: e.message, url: settings.url, ...(suppressed ? { suppressed } : {}) }));
     }
   };
 
@@ -435,11 +438,11 @@ export function registerRemoteMode(
   };
 
   /** Call a tool for an agent; returns null (and logs, rate-limited) on transport/auth failure. Never throws. */
-  const call = async (agentId: string, op: string, name: string, args: Record<string, unknown>) => {
+  const call = async (agentId: string, op: string, name: string, args: Record<string, unknown>, timeoutMs?: number) => {
     const c = conns.get(agentId);
     if (!c?.client) return null;
     try {
-      const r = await c.client.callTool(name, args);
+      const r = await c.client.callTool(name, args, timeoutMs);
       noteOk(agentId);
       return r;
     } catch (err) {
@@ -541,6 +544,7 @@ export function registerRemoteMode(
   // service never delays a hook; each call is still bounded by timeoutMs.
   // If the service doesn't advertise the tool (older sharpwave-server), we keep
   // the previous behaviour: episodes are not stored (logged once per agent).
+  const EPISODE_TIMEOUT_MS = 15_000;
   const pendingEpisodes = new Set<Promise<void>>();
   const supportsEpisodes = async (agentId: string): Promise<boolean> => {
     const c = conns.get(agentId);
@@ -594,7 +598,7 @@ export function registerRemoteMode(
       const r = await call(agentId, "remote.episode_append", EPISODE_APPEND_TOOL, {
         session_id: sessionId || "unknown", role, content: content.slice(0, 32_000), importance: Math.max(0, Math.min(1, importance)),
         ...(meta ? { meta } : {}),
-      });
+      }, Math.max(settings.timeoutMs, EPISODE_TIMEOUT_MS)); // nobody waits for it, and what was said is lost if it gives up
       if (r?.isError) {
         const suppressed = warn.take(`${agentId}:episode_rejected`);
         if (suppressed !== null) log.warn(logFields({ agentId, op: "remote.episode_append", outcome: "rejected", error: r.text.slice(0, 200), ...(suppressed ? { suppressed } : {}) }));
@@ -904,9 +908,10 @@ export function registerRemoteMode(
       ]);
 
       let block = "";
-      let down = false;
+      let down = false, slow = false;
       if (wantRecall) {
-        if (r === null) down = true;
+        // Late is not gone: who they are and what they were on may have arrived, and is used below.
+        if (r === null) { slow = conn.status === "ok" || conn.client.isSlow() || !!(g && !g.isError); down = !slow; }
         else if (r?.isError) log.debug?.(logFields({ agentId, op: "before_prompt_build.recall", outcome: "tool_error", error: r.text.slice(0, 200) }));
         else if (r) block = formatRecallBlock(parseQueryJson(r.text), surface, helpers.contextOptsFor(agentId).externalMemoryActive, {
           relativeTime: config.relativeTimeLabels !== false,
@@ -946,10 +951,10 @@ export function registerRemoteMode(
       if (goalsBlock) block = block ? `${goalsBlock}\n\n${block}` : goalsBlock;
 
       const result: { appendSystemContext?: string; prependContext?: string } = {};
-      if (surface !== "voice") result.appendSystemContext = down ? REMOTE_DOWN_NOTICE : REMOTE_BANNER;
+      if (surface !== "voice") result.appendSystemContext = down ? REMOTE_DOWN_NOTICE : slow ? REMOTE_SLOW_NOTICE : REMOTE_BANNER;
       if (!down && surface !== "voice" && footer) result.appendSystemContext = `${result.appendSystemContext}\n${footer}`;
       if (block) result.prependContext = block;
-      log.debug?.(logFields({ agentId, op: "before_prompt_build", outcome: down ? "degraded" : "ok", brainMode: "remote", durationMs: Date.now() - t0, prependChars: block.length }));
+      log.debug?.(logFields({ agentId, op: "before_prompt_build", outcome: down ? "degraded" : slow ? "slow" : "ok", brainMode: "remote", durationMs: Date.now() - t0, prependChars: block.length }));
       if (!result.appendSystemContext && !result.prependContext) return;
       return result;
     } catch (err) {

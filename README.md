@@ -569,7 +569,7 @@ run `node packages/server/dist/cli.js serve`; it listens on `127.0.0.1:18790`.
 | `$XANIMA_BRAIN_TOKEN` | — | Used when `brainTokenFile` is unset (single agent only). `$OPENWAVE_BRAIN_TOKEN` is still read, with a warning. |
 | `brainToken` | — | Inline token (discouraged: it lands in `openclaw.json`). Single agent only. |
 | `sharedRecall` | `true` | Per-turn recall also searches the shared brain; shared hits are tagged `[type·shared]`. |
-| `remoteTimeoutMs` | `2500` | Per-call budget, and the budget for the per-turn hook as a whole: recall, the goals block and the status footer are requested in parallel. A slow/dead service costs a turn at most this, then the client backs off (2s → 60s) and fails fast. |
+| `remoteTimeoutMs` | `2500` | Per-call budget, and the budget for the per-turn hook as a whole: recall, the goals block and the status footer are requested in parallel. A slow or dead service costs a turn at most this. One that is only slow is not treated as down: what did arrive (who they are, their current task) is used, the agent is told that the memory search was late, and nothing backs off. One that can't be reached, or still doesn't answer by the next timeout, is down: the client backs off (2s → 60s) and fails fast. Saving what was said gets 15 s, since nobody waits for it. |
 
 The token is never logged; only its source (`file`/`env`/`inline`) is. A rejected
 token logs an `error` line containing `BAD BRAIN TOKEN` and the `getBrainConnection`

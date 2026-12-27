@@ -11,6 +11,9 @@
 //     "unreachable" (connection refused / DNS / timeout / 5xx), "protocol";
 //   - after an "unreachable" failure the client backs off (2s doubling to 60s)
 //     and fails FAST during the window so a dead service costs a turn ~0ms;
+//   - a call that times out on a working connection is "slow", not down: the
+//     connection and the calls beside it are kept and nothing backs off. Only when
+//     nothing has answered by the next timeout after that is it treated as down;
 //   - the token never appears in an error message or log line.
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -20,7 +23,13 @@ import { redact } from "./settings.js";
 export type RemoteErrorKind = "unauthorized" | "unreachable" | "protocol";
 
 export class RemoteBrainError extends Error {
-  constructor(public readonly kind: RemoteErrorKind, message: string, public readonly status?: number) {
+  constructor(
+    public readonly kind: RemoteErrorKind,
+    message: string,
+    public readonly status?: number,
+    /** The service was connected and just did not answer this call in time. */
+    public readonly slow = false,
+  ) {
     super(message);
     this.name = "RemoteBrainError";
   }
@@ -77,6 +86,8 @@ export class RemoteBrainClient {
   private client: Client | null = null;
   private connecting: Promise<Client> | null = null;
   private cachedTools: Set<string> | null = null;
+  /** When the first of the current run of timeouts on a working connection began to count. */
+  private slowSince: number | null = null;
   private failures = 0;
   private downUntil = 0;
   private readonly now: () => number;
@@ -138,7 +149,11 @@ export class RemoteBrainClient {
     this.failures = 0;
     this.downUntil = 0;
     this.lastError = null;
+    this.slowSince = null;
   }
+
+  /** True after a call timed out on a working connection, until the next answer. */
+  isSlow(): boolean { return this.slowSince !== null && !this.inBackoff(); }
 
   /** Forget the backoff window (e.g. after a successful /health probe). */
   clearBackoff(): void { this.downUntil = 0; }
@@ -146,26 +161,35 @@ export class RemoteBrainClient {
   /**
    * Call one brain tool. Resolves with the tool's text (isError=true for a
    * tool-level error such as "forbidden"); REJECTS with RemoteBrainError for
-   * transport/auth failures. Bounded by timeoutMs end to end.
+   * transport/auth failures. Bounded by timeoutMs end to end (the client's own
+   * unless given: something nobody waits for may take longer).
    */
-  async callTool(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = this.opts.timeoutMs): Promise<ToolCallResult> {
     if (this.inBackoff()) {
       throw new RemoteBrainError("unreachable", `brain service marked down; retrying after backoff (${Math.ceil((this.downUntil - this.now()) / 1000)}s)`);
     }
     const started = this.now();
+    let connected = false;
     try {
       const run = async () => {
         const client = await this.connect();
-        const remaining = Math.max(50, this.opts.timeoutMs - (this.now() - started));
+        connected = true;
+        const remaining = Math.max(50, timeoutMs - (this.now() - started));
         return client.callTool({ name, arguments: args }, undefined, { timeout: remaining });
       };
-      const res = await deadline(run(), this.opts.timeoutMs, `brain ${name}`);
+      const res = await deadline(run(), timeoutMs, `brain ${name}`);
       const content = (res as { content?: Array<{ type: string; text?: string }> }).content ?? [];
       const text = content.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
       this.noteSuccess();
       return { text, isError: !!(res as { isError?: boolean }).isError };
     } catch (err) {
       const e = classifyError(err, this.opts.token);
+      // Calls made together time out together; only one that starts to fail later counts as "still nothing".
+      if (connected && e.kind === "unreachable" && e.status === undefined && /timed out/.test(e.message)
+        && (this.slowSince === null || this.now() - this.slowSince < this.opts.timeoutMs / 2)) {
+        this.slowSince ??= this.now();
+        throw new RemoteBrainError(e.kind, e.message, undefined, true);
+      }
       // Drop the connection on any transport failure so the next call re-initializes.
       await this.reset();
       this.noteFailure(e);

@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import plugin, { __remoteRuntimeForTests } from "../../src/index.js";
-import { REMOTE_DOWN_NOTICE, REMOTE_BANNER, RECALL_BLOCK_HEADER, REMOTE_TOOL_NAMES } from "../../src/remote/register.js";
+import { REMOTE_DOWN_NOTICE, REMOTE_BANNER, REMOTE_SLOW_NOTICE, RECALL_BLOCK_HEADER, REMOTE_TOOL_NAMES } from "../../src/remote/register.js";
 import { makeMockApi } from "../mock-api.js";
-import { HAVE_SERVER, freePort, startBlackHole, startServer, type RunningServer } from "./server-harness.js";
+import { HAVE_SERVER, freePort, startBlackHole, startServer, startSlowProxy, type RunningServer } from "./server-harness.js";
 
 type Logged = { level: string; msg: string };
 
@@ -197,6 +197,62 @@ describe.skipIf(!HAVE_SERVER)("remote brain mode (real sharpwave-server)", () =>
     for (const l of h.logs) expect(l.msg).not.toContain(bogus);
     noLocalBrain("ow-gamma");
   });
+});
+
+describe.skipIf(!HAVE_SERVER)("remote brain mode: a brain that is slow is not down", () => {
+  test("a late memory search keeps who they are and the connection, and the next turn works", async () => {
+    const svc = await startServer(undefined, { brain: { identity: { changesFrom: ["agent_turn", "owner_turn"] } } }), proxy = await startSlowProxy(svc.url);
+    svc.writeTokenFile("ow-slow", svc.mint("ow-slow", ["read", "write"]));
+    const h = setup({ agents: ["ow-slow"], brainMode: "remote", brainUrl: proxy.url, brainTokenFile: join(svc.tokenDir, "{agentId}.token"), remoteTimeoutMs: 600 });
+    try {
+      await h.start();
+      await h.callTool("brain_identity", "ow-slow", { action: "add", target: "field", field: "Vibe", value: "Moss the lamplighter", reason: "who I am" });
+      await h.callTool("brain_write", "ow-slow", { type: "semantic", label: "Lamp fact", content: "the harbour lamp needs new oil on Fridays" });
+      const before = proxy.connections();
+
+      proxy.delay["brain_query"] = 1500;
+      const r = await h.prompt("ow-slow", "what does the harbour lamp need?");
+      expect(r?.appendSystemContext).toContain(REMOTE_SLOW_NOTICE);
+      expect(r?.appendSystemContext).not.toContain(REMOTE_DOWN_NOTICE);
+      expect(r?.prependContext).toContain("Moss the lamplighter");
+      expect(h.logs.some((l) => l.msg.includes('"outcome":"slow"'))).toBe(true);
+      expect((await h.callAction("getBrainConnection", {})).result.status).toBe("ok");
+
+      delete proxy.delay["brain_query"];
+      const next = await h.prompt("ow-slow", "what does the harbour lamp need?"); // straight away: nothing backs off
+      expect(next?.appendSystemContext).toContain(REMOTE_BANNER);
+      expect(next?.prependContext).toContain("Lamp fact");
+      expect(proxy.connections()).toBe(before);
+    } finally { await h.runtime!.stop(); await proxy.stop(); await svc.stop(); }
+  }, 30_000);
+
+  test("one that stops answering altogether is slow once, then down", async () => {
+    const svc = await startServer(), proxy = await startSlowProxy(svc.url);
+    svc.writeTokenFile("ow-hung", svc.mint("ow-hung", ["read", "write"]));
+    const h = setup({ agents: ["ow-hung"], brainMode: "remote", brainUrl: proxy.url, brainTokenFile: join(svc.tokenDir, "{agentId}.token"), remoteTimeoutMs: 400 });
+    try {
+      await h.start();
+      for (const t of ["brain_query", "brain_turn_context", "brain_status"]) proxy.delay[t] = 5000;
+      expect((await h.prompt("ow-hung", "is anybody there today?"))?.appendSystemContext).toBe(REMOTE_SLOW_NOTICE);
+      expect((await h.prompt("ow-hung", "is anybody there now?"))?.appendSystemContext).toBe(REMOTE_DOWN_NOTICE);
+      const t0 = Date.now();
+      expect((await h.prompt("ow-hung", "still nobody there?"))?.appendSystemContext).toBe(REMOTE_DOWN_NOTICE);
+      expect(Date.now() - t0).toBeLessThan(200);
+    } finally { await h.runtime!.stop(); await proxy.stop(); await svc.stop(); }
+  }, 30_000);
+
+  test("what was said is still saved when the brain takes longer than a turn waits", async () => {
+    const svc = await startServer(), proxy = await startSlowProxy(svc.url);
+    svc.writeTokenFile("ow-late", svc.mint("ow-late", ["read", "write"]));
+    const h = setup({ agents: ["ow-late"], brainMode: "remote", brainUrl: proxy.url, brainTokenFile: join(svc.tokenDir, "{agentId}.token"), remoteTimeoutMs: 400 });
+    try {
+      await h.start();
+      proxy.delay["brain_episode_append"] = 1000;
+      await h.fire("llm_output", { assistantTexts: ["I left the blue kettle on the pier for Fern."] }, { agentId: "ow-late", sessionKey: "agent:ow-late:main", sessionId: "s1" });
+      await new Promise((r) => setTimeout(r, 1800));
+      expect(h.logs.some((l) => l.msg.includes("remote.episode_append") && /slow|unreachable/.test(l.msg))).toBe(false);
+    } finally { await h.runtime!.stop(); await proxy.stop(); await svc.stop(); }
+  }, 30_000);
 });
 
 describe("remote brain mode: degraded service (no server needed)", () => {
