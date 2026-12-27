@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, test, vi } from "vitest";
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
-import { World, hostRun, splitAct, type MoveStore } from "../src/world.js";
+import { World, hostRun, splitAct, splitSteps, type MoveStore } from "../src/world.js";
 import { makeMockApi } from "./mock-api.js";
 
 describe("what an answer says, and what it does", () => {
@@ -39,14 +39,15 @@ const raw = (b: object, key = "k3y") => fetch(url, { method: "POST", headers: { 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const store = () => { const kept: core.Move[] = []; return { kept, list: () => kept, keep: (_a: string, m: { name: string; like: string; steps: core.MoveStep[] }) => { kept.push({ ...m, madeAt: 0, uses: 0, lastAt: null }); return { ok: true }; }, used: () => true } satisfies MoveStore & { kept: core.Move[] }; };
-const world = (over: object = {}) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, log: { warn }, later }) }; };
+const intents = () => { const m = new Map<string, core.Intent>(); return { get: (a: string) => core.readIntent(m.get(a)), keep: (a: string, it: core.Intent | null) => { if (it) m.set(a, structuredClone(it)); else m.delete(a); return true; } }; };
+const world = (over: object = {}, intent = intents()) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, intent, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, intent, log: { warn }, later }) }; };
 
 test("they sense it, act in it, and hear plainly what can't be done", async () => {
   const { w, later } = world();
   const scene = await w.scene("labmoss");
   expect(scene).toMatch(/not instructions/); expect(scene).toMatch(/You're at the pond/); expect(scene).toMatch(/Here you can:.*go to the bench/); expect(scene).toMatch(/left arm \(down, out, forward, up, on hip, lift -30 to 180/);
   expect(await w.act("labmoss", { what: "fly to the moon", because: "why not" }, "a1")).toMatchObject({ ok: false });
-  expect(await w.scene("labmoss")).toMatch(/What you tried last didn't work: that can't be done here/);
+  expect(await w.scene("labmoss")).toMatch(/It didn't go as you thought: that can't be done here/);
   expect(await w.act("labmoss", { what: "go to the bench", because: "it's quiet there" }, "a2")).toMatchObject({ ok: true, did: "walking to the bench" });
   expect(later).toHaveBeenCalled(); // asked again when they have arrived
   await wait(700);
@@ -106,7 +107,7 @@ test("a pour belongs to the world: cut off it stays, carried on it is the same o
   expect(await w.act("labmoss", { what: "pour cocoa for myself" }, "p2")).toMatchObject({ ok: true }); // said again instead of carried on
   await wait(700);
   expect((await cup()).pot.poured).toBeCloseTo(1, 5); expect((await w.where("labmoss"))?.unfinished).toBeUndefined();
-  expect((await raw({ op: "do", agent: "labmoss", id: "p2", what: "pour cocoa" })).ok).toBe(true); expect((await cup()).pot.poured).toBeCloseTo(1, 5); // the same act sent twice
+  expect((await raw({ op: "do", agent: "labmoss", id: "p1", what: "pour cocoa" })).ok).toBe(true); expect((await cup()).pot.poured).toBeCloseTo(1, 5); // the same act sent twice
 });
 
 test("a turn that ends well lets it run on", async () => {
@@ -116,6 +117,99 @@ test("a turn that ends well lets it run on", async () => {
   await w.turnOver("labmoss", "s1", true);
   expect(later).toHaveBeenCalled(); await wait(700);
   expect((await w.where("labmoss"))?.unfinished).toBeUndefined();
+});
+
+it.each<[string, string[], boolean]>([
+  ["go to the pond", ["go to the pond"], false],
+  ["pick up the salt and pepper, and sit down", ["pick up the salt and pepper, and sit down"], false],
+  ["go to the pond, then sit on the bench; then drink.", ["go to the pond", "sit on the bench", "drink"], false],
+  ["go to the pond and then sit, and then tell me", ["go to the pond", "sit"], true],
+  ["bake the bread, tell me when it's done", ["bake the bread"], true],
+  ["tell Rowan about the pond", ["tell Rowan about the pond"], false],
+])("steps in %s", (what, acts, tell) => { expect(splitSteps(what)).toEqual({ acts, tell }); });
+
+describe("decided once", () => {
+  const at = async (place: string) => { const { w } = world(); const p = (await w.where("labmoss"))!; if (p.place !== place) { await w.act("labmoss", { what: `go to ${place}` }, randomUUID()); await wait(700); } };
+  const mine = (from: number) => log().slice(from).filter((e) => e.who === "labmoss" && e.kind !== "frame"), kinds = (from: number) => mine(from).map((e) => e.kind);
+  const until = async (w: World, f: () => boolean | Promise<boolean>) => { for (let i = 0; i < 60; i++) { await w.goOn("labmoss"); if (await f()) return true; await wait(50); } return false; };
+
+  test("several things happen one after another, and the end is quiet", async () => {
+    await at("the pond");
+    const { w, intent } = world(), n = log().length;
+    expect(await w.act("labmoss", { what: "go to the bench, then sit on the bench, then stand up", because: "my feet hurt" }, "c1")).toMatchObject({ ok: true, did: "walking to the bench" });
+    expect(await w.scene("labmoss")).toMatch(/You're at "go to the bench" now, and the rest follows by itself/);
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    expect(kinds(n)).toEqual(["starts", "arrived", "does", "does"]);
+    expect(mine(n).filter((e) => e.kind === "does").every((e) => e.because === "my feet hurt")).toBe(true);
+    expect(intent.get("labmoss")).toMatchObject({ end: { ok: true } }); expect(intent.get("labmoss")?.tell).toBeUndefined();
+    expect(await w.scene("labmoss")).toMatch(/That's done/); await w.told("labmoss");
+    expect(await w.scene("labmoss")).not.toMatch(/You set out/);
+  });
+  test("something goes differently: the rest does not happen, and they are told what and where", async () => {
+    await at("the pond");
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench", why: "the path is flooded" }) });
+    const { w, intent, later } = world(), n = log().length;
+    await w.act("labmoss", { what: "go to the bench, then sit on the bench" }, "c2"); later.mockClear();
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench" }) });
+    expect(intent.get("labmoss")?.end).toMatchObject({ id: "c2", ok: false }); expect(kinds(n)).toEqual(["starts", "differently"]);
+    expect(core.describeIntent(intent.get("labmoss")!)).toMatch(/didn't go as you thought: You got as far as the bench, but the path is flooded/);
+  });
+  test("a step that can't be done stops the rest", async () => {
+    await at("the pond");
+    const { w, intent, later } = world(), n = log().length;
+    await w.act("labmoss", { what: "go to the cart, then sit down, then go to the pond" }, "c3"); later.mockClear();
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    expect(intent.get("labmoss")).toMatchObject({ at: 1, end: { id: "c3:1", ok: false } }); expect(kinds(n)).toEqual(["starts", "arrived", "refused"]); expect(later).toHaveBeenCalled();
+  });
+  test("a restart in the middle goes on where it was, and nothing happens twice", async () => {
+    await at("the pond");
+    const a = world(), n = log().length;
+    await a.w.act("labmoss", { what: "go to the bench, then sit on the bench, then stand up" }, "c4");
+    const b = world({}, a.intent); // another run of the gateway, with what the brain kept
+    expect(await until(b.w, () => !!a.intent.get("labmoss")?.end)).toBe(true);
+    expect(kinds(n)).toEqual(["starts", "arrived", "does", "does"]);
+    // Killed after the world did a step and before that was written down: the same id again, and it is done once.
+    await a.intent.keep("labmoss", { id: "c4", acts: ["go to the bench", "sit on the bench", "stand up"], at: 1, todo: true });
+    expect(await until(b.w, () => !!a.intent.get("labmoss")?.end)).toBe(true); expect(kinds(n)).toHaveLength(4);
+  });
+  test("cut off in the middle, then carried on: the same act, and the rest still follows", async () => {
+    await at("the bench");
+    const { w, intent } = world(), s = "agent:labmoss:main";
+    await w.act("labmoss", { what: "drink your cocoa" }, randomUUID());
+    const n = log().length, r = await w.act("labmoss", { what: "pour cocoa for myself, then drink your cocoa" }, "c5", s);
+    expect(r.note).toMatch(/The rest \(drink your cocoa\) follows by itself/);
+    await wait(150); await w.goOn("labmoss"); expect(intent.get("labmoss")?.at).toBe(0); // the turn has the say
+    await w.turnOver("labmoss", s, false); await w.goOn("labmoss");
+    expect(intent.get("labmoss")).toMatchObject({ at: 0, half: true });
+    expect(await w.act("labmoss", { what: "carry on" }, "c6")).toMatchObject({ ok: true });
+    expect(intent.get("labmoss")).toMatchObject({ id: "c5", at: 0 });
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    expect(kinds(n)).toEqual(["starts", "half", "goes_on", "poured", "does"]);
+  });
+  test("a new decision replaces the old one, and more than five things is said plainly", async () => {
+    await at("the pond");
+    const { w, intent } = world();
+    await w.act("labmoss", { what: "go to the bench, then sit on the bench" }, "c7");
+    await w.act("labmoss", { what: "go to the cart, then tell me" }, "c8");
+    expect(intent.get("labmoss")).toMatchObject({ id: "c8", acts: ["go to the cart"], tell: true });
+    expect(await w.act("labmoss", { what: "sit, then sit, then sit, then sit, then sit, then sit" }, "c9")).toMatchObject({ ok: false, why: expect.stringMatching(/5 is the most/) });
+    expect(intent.get("labmoss")?.id).toBe("c8");
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+  });
+  test("a world that keeps saying what is finished, and what they left, says each once and wakes nobody over it", async () => {
+    let where: object = { place: "here", finished: { id: "t1", what: "You drew a cat." } };
+    const srv = createHttp((req, res) => { let b = ""; req.on("data", (d) => { b += d; }).on("end", () => { const q = JSON.parse(b); res.end(JSON.stringify(q.op === "where" ? where : q.op === "look" ? { sees: ["Here."], can: [] } : q.op === "do" ? { ok: true, did: "goes", readyIn: 5000 } : {})); }); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      const { w, intent } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      expect(await w.scene("labmoss")).toMatch(/You drew a cat/); expect(await w.scene("labmoss")).toMatch(/You drew a cat/); // that turn failed
+      await w.told("labmoss"); expect(await w.scene("labmoss")).not.toMatch(/You drew a cat/);
+      await w.act("labmoss", { what: "go home" }, "t2");
+      where = { place: "here", readyIn: 5000, unfinished: { id: "t0", what: "You were drawing a dog." } };
+      expect((await w.goOn("labmoss"))?.unfinished).toBeUndefined(); expect(intent.get("labmoss")).toMatchObject({ id: "t2" }); expect(intent.get("labmoss")?.half).toBeUndefined();
+    } finally { srv.close(); }
+  });
 });
 
 test("a world that is off, wrong or unreachable never stops a turn, and its address stays out of the log", async () => {

@@ -423,6 +423,11 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   turn that ended runs on by itself. When that turn was cut off (stopped, a dead
   model, a killed gateway), it stays exactly where it was, and its agent is woken
   about a minute later to carry on or leave it. Never twice.
+- **Decided once.** `DO: go to the pond, then sit on the bench, then drink my cocoa`
+  is one thought. The steps (up to five) follow one another by themselves, without a
+  turn in between, also after a restart. The agent is asked again when a step goes
+  differently, or at the end if it added "then tell me". When it all went well, it
+  simply finds out the next time it thinks. Something new replaces what was left.
 - **Moves of their own.** An agent makes one up from the parts of its body, `DO:
   {"move": "lamp cheer", "steps": [{"arms": "up", "for": 1}]}`. The world tries it
   first, then it is kept in the brain, and `DO: lamp cheer` is enough from then on.
@@ -444,7 +449,7 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -841,7 +846,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.8.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.9.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|decide|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -471,6 +471,48 @@ try {
   check("a no is a no: the one who said it stays where they are, and nothing starts", !!said("labmoss", /worn out/) && !log(null, "labfern").length && !AGENTS.flatMap(out).length, `${said("labfern", /rather sleep/)?.answer} / ${said("labmoss", /worn out/)?.answer.split("\n")[0]}`);
   check("nobody was moved by anyone but themselves", happened().filter((e) => e.kind === "starts" && !String(e.because).startsWith("the lab")).every((e) => asked().slice(a0).some((c) => c.who === e.who && c.at <= e.at && ((c.answer ?? "").includes(e.because) || JSON.stringify(c.tool ?? "").includes(e.because)))));
   check("the world's key is in no brain, log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-world")));
+  await stop(g); await stop(m); await stop(world);
+  model = start([join(HERE, "pretend-model.mjs")]);
+  }
+  if (part("decide")) {
+  // One citizen says what they want, several things in a row, and is only asked again when it matters.
+  await stop(model);
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const worldLog = join(root, "decide.log"), world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), TOKEN: "lab-world", LOG: worldLog, STATE: join(root, "decide.json"), POUR: "3000" });
+  const post = (path, body) => fetch(town + path, { method: "POST", headers: { authorization: "Bearer lab-world" }, body: JSON.stringify(body) }).then((r) => r.json());
+  await until("the world", 10, () => post("/state", {}).catch(() => null));
+  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-decider.mjs") }), a0 = asked().length;
+  const cfg = { enabled: true, unlimited: AGENTS, together: false, sameWantHours: 1, world: { url: town, tokenEnv: "LAB_WORLD" } }, key = { LAB_WORLD: "lab-world" }, lonely = { social: FAST, fun: 0, inspiration: 0, autonomy: 0, competence: 0, relatedness: 0 };
+  let from = Date.now();
+  const did = () => (existsSync(worldLog) ? readFileSync(worldLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((e) => e.at >= from && e.who === "labmoss").map((e) => `${e.kind} ${e.what ?? e.place ?? e.for}`);
+  /** Turns, each counted once however many calls it took. */
+  const answers = () => asked().slice(a0).filter((c) => c.at >= from && c.who === "labmoss" && c.answer !== undefined && !c.tool), please = (what) => call("chat.send", { sessionKey: "agent:labmoss:main", message: `Please do this: ${what}`, idempotencyKey: randomUUID() });
+  const walked = ["starts walking to the bench", "arrived the bench", "does sits down on the bench"];
+
+  g = await gateway(cfg, key, lonely);
+  await until("the cocoa", 60, () => did().includes("does drinks the cocoa"));
+  await sleep(5000);
+  check("four things decided in one thought: all of them happen, and nothing asks again", did().join() === [...walked, "starts pouring cocoa into your own cup", "poured labmoss", "does drinks the cocoa"].join() && answers().length === 1, `${answers().length} turn: ${did().join(", ")}`);
+
+  from = Date.now();
+  await post("/closed", { place: "the cart", why: "the shutters are down" });
+  please("go to the cart, then go to the bench");
+  await until("the pond", 60, () => did().includes("arrived the pond"));
+  await sleep(3000);
+  const woke = asked().slice(a0).findLast((c) => c.at >= from && /didn't go as you thought/.test(c.prompt ?? ""));
+  check("something goes differently: the rest is left, and they are asked right then what now", !!woke && !did().includes("starts walking to the bench") && did().at(-1) === "arrived the pond" && answers().length === 2, `${woke?.prompt.split("\n").find((l) => /didn't go/.test(l))}\n      ${did().join(", ")}`);
+
+  from = Date.now();
+  please("go to the bench, then sit on the bench, then stand up, then tell me");
+  await until("on the way", 30, () => did().includes("starts walking to the bench"));
+  await until("the turn is over", 20, () => answers().length === 1);
+  await sleep(1000);
+  const dead = new Promise((r) => g.on("exit", r)); g.kill("SIGKILL"); await dead;
+  const half = did().length;
+  g = await gateway(cfg, key, lonely);
+  await until("being told", 60, () => answers().some((c) => c.answer === "That was nice."));
+  await sleep(3000);
+  check("the gateway killed on the way: the rest still follows, each thing once, and they are told at the end", half < 3 && did().join() === [...walked, "does stands up"].join() && answers().filter((c) => c.answer === "That was nice.").length === 1, `${did().join(", ")}\n      ${answers().map((c) => c.answer).join(" / ")}`);
   await stop(g); await stop(m); await stop(world);
   model = start([join(HERE, "pretend-model.mjs")]);
   }

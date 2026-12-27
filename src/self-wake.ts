@@ -27,7 +27,7 @@ import { ContactWatch } from "./contact.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
-import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type MoveStore } from "./world.js";
+import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type IntentStore, type MoveStore } from "./world.js";
 
 export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
 
@@ -49,6 +49,8 @@ export interface WakeStore {
   leftOff: LeftOffStore;
   /** Moves they made up for their body in a world. */
   moves: MoveStore;
+  /** What they set out to do in a world. */
+  intent: IntentStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;
   start(agentId: string): Awaitable<unknown>;
   status(agentId: string): Awaitable<core.WakeStatus | null>;
@@ -226,7 +228,7 @@ export class SelfWaker {
   /** Ask one brain, one question at a time: whoever is asked next already knows which chats are being answered. */
   private claim(agentId: string): Promise<core.WakeClaim | null> {
     const p = this.claiming.then(async () => {
-      const world = this.o.world?.on ? await this.o.world.where(agentId) : undefined;
+      const world = this.o.world?.on ? await this.o.world.goOn(agentId) : undefined;
       const c = await this.o.store.claim(agentId, [...this.busyChats.keys()], { ...(world ? { world } : {}), ...(this.o.host ? { host: this.o.host } : {}) });
       for (const x of c?.wake?.chats ?? []) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
       return c;
@@ -273,6 +275,7 @@ export class SelfWaker {
         // Words and what they do come in one answer. The wake's id makes it one act, whatever happens after this.
         const { words, act } = splitAct(r.text ?? "");
         r.text = words;
+        await world.told(agentId);
         if (act) {
           const a = await world.act(agentId, act, wake.id);
           this.o.log.info(fields({ agentId, op: "self_wake.do", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));
@@ -301,7 +304,7 @@ export class SelfWaker {
     }
   }
   private async run(rt: SubagentRuntime, agentId: string, wake: core.WakeOrder): Promise<core.FinishInput> {
-    const scene = this.o.world?.on ? await this.o.world.scene(agentId) : "";
+    const scene = this.o.world?.on ? await this.o.world.scene(agentId, wake.prompt) : "";
     const { runId } = await rt.run({ sessionKey: selfWakeSessionKey(agentId, wake.session), message: scene ? `${wake.prompt}\n\n${scene}` : wake.prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
     for (const until = Date.now() + MAX_TURN_MS; Date.now() < until && !this.stopped;) {
       const r = await rt.waitForRun({ runId, timeoutMs: WAIT_MS });
@@ -329,6 +332,7 @@ export class SelfWaker {
     const act: Act | null = p?.move && typeof p.move === "object" ? { move: p.move as core.MoveInput, ...(because ? { because } : {}) } : what ? { what, ...(because ? { because } : {}) } : null;
     const r = act ? await world.act(agentId, act, `${sessionKey ?? ""}:${callId}`, sessionKey ?? "") : null;
     const scene = await world.scene(agentId);
+    await world.told(agentId);
     return { text: `${r ? (r.ok ? `Done: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
   }
 
@@ -381,6 +385,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
     moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
+    intent: { get: (a) => core.intentOf(a, configFor(a)), keep: (a, it) => core.keepIntent(a, configFor(a), it) },
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
@@ -411,6 +416,10 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       list: async (a) => (await json<{ moves?: core.Move[] }>(a, { action: "moves" }))?.moves ?? null,
       keep: (a, m) => json(a, { action: "move_keep", ...m }),
       used: (a, name) => json(a, { action: "move_used", name }),
+    },
+    intent: {
+      get: async (a) => core.readIntent((await json<{ intent?: unknown }>(a, { action: "intent" }))?.intent),
+      keep: (a, intent) => json(a, { action: "intent_keep", intent }),
     },
     stop: (a, reason) => json(a, { action: "stop", reason }),
     start: (a) => json(a, { action: "start" }),
@@ -446,7 +455,7 @@ export function registerSelfWake(api: HostApi, o: {
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
   });
   const liveWorld = () => (o.liveInner() as { selfWake?: { world?: unknown } } | undefined)?.selfWake?.world;
-  const world = new World({ live: liveWorld, moves: o.store.moves, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
+  const world = new World({ live: liveWorld, moves: o.store.moves, intent: o.store.intent, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
   const waker: SelfWaker = new SelfWaker({
     agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, host: hostRun(),
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
