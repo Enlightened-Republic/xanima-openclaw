@@ -556,6 +556,8 @@ export function registerRemoteMode(
   // the previous behaviour: episodes are not stored (logged once per agent).
   const EPISODE_TIMEOUT_MS = 15_000;
   const pendingEpisodes = new Set<Promise<void>>();
+  /** One after the other for each agent: the service keeps them in the order they arrive, and an answer comes after its question. */
+  const lastEpisode = new Map<string, Promise<void>>();
   const supportsEpisodes = async (agentId: string): Promise<boolean> => {
     const c = conns.get(agentId);
     if (!c?.client) return false;
@@ -603,7 +605,7 @@ export function registerRemoteMode(
   const appendEpisodeRemote = (agentId: string, sessionId: string, role: "user" | "assistant" | "tool", content: string, importance: number, meta?: Record<string, unknown>): void => {
     const conn = conns.get(agentId);
     if (!conn?.client || conn.episodeAppend === false) return;
-    const p = (async () => {
+    const p = (lastEpisode.get(agentId) ?? Promise.resolve()).then(async () => {
       if (!(await supportsEpisodes(agentId))) return;
       const r = await call(agentId, "remote.episode_append", EPISODE_APPEND_TOOL, {
         session_id: sessionId || "unknown", role, content: content.slice(0, 32_000), importance: Math.max(0, Math.min(1, importance)),
@@ -613,9 +615,9 @@ export function registerRemoteMode(
         const suppressed = warn.take(`${agentId}:episode_rejected`);
         if (suppressed !== null) log.warn(logFields({ agentId, op: "remote.episode_append", outcome: "rejected", error: r.text.slice(0, 200), ...(suppressed ? { suppressed } : {}) }));
       }
-    })().catch(() => { /* call() never throws; belt and braces */ });
-    pendingEpisodes.add(p);
-    void p.finally(() => pendingEpisodes.delete(p));
+    }).catch(() => { /* call() never throws; belt and braces */ });
+    pendingEpisodes.add(p); lastEpisode.set(agentId, p);
+    void p.finally(() => { pendingEpisodes.delete(p); if (lastEpisode.get(agentId) === p) lastEpisode.delete(agentId); });
   };
 
   // ── Extraction → service ──────────────────────────────────────────────────

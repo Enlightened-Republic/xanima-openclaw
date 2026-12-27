@@ -1,4 +1,5 @@
-// The basics an agent keeps on this side: who it is, its people, and what it promised.
+// The basics an agent keeps on this side: who it is, its people, what it promised, and what matters most
+// of what it remembers.
 //
 // They are asked for after a turn, when nobody waits, and kept in one small file for each agent. When
 // the brain service is down, or answers later than a turn can wait, a turn gets this copy and is told
@@ -15,9 +16,11 @@ import { isPrivateSession } from "../left-off.js";
 /** Asked for again after a turn, once the copy is this old. */
 export const BASICS_FRESH_MS = 5 * 60_000;
 const DAY = 24 * 60 * 60_000;
-const PEOPLE = 8, PROMISES = 5;
+/** What matters most changes slowly, and is more work for the brain to find. */
+const MEMORIES_FRESH_MS = 30 * 60_000;
+const PEOPLE = 8, PROMISES = 5, MEMORIES = 8;
 
-export interface Basics { at: number; who?: string; people?: string; promises?: string }
+export interface Basics { at: number; who?: string; people?: string; promises?: string; memories?: string }
 type Ask = (agentId: string, tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean } | null>;
 
 const fileFor = (agentId: string) => join(core.resolveDataDir(), "basics", `${encodeURIComponent(agentId).replace(/\./g, "%2E").slice(0, 200)}.json`);
@@ -27,14 +30,14 @@ export function readBasics(agentId: string): Basics | null {
   try {
     const v = JSON.parse(readFileSync(fileFor(agentId), "utf8")) as Basics & { agent?: unknown };
     if (v.agent !== agentId || typeof v.at !== "number") return null;
-    return { at: v.at, ...(typeof v.who === "string" ? { who: v.who } : {}), ...(typeof v.people === "string" ? { people: v.people } : {}), ...(typeof v.promises === "string" ? { promises: v.promises } : {}) };
+    return { at: v.at, ...(typeof v.who === "string" ? { who: v.who } : {}), ...(typeof v.people === "string" ? { people: v.people } : {}), ...(typeof v.promises === "string" ? { promises: v.promises } : {}), ...(typeof v.memories === "string" ? { memories: v.memories } : {}) };
   } catch { return null; }
 }
 
 /** Keeps the newest copy. A brain that knows nothing (any more) leaves nothing behind. */
 function keep(agentId: string, b: Basics): void {
   const file = fileFor(agentId);
-  if (!b.who && !b.people && !b.promises) { rmSync(file, { force: true }); return; }
+  if (!b.who && !b.people && !b.promises && !b.memories) { rmSync(file, { force: true }); return; }
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ agent: agentId, ...b }), { mode: 0o600 });
@@ -50,7 +53,7 @@ export function basicsBlock(agentId: string, sessionKey: string, o: { known?: bo
   if (!isPrivateSession(sessionKey)) return "";
   const b = readBasics(agentId), now = o.now ?? Date.now();
   if (!b) return "";
-  const L = [!o.known && b.who ? `Who you are: ${b.who}` : "", b.people ? `Your people: ${b.people}` : "", b.promises ? `You promised: ${b.promises}` : ""].filter(Boolean);
+  const L = [!o.known && b.who ? `Who you are: ${b.who}` : "", b.people ? `Your people: ${b.people}` : "", b.promises ? `You promised: ${b.promises}` : "", b.memories ? `You remember: ${b.memories}` : ""].filter(Boolean);
   return L.length ? `[BRAIN: the basics, your own copy from ${now - b.at < 60_000 ? "just now" : `${core.durationWords(now - b.at)} ago`}]\n${L.join("\n")}` : "";
 }
 
@@ -69,11 +72,20 @@ function promisesOf(list: Record<string, unknown>, now: number): string {
   }).join("; ");
 }
 
+/** From the agent's own export, which leaves out what is marked sensitive, no longer true or only guessed. */
+function memoriesOf(pkg: Record<string, unknown>): string {
+  const content = (pkg["content"] ?? {}) as Record<string, unknown>, num = (v: unknown) => (typeof v === "number" ? v : 0.5);
+  const weight = (m: Record<string, unknown>) => num(m["importance"]) * num((m["provenance"] as Record<string, unknown> | undefined)?.["confidence"]);
+  const say = (m: Record<string, unknown>) => { const all = line(m["content"], 1000) || line(m["label"], 200); return (all.length > 160 ? `${all.slice(0, 159).replace(/\s+\S*$/, "")}…` : all).replace(/[.;]+$/, ""); };
+  return [...new Set(rows(content["facts"]).filter((m) => !core.looksLikeInjection(`${String(m["label"])} ${String(m["content"])}`)).sort((a, b) => weight(b) - weight(a)).map(say).filter(Boolean))].slice(0, MEMORIES).join("; ");
+}
+
 /** Asks for a new copy after turns, one at a time for each agent. `ask` gives null when the brain didn't answer. */
 export class BasicsKeeper {
   private readonly asked = new Map<string, number>();
   private readonly running = new Map<string, Promise<void>>();
   private readonly dropped = new Set<string>();
+  private readonly remembered = new Map<string, { at: number; text: string }>();
   constructor(private readonly o: { ask: Ask; failed: (agentId: string, error: string) => void; now?: () => number }) {}
 
   refresh(agentId: string): Promise<void> {
@@ -99,11 +111,19 @@ export class BasicsKeeper {
       const text = r.isError ? old?.[part] : read(parsed(r));
       if (text) b[part] = text;
     }
+    let m = this.remembered.get(agentId);
+    if (!m || now - m.at >= MEMORIES_FRESH_MS) {
+      const r = await this.o.ask(agentId, "brain_export_soul", { profile: "compact", format: "json" });
+      if (!r) return;
+      m = { at: now, text: r.isError ? old?.memories ?? "" : memoriesOf(parsed(r)) };
+    }
+    if (m.text) b.memories = m.text;
     if (this.dropped.delete(agentId)) return;
+    this.remembered.set(agentId, m);
     keep(agentId, b);
     this.asked.set(agentId, now);
   }
   /** The brain was emptied: so is this. */
-  forget(agentId: string): void { if (this.running.has(agentId)) this.dropped.add(agentId); this.asked.delete(agentId); keep(agentId, { at: 0 }); }
+  forget(agentId: string): void { if (this.running.has(agentId)) this.dropped.add(agentId); this.asked.delete(agentId); this.remembered.delete(agentId); keep(agentId, { at: 0 }); }
   settle(): Promise<unknown> { return Promise.all(this.running.values()); }
 }
