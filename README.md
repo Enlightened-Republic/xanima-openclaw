@@ -474,6 +474,8 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 - **It is just there.** About once a second the world gives the picture from where they
   stand. The brain notices, for free, whether anything in it is new. Only then a small
   model glances at the last three pictures. Every turn starts with what is in front of them.
+- **Whoever thinks is awake.** A turn opens their eyes for five minutes, also when the world
+  still has their body in bed.
 - **Something can catch their eye.** What a person would stop for wakes them, once.
 - **`brain_look`** gives their own mind the picture itself, sharp. `at: "Algen's shop"`
   turns their eyes to where they last saw it.
@@ -488,7 +490,8 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 - **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
   --agent cade` does it for one agent, with a hidden browser on the same computer, and only
   reads the town. It takes about 2 GB of memory while the agent is awake in town, and stays
-  shut when less than `--spare` (3) GB is free. When it isn't running, the agent just has
+  shut when less than `--spare` (3) GB is free. With `--ready` it stays open while
+  they sleep, so that they see the moment they are up; else opening takes most of a minute. When it isn't running, the agent just has
   nothing in front of them.
 
 `src/eyes.ts` says what the world has to answer to `see`. It needs a brain with schema v38,

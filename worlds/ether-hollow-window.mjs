@@ -2,7 +2,7 @@
 //
 //   node ether-hollow-window.mjs --agent cade [--port 8130] [--site https://etherhollow.enlightenedrepublic.online]
 //        [--playwright <folder with playwright-core>] [--chrome <path>] [--every 3] [--fps 1] [--near 80]
-//        [--spare 3]
+//        [--spare 3] [--ready]
 //
 // It opens the town's own web page in a browser nobody sees, stands where the agent's body stands
 // (the crew snapshot the page shows everyone), and answers the world questions of src/world.ts and
@@ -13,11 +13,14 @@
 // so nobody sees a visitor and nothing in the town changes. To put the eyes in the right place it
 // uses the page's own "follow someone" and answers it with a spot instead of a person.
 //
-// It listens on this computer only. While the body sleeps the eyes are closed, and the browser too.
+// It listens on this computer only. While the body sleeps the eyes are closed, and the browser too,
+// unless the question says they are up (`up: true`): someone who thinks or talks is awake.
 // To stay light it draws a few frames a second (--fps) and takes a picture every few seconds (--every).
 // Only while it turns or goes somewhere does it draw faster. Pictures are held in memory, never on disk.
 // The town page needs about 2 GB. The eyes stay closed while the computer has less than --spare GB free,
-// and close when it gets down to 1 GB. --near draws only what is that close, in metres.
+// and close when it gets down to 1 GB.
+// Opening takes most of a minute. With --ready the page stays open while they sleep, hardly drawing,
+// with the eyes already where the body lies, so that they see the moment they are up. --near draws only what is that close, in metres.
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { freemem } from "node:os";
@@ -30,7 +33,7 @@ const W = 960, H = 720, CLIP = { x: 120, y: 55, width: 700, height: 490 }; // th
 const TURN = 60 / 260; // degrees for each pixel of dragging
 const VIEW = 75; // degrees from the left of a picture to the right
 const BACK = 1.4; // how far behind someone it follows
-const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000;
+const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000, UP_MS = 5 * 60_000, REST_MS = 60_000, FRESH_MS = 12 * 3600_000;
 const FAR = { x: 590, z: 590 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const round = (n) => Math.round(n * 10) / 10;
@@ -47,8 +50,8 @@ export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Mat
 /** The short way round, -180 to 180. */
 export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
 
-export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3 }) {
-  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, still = 0, shot = 0, line = Promise.resolve();
+export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3, ready = false }) {
+  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, up = 0, opened = 0, resting = false, still = 0, shot = 0, line = Promise.resolve();
   const shots = new Map(), here = `http://127.0.0.1:${port}`;
   const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
 
@@ -60,6 +63,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   }
   /** How many frames a second the page may draw. */
   const pace = (n) => page?.evaluate((ms) => { window.__frameMs = ms; }, 1000 / n).catch(() => {});
+  const asleep = (me) => !!me?.asleep && Date.now() - up > UP_MS;
   async function close(why) { const b = browser; browser = page = stands = null; opening = null; shots.clear(); if (b) { log(`eyes closed: ${why}`); await b.close().catch(() => {}); } }
   function open() {
     return (opening ??= (async () => {
@@ -74,7 +78,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       await sleep(1500);
       await p.keyboard.press("v"); // from watching to walking
       await sleep(1500);
-      facing = 0; page = p;
+      facing = 0; page = p; opened = Date.now(); resting = false;
       log(`eyes open after ${round((Date.now() - t) / 1000)} s, drawn by ${(await p.evaluate(() => window.ehLite?.renderer).catch(() => "")) || "an unknown card"}`); // SwiftShader or Basic Render here means the processor does the drawing
     })().catch(async (e) => { log(`could not open: ${String(e.message).split("\n")[0]}`); await close("trouble"); }));
   }
@@ -123,10 +127,12 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, jpeg: s.jpeg });
 
   async function see(b) {
-    used = Date.now();
+    if (b.up === true) up = Date.now();
     if (b.again) { const s = shots.get(String(b.again)); return s ? picture(s) : { ok: false, why: "that is too long ago" }; }
     const me = await look();
-    if (!me || me.asleep) return { ok: false, why: "asleep" };
+    if (!me || asleep(me)) return { ok: false, why: "asleep" };
+    used = Date.now();
+    if (resting) { resting = false; still = Date.now(); await pace(fps); }
     if (!page && !opening && free() < spare) return { ok: false, why: "too little memory" };
     if (!page) { void open(); return { ok: false, why: "waking up" }; }
     const last = [...shots.values()].at(-1);
@@ -145,7 +151,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   }
   async function act(b) {
     const what = String(b.what ?? "").toLowerCase().trim(), me = await look(), no = (why) => ({ ok: false, why });
-    if (me?.asleep) return no("you're asleep");
+    if (asleep(me)) return no("you're asleep");
     if (!page || !stands) return no("your eyes aren't open yet");
     used = Date.now();
     let by = null;
@@ -169,7 +175,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
     if (b.op === "do") return act(b);
     const me = await look();
     if (b.op === "where") return me ? { place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, moving: false, places: [] } : { ok: false };
-    if (b.op === "look") return { sees: me ? [`Your body in town: ${me.doing || "out and about"}.`] : [], can: me && !me.asleep && page ? ["look left", "look right", "turn around"] : [] };
+    if (b.op === "look") return { sees: me ? [`Your body in town: ${me.doing || "out and about"}.`] : [], can: me && !asleep(me) && page ? ["look left", "look right", "turn around"] : [] };
     return { ok: true };
   }
 
@@ -197,10 +203,20 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       if (r.body) await pipeline(Readable.fromWeb(r.body), res); else res.end();
     } catch (e) { log(`${req.method} ${String(req.url).slice(0, 80)}: ${String(e.message).split("\n")[0]}`); if (!res.headersSent) json({ error: "trouble" }, 502); else res.destroy(); }
   });
-  const rest = setInterval(async () => { const me = await look(); const why = me?.asleep ? "asleep" : Date.now() - used > IDLE_MS ? "nobody is looking" : free() < Math.min(1, spare) ? "too little memory" : ""; if (page && why) await queue(() => close(why)); }, 30_000);
+  async function rest() {
+    const me = await look(), idle = Date.now() - used;
+    const why = free() < Math.min(1, spare) ? "too little memory" : ready ? (asleep(me) && page && Date.now() - opened > FRESH_MS ? "a fresh start" : "") : asleep(me) ? "asleep" : idle > IDLE_MS ? "nobody is looking" : "";
+    if (page && why) await queue(() => close(why));
+    if (!ready || !me) return;
+    if (!page) { if (!opening && free() >= spare) await open(); return; }
+    if (idle < REST_MS || turning || walking) return;
+    await queue(async () => { if (page) await follow(me); }); // already there when they get up
+    if (page && Date.now() - used >= REST_MS) { resting = true; await pace(0.5); }
+  }
+  const clock = setInterval(() => void rest().catch((e) => log(`could not rest: ${String(e.message).split("\n")[0]}`)), 30_000);
   return {
-    start: () => new Promise((ok, no) => { server.once("error", no); server.listen(port, "127.0.0.1", ok); }),
-    stop: async () => { clearInterval(rest); await close("stopped"); server.closeAllConnections?.(); await new Promise((ok) => server.close(ok)); },
+    start: () => new Promise((ok, no) => { server.once("error", no); server.listen(port, "127.0.0.1", ok); }).then(() => { if (ready) void rest().catch(() => {}); }),
+    stop: async () => { clearInterval(clock); await close("stopped"); server.closeAllConnections?.(); await new Promise((ok) => server.close(ok)); },
   };
 }
 
@@ -210,7 +226,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (!agent || !/^[a-z0-9_-]+$/i.test(agent)) { console.error("--agent <id> is needed"); process.exit(1); }
   const lib = createRequire(pathToFileURL(resolve(flag("playwright", import.meta.dirname), "x.js")).href), pw = (() => { try { return lib("playwright-core"); } catch { return lib("playwright"); } })();
   const args = ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", ...(process.argv.includes("--software") ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : [])];
-  const w = makeWindow({ agent, port, every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
+  const w = makeWindow({ agent, port, ready: process.argv.includes("--ready"), every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
   await w.start();
   console.log(`eyes for ${agent} on http://127.0.0.1:${port}/world`);
   for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => void w.stop().then(() => process.exit(0)));
