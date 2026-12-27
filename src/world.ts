@@ -143,7 +143,7 @@ export class World {
     return core.readWhereabouts(j);
   }
   /** The picture from where they stand (eyes.ts). null when there is none: a world without eyes, or theirs are closed. */
-  async see(agentId: string, o: { again?: string; sharp?: boolean } = {}): Promise<Seen | null> {
+  async see(agentId: string, o: { again?: string; sharp?: boolean; up?: boolean } = {}): Promise<Seen | null> {
     const j = await this.ask("see", agentId, o, MAX_PICTURE, PICTURE_MS);
     if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
     const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);

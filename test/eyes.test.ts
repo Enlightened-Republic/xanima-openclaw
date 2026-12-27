@@ -52,6 +52,26 @@ describe("pictures", () => {
   it("are known by their bytes", () => { expect(pictureType(Buffer.from("GIF89a......"))).toBe("image/gif"); expect(pictureType(Buffer.from("<svg></svg>"))).toBeNull(); });
 });
 
+describe("someone who thinks is awake", () => {
+  const eyes = (see: (o: { up?: boolean }) => Promise<unknown>) => {
+    const asked: Array<{ up?: boolean }> = [], store = { see: () => ({ look: false }), inFront: () => ({ text: "In front of you: a lamp." }) };
+    const world = { on: true, see: (_a: string, o: { up?: boolean } = {}) => { asked.push(o); return see(o); }, act: async () => ({ ok: false, why: "" }) };
+    let now = 1e6; const id = `up-${Math.random()}`;
+    return { asked, id, later: (ms: number) => { now += ms; }, e: new Eyes({ live: () => ({ glance: { url: "http://127.0.0.1:1", model: "m" } }), agents: () => [id], isOn: () => true, world, store, log: { warn() {}, info() {} }, nudge() {}, now: () => now } as never) };
+  };
+  it("a turn opens the eyes at once, for five minutes, also when the body lies in bed", async () => {
+    const t = eyes(async () => null);
+    await t.e.tick(t.id); expect(t.asked).toEqual([{}]); // asleep: closed for a while
+    expect(await t.e.before(t.id)).toMatch(/a lamp/); expect(t.asked).toEqual([{}, { up: true }]);
+    t.later(11_000); await t.e.tick(t.id); expect(t.asked.at(-1)).toEqual({ up: true });
+    t.later(6 * 60_000); await t.e.tick(t.id); expect(t.asked.at(-1)).toEqual({});
+  });
+  it("a slow world does not hold the turn up", async () => {
+    const t = eyes(() => new Promise(() => {})), at = Date.now();
+    await t.e.before(t.id); expect(Date.now() - at).toBeLessThan(2500);
+  });
+});
+
 describe("in the plugin", () => {
   let stop: (() => Promise<unknown>) | null = null;
   afterEach(async () => { await stop?.(); stop = null; glances.length = 0; });
