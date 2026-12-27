@@ -161,11 +161,17 @@ function paint(o, big) {
   return jpeg.encode({ data, width: w, height: h }, 80).data.toString("base64");
 }
 
+/** What anyone standing there would simply know. Only what is there: nothing empty. */
+function senses(p) {
+  const who = near(p).slice(0, 8).map((q) => ({ name: q.name, ...(q.act && !q.act.half ? { doing: doing(q.act) } : q.seat ? { doing: "sitting" } : {}) }));
+  return { town: "pretend", weather: "daylight", ...(who.length ? { near: who } : {}), ...(p.cup > 0.05 ? { holding: ["a cup of cocoa"] } : {}), money: "12 acorns" };
+}
+
 function answer(b) {
   tick();
   const p = S.people[b.agent];
   if (!p) return { error: "nobody by that name lives here" };
-  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half && !p.act.turn ? { readyIn: left(p.act) } : {}) };
+  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half && !p.act.turn ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
   if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);

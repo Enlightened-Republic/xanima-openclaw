@@ -19,12 +19,17 @@ type Ctx = { sessionKey?: string; trigger?: string } | undefined;
 type Log = { debug?: (m: string) => void };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Hooks = { on: (hook: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number }) => void };
+/** What this side knows about the turn: what it is about, where the body is, and what was noticed for them. */
+export interface AroundTurn { about?: string; world?: core.Whereabouts; news?: core.Senses["news"] }
 export interface LeftOffStore {
   save(agentId: string, i: core.LeftOffInput): Promise<unknown> | unknown;
-  read(agentId: string, r: core.LeftOffRead): Promise<string> | string;
+  read(agentId: string, r: core.LeftOffRead & AroundTurn): Promise<string> | string;
 }
 
-export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => boolean; agents: () => string[]; resolveAgentId: (ctx: unknown) => string; store: LeftOffStore; log: Log }): void {
+/** A world or a feed that is slow costs a turn its own lines, never the turn. */
+const AROUND_MS = 500;
+
+export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => boolean; agents: () => string[]; resolveAgentId: (ctx: unknown) => string; store: LeftOffStore; log: Log; /** Asked at the start of a turn. What comes later than `waitMs` is left out. */ around?: (agentId: string, isPrivate: boolean, waitMs: number) => Promise<AroundTurn>; /** Said once at the start of a turn of their own: where a copy of what they wrote over is. */ kept?: (agentId: string) => string }): void {
   /** What the running turn of each session has done so far: OpenClaw may say it ended before it hands over the words. */
   const spoke = new Set<string>(), endedWell = new Set<string>(), saving = new Map<string, Promise<unknown>>();
   const who = (ctx: Ctx) => { const a = o.resolveAgentId(ctx); return ctx?.sessionKey && o.agents().includes(a) && o.isOn(a) ? a : null; };
@@ -35,14 +40,17 @@ export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => bool
     saving.set(k, p);
     return p;
   };
-  const read = (a: string, session: string, fresh: boolean) => safely(() => o.store.read(a, { session: session.slice(0, 200), fresh, private: isPrivateSession(session) }), "");
+  const read = async (a: string, session: string, fresh: boolean, about = "") => {
+    const mine = isPrivateSession(session), more = await safely(() => o.around?.(a, mine, AROUND_MS) ?? {}, {} as AroundTurn);
+    return safely(() => o.store.read(a, { session: session.slice(0, 200), fresh, private: mine, ...(about ? { about: about.slice(-2000) } : {}), ...more }), "").then((t) => [t, mine ? o.kept?.(a) : ""].filter(Boolean).join("\n\n"));
+  };
 
-  api.on("before_prompt_build", (async (e: { kind?: string; messages?: Array<{ role?: string }> } | undefined, ctx: Ctx) => {
+  api.on("before_prompt_build", (async (e: { kind?: string; prompt?: string; messages?: Array<{ role?: string }> } | undefined, ctx: Ctx) => {
     const a = who(ctx), s = ctx?.sessionKey ?? "";
     if (!a || s.startsWith("voice:")) return;
     spoke.delete(s); endedWell.delete(s);
     if (e?.kind === "heartbeat" || isHeartbeatSessionKey(s)) return; // its own hook, below
-    const text = await read(a, s, !e?.messages?.some((m) => m?.role === "assistant"));
+    const text = await read(a, s, !e?.messages?.some((m) => m?.role === "assistant"), typeof e?.prompt === "string" ? e.prompt : "");
     return text ? { prependContext: text } : undefined;
   }), { priority: 0, timeoutMs: 2000 });
 

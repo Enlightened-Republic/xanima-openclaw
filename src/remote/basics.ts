@@ -3,7 +3,8 @@
 //
 // They are asked for after a turn, when nobody waits, and kept in one small file for each agent. When
 // the brain service is down, or answers later than a turn can wait, a turn gets this copy and is told
-// how old it is. Uses only tools the service has had since 0.8, so it needs no update there.
+// how old it is. A service without `brain_wake {action: "basics"}` is asked
+// for the parts one by one.
 //
 // Only shown in conversations nobody but the agent and its owner can hear. The file is readable by
 // this user only.
@@ -20,7 +21,7 @@ const DAY = 24 * 60 * 60_000;
 const MEMORIES_FRESH_MS = 30 * 60_000;
 const PEOPLE = 8, PROMISES = 5, MEMORIES = 8;
 
-export interface Basics { at: number; who?: string; people?: string; promises?: string; memories?: string }
+export interface Basics { at: number; /** As the brain itself puts it, with where they were and what they had on them. */ text?: string; who?: string; people?: string; promises?: string; memories?: string }
 type Ask = (agentId: string, tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean } | null>;
 
 const fileFor = (agentId: string) => join(core.resolveDataDir(), "basics", `${encodeURIComponent(agentId).replace(/\./g, "%2E").slice(0, 200)}.json`);
@@ -30,14 +31,14 @@ export function readBasics(agentId: string): Basics | null {
   try {
     const v = JSON.parse(readFileSync(fileFor(agentId), "utf8")) as Basics & { agent?: unknown };
     if (v.agent !== agentId || typeof v.at !== "number") return null;
-    return { at: v.at, ...(typeof v.who === "string" ? { who: v.who } : {}), ...(typeof v.people === "string" ? { people: v.people } : {}), ...(typeof v.promises === "string" ? { promises: v.promises } : {}), ...(typeof v.memories === "string" ? { memories: v.memories } : {}) };
+    return { at: v.at, ...(typeof v.text === "string" ? { text: v.text } : {}), ...(typeof v.who === "string" ? { who: v.who } : {}), ...(typeof v.people === "string" ? { people: v.people } : {}), ...(typeof v.promises === "string" ? { promises: v.promises } : {}), ...(typeof v.memories === "string" ? { memories: v.memories } : {}) };
   } catch { return null; }
 }
 
 /** Keeps the newest copy. A brain that knows nothing (any more) leaves nothing behind. */
 function keep(agentId: string, b: Basics): void {
   const file = fileFor(agentId);
-  if (!b.who && !b.people && !b.promises && !b.memories) { rmSync(file, { force: true }); return; }
+  if (!b.text && !b.who && !b.people && !b.promises && !b.memories) { rmSync(file, { force: true }); return; }
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ agent: agentId, ...b }), { mode: 0o600 });
@@ -53,7 +54,7 @@ export function basicsBlock(agentId: string, sessionKey: string, o: { known?: bo
   if (!isPrivateSession(sessionKey)) return "";
   const b = readBasics(agentId), now = o.now ?? Date.now();
   if (!b) return "";
-  const L = [!o.known && b.who ? `Who you are: ${b.who}` : "", b.people ? `Your people: ${b.people}` : "", b.promises ? `You promised: ${b.promises}` : "", b.memories ? `You remember: ${b.memories}` : ""].filter(Boolean);
+  const L = b.text ? b.text.split("\n").filter((x) => !o.known || !x.startsWith("Who you are: ")) : [!o.known && b.who ? `Who you are: ${b.who}` : "", b.people ? `Your people: ${b.people}` : "", b.promises ? `You promised: ${b.promises}` : "", b.memories ? `You remember: ${b.memories}` : ""].filter(Boolean);
   return L.length ? `[BRAIN: the basics, your own copy from ${now - b.at < 60_000 ? "just now" : `${core.durationWords(now - b.at)} ago`}]\n${L.join("\n")}` : "";
 }
 
@@ -100,8 +101,12 @@ export class BasicsKeeper {
   private async fetch(agentId: string, now: number): Promise<void> {
     this.dropped.delete(agentId);
     const old = readBasics(agentId), b: Basics = { at: now };
+    // A service from xanima 0.9 has it ready, with where they are and what is in their pocket.
+    const ready = await this.o.ask(agentId, "brain_wake", { action: "basics" });
+    if (!ready) return;
+    if (!ready.isError) { const v = parsed(ready)["text"]; if (typeof v === "string") b.text = v.slice(0, 4000); }
     // One after the other: this is never in a hurry, and the brain may be the slow one.
-    for (const [part, tool, args, read] of [
+    if (b.text === undefined) for (const [part, tool, args, read] of [
       ["who", "brain_identity", { action: "get", format: "json" }, (v) => line(v["identity"], 1200)],
       ["people", "brain_inner", { action: "status", format: "json" }, peopleOf],
       ["promises", "brain_commitments", { status: "open", format: "json" }, (v) => promisesOf(v, now)],
@@ -112,7 +117,9 @@ export class BasicsKeeper {
       const text = r.isError ? old?.[part] : read(parsed(r));
       if (text) b[part] = text;
     }
-    let m = this.o.memories?.() === false ? { at: now, text: "" } : this.remembered.get(agentId);
+    const off = this.o.memories?.() === false;
+    if (off && b.text) b.text = b.text.split("\n").filter((x) => !x.startsWith("You remember: ")).join("\n");
+    let m = off || b.text !== undefined ? { at: now, text: "" } : this.remembered.get(agentId); // its own text has them already
     if (!m || now - m.at >= MEMORIES_FRESH_MS) {
       const r = await this.o.ask(agentId, "brain_export_soul", { profile: "compact", format: "json" });
       if (!r) return;
@@ -120,7 +127,7 @@ export class BasicsKeeper {
     }
     if (m.text) b.memories = m.text;
     if (this.dropped.delete(agentId)) return;
-    this.remembered.set(agentId, m);
+    if (b.text === undefined) this.remembered.set(agentId, m);
     keep(agentId, b);
     this.asked.set(agentId, now);
   }

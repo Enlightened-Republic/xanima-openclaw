@@ -147,6 +147,27 @@ describe("in a turn", () => {
     expect((await tool.execute("c2", {})).content[0].text).toMatch(/^\[Around you/);
     expect((await tool.execute("c3", { do: "sit" })).content[0].text).toMatch(/didn't work: you're sitting already/);
   });
+  it("any turn of theirs starts with where they are, who is there and what they have, but never what else there is", async () => {
+    process.env.LAB_WORLD_KEY = "k3y";
+    const agents = ["labmoss", "labreed"], pc = { agents, consolidationCronEnabled: false, innerLife: { selfWake: { enabled: true, agents: ["nobody"], world: { url, tokenEnv: "LAB_WORLD_KEY" } }, everyday: true } };
+    const m = makeMockApi(pc, { configFile: { plugins: { entries: { xanima: { enabled: true, config: pc } } } } });
+    plugin.register(m.api as never); await m.fire("gateway_start", {}, {}); stop = () => m.fire("gateway_stop", {}, {});
+    const start = async (s: string) => JSON.stringify(await m.fire("before_prompt_build", { prompt: "Hey.", messages: [] }, { agentId: "labmoss", sessionKey: `agent:labmoss:${s}` }));
+    const { place, places } = await raw({ op: "where", agent: "labmoss" }), own = await start("main");
+    expect(own).toContain(place); expect(own).toContain("12 acorns"); expect(own).toContain("daylight");
+    for (const other of (places as string[]).filter((x) => x !== place)) expect(own).not.toContain(other);
+    const group = await start("discord:channel:9"); expect(group).toContain(place); expect(group).not.toContain("acorns");
+  });
+  it("a world that hangs costs the turn half a second and its own lines, nothing else", async () => {
+    const hung = createHttp(() => {}); await new Promise<void>((r) => hung.listen(0, "127.0.0.1", r));
+    process.env.LAB_WORLD_KEY = "k3y";
+    const pc = { agents: ["labhush"], consolidationCronEnabled: false, innerLife: { selfWake: { enabled: true, agents: ["nobody"], world: { url: `http://127.0.0.1:${(hung.address() as { port: number }).port}`, tokenEnv: "LAB_WORLD_KEY" } }, everyday: true } };
+    const m = makeMockApi(pc, { configFile: { plugins: { entries: { xanima: { enabled: true, config: pc } } } } });
+    plugin.register(m.api as never); await m.fire("gateway_start", {}, {}); stop = () => m.fire("gateway_stop", {}, {});
+    const t = Date.now(), said = JSON.stringify(await m.fire("before_prompt_build", { prompt: "Hey.", messages: [] }, { agentId: "labhush", sessionKey: "agent:labhush:main" }));
+    expect(Date.now() - t).toBeLessThan(1500); expect(said).toMatch(/It's |morning|afternoon|evening|night/i); expect(said).not.toContain("acorns");
+    hung.closeAllConnections(); await new Promise((r) => hung.close(r));
+  });
   it("brain_do is not offered without a world", () => {
     const m = makeMockApi({ agents: ["labfern"], innerLife: { selfWake: true } }); plugin.register(m.api as never);
     expect(m.rec.tools.map((t) => (typeof t === "function" ? t({ sessionKey: "agent:labfern:main" }).name : t.name))).not.toContain("brain_do");

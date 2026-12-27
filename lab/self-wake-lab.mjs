@@ -578,7 +578,7 @@ try {
   await stop(g); await stop(broken);
   }
 
-  check("the lab only used its own brains", readdirSync(brains).filter((d) => ![...AGENTS, ...(SERVICE ? ["shared"] : [])].includes(d)).length === 0 && fingerprint() === before, `brains in the lab: ${readdirSync(brains).join(", ")}`);
+  check("the lab only used its own brains", readdirSync(brains).filter((d) => existsSync(join(brains, d, "brain.db")) && ![...AGENTS, ...(SERVICE ? ["shared"] : [])].includes(d)).length === 0 && fingerprint() === before, `brains in the lab: ${readdirSync(brains).join(", ")}`);
 
   if (w) {
   console.log("\nWhat each citizen woke for (one second here is about an hour of need):");

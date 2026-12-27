@@ -24,7 +24,7 @@ const answers: Record<string, unknown> = {
     { label: "wren", content: "Wren is moving away.", importance: 1, sensitivity: "sensitive", provenance: { confidence: 1 } },
   ] } },
 };
-const keeper = (ask: (tool: string) => { text: string; isError?: boolean } | null, clock = { t: T0 }) => ({ clock, k: new BasicsKeeper({ ask: async (_a, tool) => ask(tool), failed: () => {}, now: () => clock.t }) });
+const keeper = (ask: (tool: string) => { text: string; isError?: boolean } | null, clock = { t: T0 }) => ({ clock, k: new BasicsKeeper({ ask: async (_a, tool) => (tool === "brain_wake" && !answers[tool] ? { text: "Unknown tool", isError: true } : ask(tool)), failed: () => {}, now: () => clock.t }) });
 const FULL = "Who you are: Tripp, sheriff of the hollow. Keeps the peace.\nYour people: Gano (we argue about moths); Wren\nYou promised: fix the bell (to Cade), for Friday 30 October, so it's late; look at lot 11\nYou remember: The jail key hangs behind the clock; The bell tower stairs are rotten";
 
 describe("the copy", () => {
@@ -53,6 +53,16 @@ describe("the copy", () => {
     expect(asked).toBe(4); expect(readBasics(a)?.who).toContain("Tripp");
   });
 
+  test("a newer brain has it ready, with where they were and what they had, and is asked nothing else", async () => {
+    const a = id(), asked: string[] = [], text = "Who you are: Tripp, sheriff.\nYou were at the jail. You had 40 RC.\nYour people: Gano.";
+    const k = new BasicsKeeper({ ask: async (_a, tool) => { asked.push(tool); return J({ text }); }, failed: () => {}, now: () => T0 }); await k.refresh(a);
+    expect(asked).toEqual(["brain_wake"]);
+    expect(basicsBlock(a, main(a), { now: T0 })).toBe(`[BRAIN: the basics, your own copy from just now]\n${text}`);
+    expect(basicsBlock(a, main(a), { now: T0, known: true })).toContain("just now]\nYou were at the jail.");
+    expect(basicsBlock(a, `agent:${a}:discord:channel:1`)).toBe("");
+    await new BasicsKeeper({ ask: async () => J({ text: "" }), failed: () => {}, now: () => T0 }).refresh(a); expect(readBasics(a)).toBeNull();
+  });
+
   test("asks at most every five minutes, and turns that end together ask once", async () => {
     const a = id(); let asked = 0; const { k, clock } = keeper((t) => { asked++; return J(answers[t]); });
     await Promise.all([k.refresh(a), k.refresh(a)]); await k.refresh(a); expect(asked).toBe(4);
@@ -75,6 +85,7 @@ describe("the copy", () => {
     expect(basicsBlock(a, `agent:${a}:discord:channel:1`)).toBe("");
     // Switched off for turns is switched off here.
     await new BasicsKeeper({ ask: async (_a, tool) => J(tool === "brain_export_soul" ? answers[tool] : {}), failed: () => {}, memories: () => false, now: () => T0 }).refresh(a); expect(readBasics(a)).toBeNull();
+    await new BasicsKeeper({ ask: async () => J({ text: "Your people: Gano.\nYou remember: the key." }), failed: () => {}, memories: () => false, now: () => T0 }).refresh(a); expect(readBasics(a)?.text).toBe("Your people: Gano.");
   });
 
   test("nonsense from the service is no copy", async () => {
@@ -125,7 +136,7 @@ describe.skipIf(!HAVE_SERVER)("with a real brain service", () => {
       await h.m.fire("agent_end", { messages: [], success: true }, h.ctx()); await h.rt.flushBasics();
       expect(JSON.stringify(readBasics(a))).not.toContain("Something quiet");
       expect(JSON.stringify(readBasics(a))).toContain("The spare bell rope is under the stairs");
-      expect(readBasics(a)).toMatchObject({ people: "Gano (we argue about moths)" });
+      expect(JSON.stringify(readBasics(a))).toContain("Gano (we argue about moths)"); // in parts, or as the brain puts it
       expect((await h.turn("what about the bell?"))?.prependContext ?? "").not.toContain("the basics"); // it answers: no copy needed
       proxy.delay["brain_query"] = 1500;
       const late = (await h.turn("what about the bell rope?"))!;
@@ -136,7 +147,7 @@ describe.skipIf(!HAVE_SERVER)("with a real brain service", () => {
       expect(all).toContain("Who you are: "); expect(all).toContain("Moss the lamplighter");
       await svc.stop();
       const p = (await h.turn("what about the bell tower?"))?.prependContext;
-      expect(p).toContain("Your people: Gano (we argue about moths)"); expect(p).toMatch(/You promised: fix the bell \(to Cade\)/);
+      expect(p).toContain("Your people: Gano (we argue about moths)"); expect(p).toMatch(/(?:You promised:|You said you.d) fix the bell \(to Cade\)/);
     } finally { await h.rt.stop(); await proxy.stop(); }
   }, 30_000);
 });
