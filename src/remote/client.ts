@@ -11,6 +11,9 @@
 //     "unreachable" (connection refused / DNS / timeout / 5xx), "protocol";
 //   - after an "unreachable" failure the client backs off (2s doubling to 60s)
 //     and fails FAST during the window so a dead service costs a turn ~0ms;
+//   - a call that times out on a working connection is "slow", not down: the
+//     connection and the calls beside it are kept and nothing backs off. Only when
+//     nothing has answered by the next timeout after that is it treated as down;
 //   - the token never appears in an error message or log line.
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -20,7 +23,13 @@ import { redact } from "./settings.js";
 export type RemoteErrorKind = "unauthorized" | "unreachable" | "protocol";
 
 export class RemoteBrainError extends Error {
-  constructor(public readonly kind: RemoteErrorKind, message: string, public readonly status?: number) {
+  constructor(
+    public readonly kind: RemoteErrorKind,
+    message: string,
+    public readonly status?: number,
+    /** The service was connected and just did not answer this call in time. */
+    public readonly slow = false,
+  ) {
     super(message);
     this.name = "RemoteBrainError";
   }
@@ -42,14 +51,33 @@ export type RemoteClientOptions = {
 const BACKOFF_MIN_MS = 2_000;
 const BACKOFF_MAX_MS = 60_000;
 
-function deadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+const TICK_MS = 50;
+
+/** Rejects after `ms` in which this process could have read the answer. A host that stands still for seconds (one busy
+ *  thread) would otherwise wake up, find the time over, and give up on an answer that is already waiting to be read. */
+function deadline<T>(p: Promise<T>, ms: number, what: string, onTimeout?: () => void): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const t = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new RemoteBrainError("unreachable", `${what} timed out after ${ms}ms`)), ms);
-    timer.unref?.();
+    let left = ms;
+    const tick = () => {
+      const step = Math.min(TICK_MS, left);
+      const at = performance.now();
+      timer = setTimeout(() => {
+        // A late tick counts as little more than its own length: the rest was a pause.
+        left -= Math.min(performance.now() - at, step * 2);
+        if (left > 0) return tick();
+        reject(new RemoteBrainError("unreachable", `${what} timed out after ${ms}ms`));
+        onTimeout?.();
+      }, step);
+      timer.unref?.();
+    };
+    tick();
   });
   return Promise.race([p, t]).finally(() => clearTimeout(timer));
 }
+
+/** The MCP client's own time limit counts pauses too, so it only backs up `deadline`. */
+const BACKUP_TIMEOUT_MS = 120_000;
 
 export function classifyError(err: unknown, token?: string): RemoteBrainError {
   if (err instanceof RemoteBrainError) return err;
@@ -77,6 +105,8 @@ export class RemoteBrainClient {
   private client: Client | null = null;
   private connecting: Promise<Client> | null = null;
   private cachedTools: Set<string> | null = null;
+  /** When the first of the current run of timeouts on a working connection began to count. */
+  private slowSince: number | null = null;
   private failures = 0;
   private downUntil = 0;
   private readonly now: () => number;
@@ -102,7 +132,7 @@ export class RemoteBrainClient {
       const client = new Client({ name: "xanima-openclaw", version: this.opts.clientVersion ?? "0" }, { capabilities: {} });
       client.onerror = () => { /* surfaced through the awaited call instead */ };
       try {
-        await deadline(client.connect(transport, { timeout: this.opts.timeoutMs }), this.opts.timeoutMs, "connect");
+        await deadline(client.connect(transport, { timeout: BACKUP_TIMEOUT_MS }), this.opts.timeoutMs, "connect");
       } catch (err) {
         void client.close().catch(() => {});
         throw err;
@@ -138,7 +168,11 @@ export class RemoteBrainClient {
     this.failures = 0;
     this.downUntil = 0;
     this.lastError = null;
+    this.slowSince = null;
   }
+
+  /** True after a call timed out on a working connection, until the next answer. */
+  isSlow(): boolean { return this.slowSince !== null && !this.inBackoff(); }
 
   /** Forget the backoff window (e.g. after a successful /health probe). */
   clearBackoff(): void { this.downUntil = 0; }
@@ -146,26 +180,34 @@ export class RemoteBrainClient {
   /**
    * Call one brain tool. Resolves with the tool's text (isError=true for a
    * tool-level error such as "forbidden"); REJECTS with RemoteBrainError for
-   * transport/auth failures. Bounded by timeoutMs end to end.
+   * transport/auth failures. Bounded by timeoutMs end to end (the client's own
+   * unless given: something nobody waits for may take longer).
    */
-  async callTool(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = this.opts.timeoutMs): Promise<ToolCallResult> {
     if (this.inBackoff()) {
       throw new RemoteBrainError("unreachable", `brain service marked down; retrying after backoff (${Math.ceil((this.downUntil - this.now()) / 1000)}s)`);
     }
-    const started = this.now();
+    const late = new AbortController();
+    let connected = false;
     try {
       const run = async () => {
         const client = await this.connect();
-        const remaining = Math.max(50, this.opts.timeoutMs - (this.now() - started));
-        return client.callTool({ name, arguments: args }, undefined, { timeout: remaining });
+        connected = true;
+        return client.callTool({ name, arguments: args }, undefined, { timeout: BACKUP_TIMEOUT_MS, signal: late.signal });
       };
-      const res = await deadline(run(), this.opts.timeoutMs, `brain ${name}`);
+      const res = await deadline(run(), timeoutMs, `brain ${name}`, () => late.abort());
       const content = (res as { content?: Array<{ type: string; text?: string }> }).content ?? [];
       const text = content.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
       this.noteSuccess();
       return { text, isError: !!(res as { isError?: boolean }).isError };
     } catch (err) {
       const e = classifyError(err, this.opts.token);
+      // Calls made together time out together; only one that starts to fail later counts as "still nothing".
+      if (connected && e.kind === "unreachable" && e.status === undefined && /timed out/.test(e.message)
+        && (this.slowSince === null || this.now() - this.slowSince < this.opts.timeoutMs / 2)) {
+        this.slowSince ??= this.now();
+        throw new RemoteBrainError(e.kind, e.message, undefined, true);
+      }
       // Drop the connection on any transport failure so the next call re-initializes.
       await this.reset();
       this.noteFailure(e);
@@ -184,14 +226,10 @@ export class RemoteBrainClient {
     if (this.inBackoff()) {
       throw new RemoteBrainError("unreachable", "brain service marked down; retrying after backoff");
     }
-    const started = this.now();
+    const late = new AbortController();
     try {
-      const run = async () => {
-        const client = await this.connect();
-        const remaining = Math.max(50, this.opts.timeoutMs - (this.now() - started));
-        return client.listTools(undefined, { timeout: remaining });
-      };
-      const res = await deadline(run(), this.opts.timeoutMs, "tools/list");
+      const run = async () => (await this.connect()).listTools(undefined, { timeout: BACKUP_TIMEOUT_MS, signal: late.signal });
+      const res = await deadline(run(), this.opts.timeoutMs, "tools/list", () => late.abort());
       this.cachedTools = new Set(res.tools.map((t) => t.name));
       this.noteSuccess();
       return this.cachedTools;

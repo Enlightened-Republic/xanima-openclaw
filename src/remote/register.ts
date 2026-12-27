@@ -19,6 +19,7 @@
 import * as core from "xanima-core";
 import { BRAIN_TOOL_DEFS } from "xanima-core";
 import { registerSelfWake, remoteWakeStore } from "../self-wake.js";
+import { BasicsKeeper, basicsBlock } from "./basics.js";
 import { capImportance, classifyOrigin, readOwnerAllowFrom } from "../provenance.js";
 import { CONSOLIDATION_CRON_ID, type CronService } from "../engram-graft.js";
 import { RemoteBrainClient, RemoteBrainError, checkHealth } from "./client.js";
@@ -127,6 +128,9 @@ const CONTINUITY_TOOLS = new Set<string>(["brain_record_decision", "brain_update
 // is byte-identical in shape to local mode.
 export const RECALL_BLOCK_HEADER =
   "[BRAIN: on your mind — ·gist items are rough unattributed fragments; do not assert them as facts about the user without checking]";
+/** The service is up and the memory search just took too long. Whatever else arrived is still given. */
+export const REMOTE_SLOW_NOTICE =
+  "[Xanima remote] Your brain is running but was slow this turn: the memory search did not finish, so memories about this message are missing. brain_query works; search again if you need them.";
 export const REMOTE_BANNER =
   "[Xanima remote] Memories (private, shared, subscribed rooms) are pre-loaded below with their age; (?) = low confidence; [type·room·agent] = from a room. Tools: brain_query (as_of = past beliefs), brain_write, brain_retract / brain_supersede (with a reason), brain_status, brain_record_decision / brain_set_goal, brain_plan / brain_commit, brain_briefing / brain_changes, brain_focus, brain_room / brain_publish.";
 export const REMOTE_DOWN_NOTICE =
@@ -278,6 +282,8 @@ export type RemoteRuntime = {
   startupCheck: Promise<void> | null;
   /** Wait for in-flight fire-and-forget episode appends (tests / shutdown). */
   flushEpisodes: () => Promise<void>;
+  /** Wait for copies of the basics that are being made (tests). */
+  flushBasics: () => Promise<void>;
   /** Turns skipped by the system-noise gate since register (diagnostics/tests). */
   noiseSkipped: () => number;
   stop: () => Promise<void>;
@@ -403,11 +409,11 @@ export function registerRemoteMode(
 
   const reportFailure = (agentId: string, op: string, e: RemoteBrainError) => {
     const c = conns.get(agentId);
-    if (c) {
+    if (c && !e.slow) {
       c.status = e.kind === "unauthorized" ? "unauthorized" : "unreachable";
       c.lastError = e.message;
     }
-    const key = `${agentId}:${e.kind}`;
+    const key = `${agentId}:${e.slow ? "slow" : e.kind}`;
     const suppressed = warn.take(key);
     if (suppressed === null) return;
     if (e.kind === "unauthorized") {
@@ -417,7 +423,7 @@ export function registerRemoteMode(
         ...(suppressed ? { suppressed } : {}),
       }));
     } else {
-      log.warn(logFields({ agentId, op, outcome: e.kind, error: e.message, url: settings.url, ...(suppressed ? { suppressed } : {}) }));
+      log.warn(logFields({ agentId, op, outcome: e.slow ? "slow" : e.kind, error: e.message, url: settings.url, ...(suppressed ? { suppressed } : {}) }));
     }
   };
 
@@ -435,11 +441,11 @@ export function registerRemoteMode(
   };
 
   /** Call a tool for an agent; returns null (and logs, rate-limited) on transport/auth failure. Never throws. */
-  const call = async (agentId: string, op: string, name: string, args: Record<string, unknown>) => {
+  const call = async (agentId: string, op: string, name: string, args: Record<string, unknown>, timeoutMs?: number) => {
     const c = conns.get(agentId);
     if (!c?.client) return null;
     try {
-      const r = await c.client.callTool(name, args);
+      const r = await c.client.callTool(name, args, timeoutMs);
       noteOk(agentId);
       return r;
     } catch (err) {
@@ -448,6 +454,12 @@ export function registerRemoteMode(
       return null;
     }
   };
+
+  // The agent's own copy of the basics, for turns the brain doesn't answer (basics.ts).
+  const basics = new BasicsKeeper({
+    ask: async (agentId, tool, args) => (conns.get(agentId)?.client?.inBackoff() === false ? call(agentId, "basics", tool, args, 15_000) : null),
+    failed: (agentId, error) => log.debug?.(logFields({ op: "basics", outcome: "error", agentId, error: redact(error) })),
+  });
 
   // identityMirror (default off): write the brain's identity back to the workspace IDENTITY.md / SOUL.md.
   const mirrorIdentity = async (agentId: string, removed: string[]): Promise<void> => {
@@ -499,6 +511,7 @@ export function registerRemoteMode(
               ? `Error: the Xanima brain service rejected this agent's token — memory is unavailable until the token is fixed.`
               : `Error: the Xanima brain service is unreachable (${st?.lastError ?? "unknown error"}). Try again later.`, { isError: true });
           }
+          if (name === RESET_TOOL && !r.isError) try { basics.forget(who.agentId); } catch { /* the next copy replaces it */ }
           return brainToolResult(r.text, { isError: r.isError });
         },
       }),
@@ -541,6 +554,7 @@ export function registerRemoteMode(
   // service never delays a hook; each call is still bounded by timeoutMs.
   // If the service doesn't advertise the tool (older sharpwave-server), we keep
   // the previous behaviour: episodes are not stored (logged once per agent).
+  const EPISODE_TIMEOUT_MS = 15_000;
   const pendingEpisodes = new Set<Promise<void>>();
   const supportsEpisodes = async (agentId: string): Promise<boolean> => {
     const c = conns.get(agentId);
@@ -594,7 +608,7 @@ export function registerRemoteMode(
       const r = await call(agentId, "remote.episode_append", EPISODE_APPEND_TOOL, {
         session_id: sessionId || "unknown", role, content: content.slice(0, 32_000), importance: Math.max(0, Math.min(1, importance)),
         ...(meta ? { meta } : {}),
-      });
+      }, Math.max(settings.timeoutMs, EPISODE_TIMEOUT_MS)); // nobody waits for it, and what was said is lost if it gives up
       if (r?.isError) {
         const suppressed = warn.take(`${agentId}:episode_rejected`);
         if (suppressed !== null) log.warn(logFields({ agentId, op: "remote.episode_append", outcome: "rejected", error: r.text.slice(0, 200), ...(suppressed ? { suppressed } : {}) }));
@@ -667,6 +681,7 @@ export function registerRemoteMode(
       }
       try { c.serviceAgentId = (JSON.parse(r.text) as { agentId?: string }).agentId; } catch { /* text format */ }
       await supportsEpisodes(c.agentId);
+      void basics.refresh(c.agentId);
       log.info(logFields({
         agentId: c.agentId, op: "remote.auth_check", outcome: "ok", serviceAgentId: c.serviceAgentId,
         ...(c.serviceAgentId && c.serviceAgentId !== c.agentId ? { note: `token belongs to service agent "${c.serviceAgentId}"; writes are stamped with that id` } : {}),
@@ -708,6 +723,7 @@ export function registerRemoteMode(
     settings,
     conns,
     startupCheck: null,
+    flushBasics: async () => { await basics.settle(); },
     flushEpisodes: async () => { while (pendingEpisodes.size) await Promise.all([...pendingEpisodes]); },
     noiseSkipped: () => noiseSkipped,
     served,
@@ -864,7 +880,7 @@ export function registerRemoteMode(
       // carries on in the background when it loses. The service calls below
       // (recall, goals, status footer) run in PARALLEL: sequentially they could
       // take three times remoteTimeoutMs and blow the hook's own timeout
-      // (remoteTimeoutMs + 1s), which fails open: no memory for that turn
+      // (remoteTimeoutMs + 5s), which fails open: no memory for that turn
       // while the calls kept running.
       await Promise.race([
         ensureAgent(agentId),
@@ -872,7 +888,8 @@ export function registerRemoteMode(
       ]);
       const conn = conns.get(agentId);
       if (!conn?.client) {
-        return surface === "voice" ? undefined : { appendSystemContext: REMOTE_DOWN_NOTICE };
+        const own = basicsBlock(agentId, sessionKey);
+        return surface === "voice" ? undefined : { appendSystemContext: REMOTE_DOWN_NOTICE, ...(own ? { prependContext: own } : {}) };
       }
       // 0.7: a content-free prompt ("continue") skips topic recall — the service's `now` block says what it means.
       const lowInfo = config.currentTask !== false && core.isLowInformationPrompt(query);
@@ -904,9 +921,10 @@ export function registerRemoteMode(
       ]);
 
       let block = "";
-      let down = false;
+      let down = false, slow = false;
       if (wantRecall) {
-        if (r === null) down = true;
+        // Late is not gone: who they are and what they were on may have arrived, and is used below.
+        if (r === null) { slow = conn.status === "ok" || conn.client.isSlow() || !!(g && !g.isError); down = !slow; }
         else if (r?.isError) log.debug?.(logFields({ agentId, op: "before_prompt_build.recall", outcome: "tool_error", error: r.text.slice(0, 200) }));
         else if (r) block = formatRecallBlock(parseQueryJson(r.text), surface, helpers.contextOptsFor(agentId).externalMemoryActive, {
           relativeTime: config.relativeTimeLabels !== false,
@@ -945,18 +963,22 @@ export function registerRemoteMode(
       }
       if (goalsBlock) block = block ? `${goalsBlock}\n\n${block}` : goalsBlock;
 
+      // Down, late, or only the part that says who they are didn't come: what this side has kept.
+      const own = down || slow || g === null ? basicsBlock(agentId, sessionKey, { known: goalsBlock.includes("[BRAIN: identity]") }) : "";
+      if (own) block = block ? `${own}\n\n${block}` : own;
+
       const result: { appendSystemContext?: string; prependContext?: string } = {};
-      if (surface !== "voice") result.appendSystemContext = down ? REMOTE_DOWN_NOTICE : REMOTE_BANNER;
+      if (surface !== "voice") result.appendSystemContext = down ? REMOTE_DOWN_NOTICE : slow ? REMOTE_SLOW_NOTICE : REMOTE_BANNER;
       if (!down && surface !== "voice" && footer) result.appendSystemContext = `${result.appendSystemContext}\n${footer}`;
       if (block) result.prependContext = block;
-      log.debug?.(logFields({ agentId, op: "before_prompt_build", outcome: down ? "degraded" : "ok", brainMode: "remote", durationMs: Date.now() - t0, prependChars: block.length }));
+      log.debug?.(logFields({ agentId, op: "before_prompt_build", outcome: down ? "degraded" : slow ? "slow" : "ok", brainMode: "remote", durationMs: Date.now() - t0, prependChars: block.length }));
       if (!result.appendSystemContext && !result.prependContext) return;
       return result;
     } catch (err) {
       log.warn(logFields({ op: "before_prompt_build", outcome: "error", brainMode: "remote", error: redact(String(err)) }));
       return;
     }
-  }, { priority: 0, timeoutMs: settings.timeoutMs + 1000 });
+  }, { priority: 0, timeoutMs: settings.timeoutMs + 5000 }); // the client's own limit leaves out pauses of the host, so give it room
 
   api.on("message_received", async (event: { content?: string; text?: string; sessionKey?: string; agentId?: string; senderId?: string; from?: string }, hookCtx: { agentId?: string; sessionKey?: string; sessionId?: string; channelId?: string }) => {
     try {
@@ -1004,6 +1026,7 @@ export function registerRemoteMode(
 
   api.on("agent_end", (_event: unknown, hookCtx: AgentHookCtx) => {
     try { identityProv.endRun(provKey(hookCtx)); } catch { /* observe only */ }
+    try { const a = helpers.resolveAgentId(undefined, hookCtx); if (served(a)) void basics.refresh(a); } catch { /* the old copy stays */ }
     return undefined;
   });
 

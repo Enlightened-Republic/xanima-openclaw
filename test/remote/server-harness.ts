@@ -9,6 +9,7 @@
 
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -100,5 +101,33 @@ export async function startBlackHole(): Promise<{ url: string; stop: () => Promi
   return {
     url: `http://127.0.0.1:${port}`,
     stop: () => new Promise<void>((r) => { for (const s of sockets) s.destroy(); srv.close(() => r()); }),
+  };
+}
+
+/** Passes everything on to a real service, and holds back the answers of the tools named in `delay` (ms). */
+export async function startSlowProxy(target: string): Promise<{ url: string; delay: Record<string, number>; connections: () => number; stop: () => Promise<void> }> {
+  const delay: Record<string, number> = {};
+  let initialized = 0;
+  const srv = createHttpServer((req, res) => {
+    const parts: Buffer[] = [];
+    req.on("data", (d: Buffer) => parts.push(d));
+    req.on("end", () => void (async () => {
+      try {
+        const body = Buffer.concat(parts).toString("utf8");
+        const msg = body ? JSON.parse(body) as { method?: string; params?: { name?: string } } : {};
+        if (msg.method === "initialize") initialized++;
+        const wait = msg.method === "tools/call" ? delay[msg.params?.name ?? ""] ?? 0 : 0;
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !["host", "connection", "content-length"].includes(k))) as Record<string, string>;
+        const r = await fetch(target + req.url, { method: req.method, headers, ...(body ? { body } : {}) });
+        res.writeHead(r.status, Object.fromEntries([...r.headers].filter(([k]) => !["content-length", "content-encoding", "transfer-encoding", "connection"].includes(k))));
+        res.end(Buffer.from(await r.arrayBuffer()));
+      } catch { res.destroy(); }
+    })());
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  return {
+    url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, delay, connections: () => initialized,
+    stop: () => new Promise<void>((r) => { srv.closeAllConnections(); srv.close(() => r()); }),
   };
 }

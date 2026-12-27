@@ -1,0 +1,109 @@
+// The basics an agent keeps on this side: who it is, its people, and what it promised.
+//
+// They are asked for after a turn, when nobody waits, and kept in one small file for each agent. When
+// the brain service is down, or answers later than a turn can wait, a turn gets this copy and is told
+// how old it is. Uses only tools the service has had since 0.8, so it needs no update there.
+//
+// Only shown in conversations nobody but the agent and its owner can hear. The file is readable by
+// this user only.
+
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import * as core from "xanima-core";
+import { isPrivateSession } from "../left-off.js";
+
+/** Asked for again after a turn, once the copy is this old. */
+export const BASICS_FRESH_MS = 5 * 60_000;
+const DAY = 24 * 60 * 60_000;
+const PEOPLE = 8, PROMISES = 5;
+
+export interface Basics { at: number; who?: string; people?: string; promises?: string }
+type Ask = (agentId: string, tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean } | null>;
+
+const fileFor = (agentId: string) => join(core.resolveDataDir(), "basics", `${encodeURIComponent(agentId).replace(/\./g, "%2E").slice(0, 200)}.json`);
+const line = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\s\u0000-\u001f]+/g, " ").trim() : "").slice(0, max).trim();
+
+export function readBasics(agentId: string): Basics | null {
+  try {
+    const v = JSON.parse(readFileSync(fileFor(agentId), "utf8")) as Basics & { agent?: unknown };
+    if (v.agent !== agentId || typeof v.at !== "number") return null;
+    return { at: v.at, ...(typeof v.who === "string" ? { who: v.who } : {}), ...(typeof v.people === "string" ? { people: v.people } : {}), ...(typeof v.promises === "string" ? { promises: v.promises } : {}) };
+  } catch { return null; }
+}
+
+/** Keeps the newest copy. A brain that knows nothing (any more) leaves nothing behind. */
+function keep(agentId: string, b: Basics): void {
+  const file = fileFor(agentId);
+  if (!b.who && !b.people && !b.promises) { rmSync(file, { force: true }); return; }
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ agent: agentId, ...b }), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file); // whole or not at all
+}
+
+/**
+ * The block for a turn whose memories were not loaded, or "": there is no copy, or others can hear.
+ * `known`: who they are reached the turn another way.
+ */
+export function basicsBlock(agentId: string, sessionKey: string, o: { known?: boolean; now?: number } = {}): string {
+  if (!isPrivateSession(sessionKey)) return "";
+  const b = readBasics(agentId), now = o.now ?? Date.now();
+  if (!b) return "";
+  const L = [!o.known && b.who ? `Who you are: ${b.who}` : "", b.people ? `Your people: ${b.people}` : "", b.promises ? `You promised: ${b.promises}` : ""].filter(Boolean);
+  return L.length ? `[BRAIN: the basics, your own copy from ${now - b.at < 60_000 ? "just now" : `${core.durationWords(now - b.at)} ago`}]\n${L.join("\n")}` : "";
+}
+
+const parsed = (r: { text: string }): Record<string, unknown> => { const v = JSON.parse(r.text) as unknown; return v && typeof v === "object" ? (v as Record<string, unknown>) : {}; };
+const rows = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
+
+function peopleOf(status: Record<string, unknown>): string {
+  return rows((status["continuity"] as Record<string, unknown> | undefined)?.["bonds"]).slice(0, PEOPLE)
+    .map((b) => { const who = line(b["who"], 40), about = line(b["line"], 100); return who && about ? `${who} (${about})` : who; }).filter(Boolean).join("; ");
+}
+function promisesOf(list: Record<string, unknown>, now: number): string {
+  const due = (c: Record<string, unknown>) => (typeof c["due_at"] === "number" ? c["due_at"] : Infinity), day = (t: number) => new Date(t).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }).replace(",", "");
+  return rows(list["commitments"]).filter((c) => line(c["title"], 120)).sort((a, b) => due(a) - due(b)).slice(0, PROMISES).map((c) => {
+    const to = line(c["counterparty"], 40).replace(/(?<!\p{L})\p{L}/gu, (x) => x.toUpperCase()), t = due(c);
+    return `${line(c["title"], 120)}${to && to !== "Self" ? ` (to ${to === "User" ? "your owner" : to})` : ""}${t < Infinity ? `, for ${day(t)}${t < now - DAY ? ", so it's late" : ""}` : ""}`;
+  }).join("; ");
+}
+
+/** Asks for a new copy after turns, one at a time for each agent. `ask` gives null when the brain didn't answer. */
+export class BasicsKeeper {
+  private readonly asked = new Map<string, number>();
+  private readonly running = new Map<string, Promise<void>>();
+  private readonly dropped = new Set<string>();
+  constructor(private readonly o: { ask: Ask; failed: (agentId: string, error: string) => void; now?: () => number }) {}
+
+  refresh(agentId: string): Promise<void> {
+    const now = (this.o.now ?? Date.now)(), busy = this.running.get(agentId);
+    if (busy) return busy;
+    if (now - (this.asked.get(agentId) ?? -Infinity) < BASICS_FRESH_MS) return Promise.resolve();
+    const p = this.fetch(agentId, now).catch((err) => { this.o.failed(agentId, String(err)); }).finally(() => { this.running.delete(agentId); });
+    this.running.set(agentId, p);
+    return p;
+  }
+  private async fetch(agentId: string, now: number): Promise<void> {
+    this.dropped.delete(agentId);
+    const old = readBasics(agentId), b: Basics = { at: now };
+    // One after the other: this is never in a hurry, and the brain may be the slow one.
+    for (const [part, tool, args, read] of [
+      ["who", "brain_identity", { action: "get", format: "json" }, (v) => line(v["identity"], 1200)],
+      ["people", "brain_inner", { action: "status", format: "json" }, peopleOf],
+      ["promises", "brain_commitments", { status: "open", format: "json" }, (v) => promisesOf(v, now)],
+    ] as Array<[("who" | "people" | "promises"), string, Record<string, unknown>, (v: Record<string, unknown>) => string]>) {
+      const r = await this.o.ask(agentId, tool, args);
+      if (!r) return; // it didn't answer: the whole old copy stays, and the next turn asks again
+      // A tool that is off there (no inner life) or older says no. What is known from before is as good as it gets.
+      const text = r.isError ? old?.[part] : read(parsed(r));
+      if (text) b[part] = text;
+    }
+    if (this.dropped.delete(agentId)) return;
+    keep(agentId, b);
+    this.asked.set(agentId, now);
+  }
+  /** The brain was emptied: so is this. */
+  forget(agentId: string): void { if (this.running.has(agentId)) this.dropped.add(agentId); this.asked.delete(agentId); keep(agentId, { at: 0 }); }
+  settle(): Promise<unknown> { return Promise.all(this.running.values()); }
+}
