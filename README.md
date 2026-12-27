@@ -574,7 +574,8 @@ run `node packages/server/dist/cli.js serve`; it listens on `127.0.0.1:18790`.
 **When the brain doesn't answer in time**, a turn in the agent's own chat gets its
 basics from a copy on this machine: who it is, its people, what it promised and
 the few things that matter most of what it remembers, with how old the copy is.
-Memories marked sensitive stay out of it. The copy is made after a turn, at most every five
+Memories marked sensitive or "confirm before acting" stay out of it, and so do all
+of them with `injectionCategories.recall: false`. The copy is made after a turn, at most every five
 minutes, and lives in `<data dir>/basics/<agent>.json` (`~/.xanima` unless
 `$XANIMA_DATA_DIR` is set), readable by this user only. Group chats, direct
 chats with others and voice never get it. `brain_reset` deletes it.
