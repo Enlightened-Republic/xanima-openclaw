@@ -158,6 +158,9 @@ describe("what can go wrong", () => {
     expect(glances).toHaveLength(2); expect(w.store.see).toHaveBeenCalledTimes(3); expect(w.store.see.mock.calls[2]!.at(-1)).toEqual({ lookEvery: 1e9 });
     w.on(3600_001); await done("lim", w, 3); expect(glances).toHaveLength(3);
   });
+  it("eyes that are closed are not said to be open", async () => {
+    const w = make(); w.see.mockResolvedValue(null as never); expect(await w.e.before("dark")).toBe("");
+  });
   it("a glance limit a day", async () => {
     answer = () => seen(1);
     const w = make({}, { perDay: 1, everySeconds: 0 });
@@ -184,7 +187,7 @@ describe("what can go wrong", () => {
   it("a model that refuses leaves nothing before their eyes, with or without a reason", async () => {
     const w = make({}, { everySeconds: 0 });
     for (const [i, a] of [{ status: 401, text: "" }, { status: 403, text: JSON.stringify({ see: "A cart." }) }, { text: "I can't help with that." }, { text: "" }, { text: "{}" }].entries()) { answer = () => a; await done("no", w, i + 1); w.on(1000); }
-    expect(w.store.keep).not.toHaveBeenCalled(); expect(await w.e.before("no")).toBe(""); await wait(100);
+    expect(w.store.keep).not.toHaveBeenCalled(); expect(await w.e.before("no")).toMatch(/^\[Your eyes are open\. brain_look [^\n]*\]$/); await wait(100);
   });
   it("without its key nothing is asked, and settings such as a fixed answer go along", async () => {
     answer = () => seen(1);
