@@ -406,11 +406,39 @@ blocks and quoted lines are cut out first. It is given only in the agent's main
 conversation, its heartbeat and the one it wakes itself in. Every other
 conversation counts as shared and gets nothing. `leftOff: false` turns it off.
 
+**A body in a world.** Point `selfWake.world` at something that runs a world (a
+game, a simulation, a robot), and agents that wake themselves sense it and act in it:
+
+```jsonc
+"selfWake": { "enabled": true, "world": { "url": "http://127.0.0.1:8123", "tokenEnv": "WORLD_KEY" } }
+```
+
+- **One answer.** Every turn they start says what is around them and what they can
+  do. What they say and what they do come back together: `Cold out here.` and then
+  `DO: sit on the bench, because my feet hurt`. In any other turn the tool
+  `brain_do` does the same.
+- **Nobody is moved.** A hangout at a place the world knows starts for each of them
+  when they have walked there. They are told when it's time, and go or don't.
+- **What takes time belongs to the world.** A pour or a walk that was started in a
+  turn that ended runs on by itself. When that turn was cut off (stopped, a dead
+  model, a killed gateway), it stays exactly where it was, and its agent is woken
+  about a minute later to carry on or leave it. Never twice.
+- **Moves of their own.** An agent makes one up from the parts of its body, `DO:
+  {"move": "lamp cheer", "steps": [{"arms": "up", "for": 1}]}`. The world tries it
+  first, then it is kept in the brain, and `DO: lamp cheer` is enough from then on.
+  A move can only hold body parts, how they are held, and seconds.
+
+The world answers `POST <url>` with JSON: `where`, `look`, `body`, `do`, `try` and
+`turn`. The questions and answers are at the top of `src/world.ts`, and
+`lab/pretend-world.mjs` is a small world that does all of it. What it says is given
+to agents as a description, never as an instruction. When it can't be reached,
+turns go on without it.
+
 **Try it without your own agents.** `npm run build && node lab/self-wake-lab.mjs`
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -807,7 +835,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.7.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.8.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests
@@ -835,7 +863,7 @@ this checkout. CI does not build the server, so the remote suites skip there.
 
 ## Release notes
 
-- **Unreleased** — self-waking, off by default (`innerLife.selfWake`, schema v33):
+- **Unreleased** — self-waking, off by default (`innerLife.selfWake`, schema v36):
   an agent's own want can start a turn, and with `contact` so can a text, a group
   chat, an @ or a wall post. `/selfwake status | stop | start`,
   `brain_inner` in the tool list when the inner-life layer is on, and a throwaway

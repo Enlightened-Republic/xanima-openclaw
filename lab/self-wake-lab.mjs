@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--only wants|contact|phone|own|together|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--only wants|contact|phone|own|together|world|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
 // fast because their needs drain fast (innerLife.needRates), not because a clock is faked.
 // Texts and @s come from a pretend phone service and feed, also on localhost.
+// The bench they meet at is pretend-world.mjs, and what they say there is pretend-citizens.mjs.
 // It checks the plan's "works when" list and prints what each citizen woke for.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -370,6 +371,99 @@ try {
   happens("Rowan is home"); await sleep(5000);
   check("a trigger they drop is gone", wakes("labfern").length === f1);
   await stop(g);
+  }
+  if (part("world")) {
+  // One citizen gets lonely and asks the other along. They walk there, sit, drink cocoa, one makes up a
+  // move, and both turns that are pouring get cut off: one stopped, one with the whole gateway killed.
+  await stop(model);
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const worldLog = join(root, "world.log"), happened = () => (existsSync(worldLog) ? readFileSync(worldLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []), a0 = asked().length;
+  const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), TOKEN: "lab-world", LOG: worldLog, STATE: join(root, "world.json"), POUR: "9000" });
+  const post = (path, body) => fetch(town + path, { method: "POST", headers: { authorization: "Bearer lab-world" }, body: JSON.stringify(body) }).then((r) => r.json());
+  await until("the world", 10, () => post("/state", {}).catch(() => null));
+  const evening = (extra = {}) => start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-citizens.mjs"), THINK: "900", ...extra });
+  const cfg = { enabled: true, unlimited: AGENTS, sameWantHours: 0.003, restMinutes: 0.1, world: { url: town, tokenEnv: "LAB_WORLD" } }, key = { LAB_WORLD: "lab-world" }, lonely = { social: FAST, fun: 0, inspiration: 0, autonomy: 0, competence: 0, relatedness: 0 };
+  let from = Date.now();
+  const log = (kind, who) => happened().filter((e) => e.at > from && (!kind || e.kind === kind) && (!who || e.who === who)), out = (a) => wakes(a).filter((x) => x.at > from && /^together(-open)?:/.test(x.key));
+  const lines = (who) => asked().slice(a0).filter((c) => c.at > from && c.answer && (!who || c.who === who)), said = (who, re) => lines(who).find((c) => re.test(c.answer));
+  const seated = () => post("/state", {}).then((s) => AGENTS.every((a) => s.people[a].seat)), happens = (what, place = "the bench") => post("/happens", { place, what });
+  const over = () => AGENTS.every((a) => sql(a, "SELECT mine FROM inner_meetups").every((r) => r.mine === "over"));
+  const show = () => log().filter((e) => e.kind !== "frame").map((e) => `+${((e.at - from) / 1000).toFixed(1)}s ${e.who ?? ""} ${e.kind} ${e.what ?? e.place ?? e.name ?? ""}${e.done !== undefined ? ` (${Math.round(e.done * 100)}%)` : ""}${e.because ? `, because ${e.because}` : ""}`).join("\n      ");
+
+  let m = evening();
+  g = await gateway(cfg, key, lonely);
+  await until("both seated", 90, seated);
+  const first = wakes("labmoss")[0], sets = log("starts");
+  check("one gets lonely, asks the other along, and both set off themselves, each with a reason", first?.kind === "need" && sets.length >= 2 && sets.every((e) => e.at > first.at && e.because), `woke: ${first?.reason}\n      ${show()}`);
+  const arrived = Object.fromEntries(log("arrived").map((e) => [e.who, e.at]));
+  check("the hangout starts for each of them when they have walked there, not before", AGENTS.every((a) => arrived[a] && out(a).length && out(a)[0].at >= arrived[a]), AGENTS.map((a) => `${a}: ${out(a)[0]?.at - arrived[a]} ms after arriving`).join(", "));
+
+  const early = said(null, /wind/);
+  await happens("A cold wind comes up from the water.");
+  await fetch(`http://127.0.0.1:${mp}/hang?who=labmoss&secs=30`);
+  const felt = await until("the wind", 30, () => said(null, /wind|scarf/));
+  check("they notice what happens around them, and only once it has", !early && !!felt, felt?.answer);
+
+  const pouring = async () => (await post("/state", {})).people.labmoss.act;
+  await until("halfway", 60, async () => { const a = await pouring(); return a?.verb === "pour" && a.done > 0.2; });
+  call("sessions.abort", { key: `agent:labmoss:xanima-together:${sql("labmoss", "SELECT id FROM inner_meetups WHERE mine = 'here'")[0]?.id.slice(0, 8)}` });
+  const stuck = await until("the cut", 30, async () => (await pouring())?.half && pouring());
+  await sleep(2000);
+  const still = await pouring();
+  check("a turn cut off mid-pour: the pour stays where it was", !!stuck && still?.done === stuck.done && still.done > 0.3 && still.done < 1, `${Math.round((still?.done ?? 0) * 100)}% poured, and it stays there`);
+  const full = await until("a full cup", 150, () => log("poured", "labmoss")[0]);
+  const pot = (await post("/state", {})).pot.poured;
+  check("they are woken to go on with it, and one cup is poured, not two", !!full && log("goes_on", "labmoss").length === 1 && Math.abs(pot - 1) < 0.001, `picked up again after ${((log("goes_on")[0]?.at - log("half")[0]?.at) / 1000).toFixed(0)} s, ${pot.toFixed(2)} cups out of the pot. Told: ${lines("labmoss").length && asked().slice(a0).findLast((c) => c.who === "labmoss" && /cut off in the middle/.test(c.prompt ?? ""))?.prompt.match(/You were cut off in the middle[^\n]*/)?.[0]}`);
+
+  await happens("The lamp over the bench comes on.");
+  const made = await until("a move", 60, () => log("move", "labmoss")[0]);
+  const kept = sql("labmoss", "SELECT name, like_words, uses FROM inner_moves");
+  check("one makes up a move nobody gave them, and has it from then on", made?.name === "lamp cheer" && kept.length === 1 && kept[0].uses === 1, `${kept[0]?.name}: ${kept[0]?.like_words}`);
+  check("the other sees it", !!await until("a reaction", 30, () => said("labfern", /What was THAT/)));
+  await until("the end", 90, over);
+  check("they end it themselves", over() && !!said("labfern", /heading home/));
+  const turns = AGENTS.flatMap(out).sort((x, y) => x.at - y.at);
+  check("never both at once", turns.every((x, i) => !i || x.at >= turns[i - 1].ended_at), `${turns.length} turns`);
+  const at = asked().slice(a0).filter((c) => c.at > from), gaps = at.flatMap((c, i) => (c.answer !== undefined && !c.tool && at[i + 1]?.prompt && at[i + 1].who !== c.who ? [at[i + 1].at - c.at] : [])).sort((x, y) => x - y);
+  console.log(`      From one's last word to the other's turn: ${gaps[gaps.length >> 1]} ms in the middle, ${gaps.at(-1)} ms at most (without the model's own time)`);
+  await stop(g); await stop(m);
+  cpSync(worldLog, join(root, "evening-1.log"));
+
+  // The next evening: nothing is left but the brains and the world. Then the gateway is killed mid-pour.
+  await post("/state", {}); from = Date.now();
+  m = evening();
+  for (const a of ["labmoss", "labfern"]) await post("/", { op: "do", agent: a, id: `home-${a}`, what: `go to ${a === "labmoss" ? "the pond" : "the cart"}`, because: "the lab puts them back" });
+  await sleep(7000); from = Date.now();
+  g = await gateway(cfg, key, lonely);
+  await until("both seated", 120, seated);
+  await fetch(`http://127.0.0.1:${mp}/hang?who=labmoss&secs=60`);
+  await happens("A shooting star goes over.");
+  const again = await until("the move again", 60, () => log("move", "labmoss")[0]);
+  check("another evening, another run of everything: the move is still theirs, by its name alone", again?.name === "lamp cheer" && sql("labmoss", "SELECT uses FROM inner_moves")[0]?.uses === 2 && !!said("labmoss", /DO: lamp cheer/), said("labmoss", /DO: lamp cheer/)?.answer.replace("\n", " / "));
+  const pot1 = (await post("/state", {})).pot.poured;
+  await until("halfway", 90, async () => { const a = await pouring(); return a?.verb === "pour" && a.done > 0.2; });
+  const gone = new Promise((r) => g.on("exit", r)); g.kill("SIGKILL"); await gone;
+  const dead = await until("the world notices", 20, async () => (await pouring())?.half && pouring());
+  g = await gateway(cfg, key, lonely);
+  const up = Date.now();
+  const full2 = await until("a full cup", 150, () => log("poured", "labmoss")[0]);
+  const pot2 = (await post("/state", {})).pot.poured - pot1;
+  check("the gateway killed mid-pour: after the restart they finish that cup, once", !!dead && dead.done < 1 && !!full2 && Math.abs(pot2 - 1) < 0.001, `${Math.round((dead?.done ?? 0) * 100)}% when it died, done ${((full2?.at - up) / 1000).toFixed(0)} s after the restart, ${pot2.toFixed(2)} cups\n      ${show()}`);
+  await until("the end", 120, over);
+  await stop(g); await stop(m);
+
+  // And one where the other would rather sleep.
+  for (const a of ["labmoss", "labfern"]) await post("/", { op: "do", agent: a, id: `home2-${a}`, what: `go to ${a === "labmoss" ? "the pond" : "the cart"}`, because: "the lab puts them back" });
+  await sleep(7000); from = Date.now();
+  m = evening({ FERN_TIRED: "1" });
+  g = await gateway(cfg, key, lonely);
+  await until("the no", 90, () => said("labmoss", /Not everything has to be tonight/));
+  await sleep(4000);
+  check("a no is a no: the one who said it stays where they are, and nothing starts", !!said("labmoss", /worn out/) && !log(null, "labfern").length && !AGENTS.flatMap(out).length, `${said("labfern", /rather sleep/)?.answer} / ${said("labmoss", /worn out/)?.answer.split("\n")[0]}`);
+  check("nobody was moved by anyone but themselves", happened().filter((e) => e.kind === "starts" && !String(e.because).startsWith("the lab")).every((e) => asked().slice(a0).some((c) => c.who === e.who && c.at <= e.at && ((c.answer ?? "").includes(e.because) || JSON.stringify(c.tool ?? "").includes(e.because)))));
+  check("the world's key is in no brain, log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-world")));
+  await stop(g); await stop(m); await stop(world);
+  model = start([join(HERE, "pretend-model.mjs")]);
   }
   if (part("together")) {
   for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });

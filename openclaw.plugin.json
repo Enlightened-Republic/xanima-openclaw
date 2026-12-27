@@ -55,7 +55,8 @@
       "brain_room_query",
       "brain_subscribe",
       "brain_identity",
-      "brain_inner"
+      "brain_inner",
+      "brain_do"
     ]
   },
   "configSchema": {
@@ -900,6 +901,24 @@
                         "type": "number",
                         "minimum": 1,
                         "description": "Turns each in one hangout for agents not in unlimited (default 20; unlimited ones have 200)."
+                      },
+                      "world": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "description": "Where the world answers. It gets one POST with JSON for each question (see the README)."
+                          },
+                          "tokenEnv": {
+                            "type": "string",
+                            "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                          }
+                        },
+                        "description": "A world these agents have a body in: they sense it on every wake, act in it with their answer, and make up moves of their own. Off unless set."
                       }
                     }
                   }

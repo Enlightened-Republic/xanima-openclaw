@@ -3,14 +3,20 @@
 // were given to look at it, whoever is asked along says yes, whoever is told "Set this: {…}" makes that trigger, and every request is written to MODEL_LOG.
 // MODEL_MODE=broken refuses every request; MODEL_MODE=slow takes 20 seconds to answer, and so does
 // "take your time" in what it is asked, for 8 seconds.
+// PLAY=<file> lets that file's `play` answer instead (see pretend-citizens.mjs). GET /hang?who=…&secs=…
+// makes the next answer after a tool call of theirs take that long, for cutting a turn off in the middle.
+// THINK is how long each answer takes, in ms.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 
 const text = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => p.text ?? "").join("\n"));
 let n = 0;
-const outs = {};
+const outs = {}, hang = {};
+const play = process.env.PLAY ? (await import(pathToFileURL(process.env.PLAY).href)).play : null;
 createServer((req, res) => {
   let raw = "", claude = null;
+  if (req.url.startsWith("/hang")) { const q = new URL(req.url, "http://x").searchParams; hang[q.get("who")] = Number(q.get("secs")); return res.end("ok"); }
   req.on("data", (d) => { raw += d; }).on("end", async () => {
     // The same few lines through Claude Code: `claude` with ANTHROPIC_BASE_URL set to this server.
     if (req.url.includes("/v1/messages") && !req.url.includes("count_tokens")) {
@@ -29,6 +35,7 @@ createServer((req, res) => {
     if (!aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
+    if (!aside && process.env.THINK) await new Promise((r) => setTimeout(r, Number(process.env.THINK)));
     if (!aside && /take your time/i.test(now.join("\n"))) await new Promise((r) => setTimeout(r, 8000));
     // Woken by a text or an @: look first, then say so.
     const last = body.messages.at(-1), call = body.messages.findLastIndex((m) => m.role === "user" && text(m).includes("You haven't read it yet"));
@@ -40,11 +47,15 @@ createServer((req, res) => {
     const going = out && who === "labfern" && outs[who] >= Number(process.env.LEAVE_AFTER ?? 6);
     const act = last?.role !== "user" && last?.role !== "assistant" ? null : ask ? { action: "answer", plan_id: ask, yes: true } : going ? { action: "leave", plan_id: out } : null;
     const set = look || last?.role === "tool" ? null : act ? JSON.stringify(act) : now.map((t) => /Set this: (\{.*\})\s*(?:\n\nRuntime: .*)?$/.exec(t)?.[1]).find(Boolean);
-    const tool = look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null
+    const acted = !aside && play?.({ who, now: now.join("\n"), after: last?.role === "tool" ? text(last) : null });
+    if (!aside && last?.role === "tool" && hang[who]) { const s = hang[who]; hang[who] = 0; await new Promise((r) => setTimeout(r, s * 1000)); }
+    const named = (name, args) => (has(name) ? { name, arguments: JSON.stringify(args) } : { name: "dispatch_action", arguments: JSON.stringify({ id: name, args }) }); // 2026.11 keeps plugin tools behind its tool search
+    const tool = acted ? (acted.tool ? named(...acted.tool) : null) : look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null
       : has("brain_inner") ? { name: "brain_inner", arguments: set }
-      : { name: "dispatch_action", arguments: JSON.stringify({ id: "brain_inner", args: JSON.parse(set) }) }; // 2026.11 keeps plugin tools behind its tool search
+      : { name: "dispatch_action", arguments: JSON.stringify({ id: "brain_inner", args: JSON.parse(set) }) };
     const beat = !aside && !set && now.some((t) => /heartbeat/i.test(t)) && !now.some((t) => /Nobody asked you|You haven't read it yet/.test(t));
-    const say = aside ? "A quiet day." : beat ? "Half the gate is painted, and the left side is next." : last?.role === "tool" ? (ask ? "Yes, see you there." : going ? "Right, I'm heading home. Good night!" : "I read it and wrote back.") : out ? `${who} says line ${outs[who]}.` : who === "labfern" ? "I'll let it pass." : ["I'm going over to Rowan's porch to see how the paint turned out.", "I'll look through that box of old records for a while.", "I've started sketching a sign for the gate."][n++ % 3];
+    const say = acted ? (acted.say ?? "") : aside ? "A quiet day." : beat ? "Half the gate is painted, and the left side is next." : last?.role === "tool" ? (ask ? "Yes, see you there." : going ? "Right, I'm heading home. Good night!" : "I read it and wrote back.") : out ? `${who} says line ${outs[who]}.` : who === "labfern" ? "I'll let it pass." : ["I'm going over to Rowan's porch to see how the paint turned out.", "I'll look through that box of old records for a while.", "I've started sketching a sign for the gate."][n++ % 3];
+    if (play && !aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, answer: say, ...(tool ? { tool } : {}) }) + "\n");
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (claude) {
       const ev = (type, o) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`), usage = { input_tokens: 1, output_tokens: 1 };
