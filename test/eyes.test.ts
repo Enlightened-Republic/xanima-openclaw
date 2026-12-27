@@ -11,7 +11,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
-import { bodyOf, makeWindow, spotFor, turnBy } from "../worlds/ether-hollow-window.mjs";
+import { plain, things } from "../src/glance-words.js";
+import { bodyOf, makeWindow, spotFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -157,6 +158,21 @@ describe("what can go wrong", () => {
     expect(glances).toHaveLength(2); expect(w.store.see).toHaveBeenCalledTimes(3); expect(w.store.see.mock.calls[2]!.at(-1)).toEqual({ lookEvery: 1e9 });
     w.on(3600_001); await done("lim", w, 3); expect(glances).toHaveLength(3);
   });
+  it("a glance limit a day", async () => {
+    answer = () => seen(1);
+    const w = make({}, { perDay: 1, everySeconds: 0 });
+    await done("day", w, 1); w.on(2 * 3600_000); await w.e.tick("day"); await wait(60); expect(glances).toHaveLength(1);
+    w.on(23 * 3600_000); await done("day", w, 2); expect(glances).toHaveLength(2);
+  });
+  it("a glance that failed is tried again while they are still there, less and less often", async () => {
+    answer = () => ({ status: 402, text: "" });
+    const w = make({}, { everySeconds: 0 }); await done("again", w, 1);
+    w.store.see.mockReturnValue({ look: false, why: "familiar", novelty: 0, change: 0, view: "v" } as core.Glimpse);
+    w.on(50_000); await w.e.tick("again"); await wait(60); expect(glances).toHaveLength(1);
+    w.on(11_000); await done("again", w, 2); w.on(61_000); await w.e.tick("again"); await wait(60); expect(glances).toHaveLength(2);
+    answer = () => seen(1); w.on(60_000); await done("again", w, 3); expect(w.store.keep).toHaveBeenCalledTimes(1);
+    w.on(3600_000); await w.e.tick("again"); await wait(60); expect(glances).toHaveLength(3);
+  });
   it("a model that is out, or talks nonsense, costs them nothing but that glance", async () => {
     answer = () => ({ status: 429, text: "" });
     const w = make();
@@ -164,6 +180,25 @@ describe("what can go wrong", () => {
     expect(w.see).toHaveBeenCalledTimes(1); expect(w.warn).toHaveBeenCalledTimes(1); // resting
     w.on(10_001); answer = () => ({ text: "I see a lovely" });
     await done("out", w, 2); expect(w.store.keep).not.toHaveBeenCalled(); expect(w.warn).toHaveBeenCalledTimes(1);
+  });
+  it("a model that refuses leaves nothing before their eyes, with or without a reason", async () => {
+    const w = make({}, { everySeconds: 0 });
+    for (const [i, a] of [{ status: 401, text: "" }, { status: 403, text: JSON.stringify({ see: "A cart." }) }, { text: "I can't help with that." }, { text: "" }, { text: "{}" }].entries()) { answer = () => a; await done("no", w, i + 1); w.on(1000); }
+    expect(w.store.keep).not.toHaveBeenCalled(); expect(await w.e.before("no")).toBe(""); await wait(100);
+  });
+  it("without its key nothing is asked, and settings such as a fixed answer go along", async () => {
+    answer = () => seen(1);
+    const glance = { url: glanceUrl, model: "m", tokenEnv: "LAB_NO_SUCH_KEY", extra: { provider: { data_collection: "deny" }, response_format: { type: "json_schema" } } }, w = make({}, { glance });
+    await w.e.tick("key"); await wait(60); expect(glances).toHaveLength(0); expect(w.warn.mock.calls.join()).toMatch(/LAB_NO_SUCH_KEY is not set/);
+    process.env["LAB_NO_SUCH_KEY"] = "s3cret"; w.on(61_000);
+    try { await done("key", w, 1); } finally { delete process.env["LAB_NO_SUCH_KEY"]; }
+    expect(glances[0]).toMatchObject({ key: "Bearer s3cret", body: { model: "m", provider: { data_collection: "deny" }, response_format: { type: "json_schema" } } }); expect(w.warn.mock.calls.join()).not.toMatch(/s3cret/);
+  });
+  it("nobody is remembered who wasn't there", async () => {
+    const w = make(); w.see.mockResolvedValue({ id: "p1", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), moving: false, blocked: false, who: ["Mila"], names: ["Mila", "Gano"] } as never);
+    answer = () => ({ text: JSON.stringify({ see: "A pixelated red cart stands by a wall. Gano waves from the door. A person walks by.", things: [{ what: "Gano", x: 1, y: 1 }, { what: "red cart", x: 5, y: 5 }, { what: "person", x: 9, y: 9 }], stop: 1 }) });
+    await done("true", w, 1);
+    expect(w.store.keep).toHaveBeenCalledWith("true", expect.objectContaining({ what: "A red cart stands by a wall.", things: [{ what: "red cart", x: 0.005, y: 0.005 }] }));
   });
   it("eyes that are closed are asked again only after a while, and a surprise does not wait forever", async () => {
     const w = make(); w.see.mockResolvedValueOnce(null as never);
@@ -191,7 +226,41 @@ it("a brain that can't hold sights yet is never opened: a small file does", () =
   expect(sightsHere(join(d, "eyes")).find("wren", "lamp")).toBeNull();
 });
 
+describe("what a small model says, as they would have seen it", () => {
+  const s = { who: ["Mila", "Gion"], names: ["Mila", "Gion", "Gano", "Tripp"] };
+  it("somebody counts by name, and only if they can be there", () => {
+    expect(plain("A character named Mila stands by the door. Two people walk behind her.", s)).toBe("A character named Mila stands by the door.");
+    expect(plain("A shop with a red door. Gano is inside.", s)).toBe("A shop with a red door.");
+    expect(plain("Mila stands by the door while another figure walks away. A bench.", s)).toBe("A bench. Mila is there."); // Mila was there; the other one wasn't
+    expect(plain("A person stands on the stage. A lamp.", { who: [], names: s.names })).toBe("A lamp.");
+    expect(plain("Gano's house has a sign that says 'Tripp'.", s)).toBe("Gano's house has a sign that says 'Tripp'.");
+  });
+  it("a world that doesn't know who is there changes nothing about people", () => {
+    expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
+  });
+  it("the list has nobody who isn't there, and nobody twice", () => {
+    expect(things(["Mila", "character Mila", "person", "blue robot", "Gano", "Gion's Studio", "pixelated tree"].map((what) => ({ what })), s).map((x) => x.what)).toEqual(["Mila", "Gion's Studio", "tree"]);
+  });
+  it("nothing there belongs to the model", () => {
+    expect(plain("My cabin has a red roof. I see a bench. A sign says 'Ask me'. A lamp by my shop.")).toBe("A cabin has a red roof. A sign says 'Ask me'. A lamp by a shop.");
+  });
+  it("one thing for each spot, and whoever stands before it", () => {
+    const at = (what: string, x: number) => ({ what, x, y: 0.5 });
+    expect(things([at("red door", 0.5), at("a door", 0.51), at("Mila", 0.5), at("a door", 0.8)], s).map((x) => x.what)).toEqual(["red door", "Mila", "a door"]);
+  });
+  it("their world is never called drawn, and only whole sentences stay", () => {
+    expect(plain("A pixelated, blocky cart stands here. The scene is a digital rendering of a town. An oak. The wall is")).toBe("A cart stands here. An oak.");
+    expect(plain("A cluttered, pixelated scene.")).toBe("A cluttered scene."); expect(plain("A pixelated owl.")).toBe("An owl.");
+    expect(plain(`${"A long wall. ".repeat(40)}`).length).toBeLessThanOrEqual(300);
+  });
+});
+
 describe("the window on the town as it is now", () => {
+  it("says who can be in view, better one too many", () => {
+    const crew = { cade: { x: 0, z: 0 }, wren: { x: 0, z: -30 }, mila: { x: 0, z: 40 }, gano: { x: 3, z: 3 }, gion: { x: 0, z: -90 }, tripp: {} };
+    expect(whoIn({ crew }, "cade", { x: 0, z: 0 }, 0)).toEqual({ who: ["Wren", "Gano"], names: ["Cade", "Wren", "Mila", "Gano", "Gion", "Tripp"] });
+    expect(whoIn({ crew }, "cade", { x: 0, z: 0 }, 180).who).toEqual(["Mila", "Gano"]); expect(whoIn(null, "cade", { x: 0, z: 0 }, 0)).toEqual({ who: [], names: [] });
+  });
   it("stands where the body stands, whichever way it looks", () => {
     expect(bodyOf({ crew: { cade: { x: 53, z: 7.9, yaw: 0, activity: "asleep in the trailer" } } }, "cade")).toEqual({ x: 53, z: 7.9, yaw: 0, doing: "asleep in the trailer", asleep: true });
     expect(bodyOf({ crew: {} }, "cade")).toBeNull(); expect(bodyOf(null, "cade")).toBeNull();

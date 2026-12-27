@@ -484,8 +484,14 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   this, without a world or a glance model. Their model has to take pictures.
 - **A brain service without schema v38** can't keep what they see. `"keep": "here"` puts it
   in a small file beside OpenClaw instead. Everything works except being woken by a sight.
+- **Nobody who isn't there.** Small models read a name above a head well, and add people who
+  aren't there. A world can say who can be in view (`who`) and who lives there (`names`). Then
+  only somebody the model recognised by name counts. Words such as "pixelated" are left out.
+- **Another model** is only settings: `url` (chat completions), `model`, `extra`, and `tokenEnv`,
+  the name of the variable with the key. When it fails or refuses, that
+  glance is left out, and tried again after a minute if they are still there, then less and less often.
 - **What it costs.** A glance is a call to that model with three small pictures, at most
-  `perHour` for each agent. The pictures go to whoever runs it.
+  `perHour` and `perDay` for each agent. The pictures go to whoever runs it.
 
 - **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
   --agent cade` does it for one agent, with a hidden browser on the same computer, and only

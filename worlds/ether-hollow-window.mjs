@@ -47,18 +47,30 @@ export function bodyOf(state, agent) {
 }
 /** Where the page has to follow someone to, for the eyes to end up at x, z while they look along `facing` (degrees, 0 = north, left is more). */
 export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Math.PI) / 180), z: z - BACK * Math.cos((facing * Math.PI) / 180) });
+/** Who can be in view from x, z along `facing`: a good deal wider than the picture, because the snapshot is late and people walk about. */
+export function whoIn(state, agent, { x, z }, facing) {
+  const names = [], who = [], STEP = 15;
+  for (const [id, c] of Object.entries(state?.crew ?? {})) {
+    const name = id.charAt(0).toUpperCase() + id.slice(1); names.push(name);
+    if (id === agent || typeof c?.x !== "number" || typeof c?.z !== "number") continue;
+    const dx = c.x - x, dz = c.z - z, far = Math.hypot(dx, dz);
+    const aside = Math.abs(turnBy(facing, (Math.atan2(-dx, -dz) * 180) / Math.PI));
+    if (far < STEP || (far < 70 && aside < VIEW / 2 + (Math.asin(STEP / far) * 180) / Math.PI)) who.push(name);
+  }
+  return { who, names };
+}
 /** The short way round, -180 to 180. */
 export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
 
 export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3, ready = false }) {
-  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, up = 0, opened = 0, resting = false, still = 0, shot = 0, line = Promise.resolve();
+  let spot = FAR, seenAt = null, body = null, town = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, up = 0, opened = 0, resting = false, still = 0, shot = 0, line = Promise.resolve();
   const shots = new Map(), here = `http://127.0.0.1:${port}`;
   const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
 
   async function look() {
     if (Date.now() - stateAt < STATE_MS) return body;
     stateAt = Date.now();
-    try { const r = await fetch(`${site}/live/state.json`, { signal: AbortSignal.timeout(5000) }); if (r.ok) body = bodyOf(await r.json(), agent) ?? body; } catch { /* the last one stands */ }
+    try { const r = await fetch(`${site}/live/state.json`, { signal: AbortSignal.timeout(5000) }); if (r.ok) { town = await r.json(); body = bodyOf(town, agent) ?? body; } } catch { /* the last one stands */ }
     return body;
   }
   /** How many frames a second the page may draw. */
@@ -124,7 +136,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
     if (!(await stand(b.x, b.z))) return;
     await turn(turnBy(facing, b.yaw + 180)); // a body with yaw 0 looks south
   }
-  const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, jpeg: s.jpeg });
+  const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, who: s.who, names: s.names, jpeg: s.jpeg });
 
   async function see(b) {
     if (b.up === true) up = Date.now();
@@ -140,7 +152,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
     if (stands && !walking && last && (turning || taking || (last.at > still && Date.now() - last.at < every * 1000))) return picture({ ...last, turning });
     if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (Date.now() - still > STILL_MS) await turn(60); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`)); // nobody stares at one spot all day
     if (walking || !stands) return { ok: false, why: "on the way" };
-    const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, jpeg: "" };
+    const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, ...whoIn(town, agent, stands, facing), jpeg: "" };
     taking = true;
     try { s.jpeg = (await page.screenshot({ type: "jpeg", quality: 85, clip: CLIP, timeout: 10_000 })).toString("base64"); } finally { taking = false; }
     if (walking || !stands) return { ok: false, why: "on the way" }; // they left while it was taken
