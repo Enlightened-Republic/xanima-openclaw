@@ -23,6 +23,9 @@ describe("what an answer says, and what it does", () => {
     ["DO: wave\nDO: exec something", "", { what: "wave" }],
     ["What do: we want?", "What do: we want?", undefined],
     ['Watch!\n```\nDO: {"move": "sun }", "like": "up", "steps": [{"arms": "up"}], "because": "it is out"}\n```\nTa-da.', "Watch!\nTa-da.", { move: { name: "sun }", like: "up", steps: [{ arms: "up" }] }, because: "it is out" }],
+    ['DO: post: "I was late because of rain, then I slept"', "", { what: 'post: "I was late because of rain, then I slept"' }],
+    ['DO: text Gano: "on my way!", because I miss him', "", { what: 'text Gano: "on my way!"', because: "I miss him" }],
+    ["DO: say to Tripp: sorry, because the bus was late", "", { what: 'say to Tripp: "sorry, because the bus was late"' }],
   ])("%s", (text, words, act) => { const r = splitAct(text); expect(r.words).toBe(words); expect(r.act).toEqual(act); });
   it("a move that is not whole is an error they can read", () => { expect(splitAct('DO: {"move": "x", "steps": [').act?.error).toMatch(/one JSON object/); });
 });
@@ -40,7 +43,7 @@ afterAll(() => { proc.kill(); rmSync(dir, { recursive: true, force: true }); });
 const raw = (b: object, key = "k3y") => fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(b) }).then((r) => r.json() as Promise<Record<string, any>>);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const store = () => { const kept: core.Move[] = []; return { kept, list: () => kept, keep: (_a: string, m: { name: string; like: string; steps: core.MoveStep[] }) => { kept.push({ ...m, madeAt: 0, uses: 0, lastAt: null }); return { ok: true }; }, used: () => true } satisfies MoveStore & { kept: core.Move[] }; };
+const store = () => { const kept: core.Move[] = []; return { kept, drop: (_a: string, n: string) => { kept.splice(kept.findIndex((m) => core.moveKey(m.name) === core.moveKey(n)), 1); }, list: () => kept, keep: (_a: string, m: { name: string; like: string; steps: core.MoveStep[] }) => { kept.push({ ...m, madeAt: 0, uses: 0, lastAt: null }); return { ok: true }; }, used: () => true } satisfies MoveStore & { kept: core.Move[] }; };
 const intents = () => { const m = new Map<string, core.Intent>(); return { get: (a: string) => core.readIntent(m.get(a)), keep: (a: string, it: core.Intent | null) => { if (it) m.set(a, structuredClone(it)); else m.delete(a); return true; } }; };
 const DAY = 86_400_000;
 /** `day` moves on: what was done before is a day older. */
@@ -79,7 +82,7 @@ test("a body that is a row of drawings: the nearest stands in, the world hears w
   try {
     const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), moved = () => got.filter((q) => q.op === "do").at(-1)!.move.steps;
     const scene = await w.scene("labmoss");
-    expect(scene).toMatch(/pose \(drawn: standing, wave, arms up\)/); expect(scene).toMatch(/"steps": \[\{"pose":"wave","for":1\}\]/); expect(scene).toMatch(/"or": "wave"/); expect(scene).not.toMatch(/arms": "up/);
+    expect(scene).toMatch(/pose \(drawn: standing, wave, arms up\)/); expect(scene).toMatch(/make up a dance called rain dance: wave, then arms up, then all of it again/); expect(scene).toMatch(/nearest drawing stands in/); expect(scene).not.toMatch(/arms": "up/);
     const r = await w.act("labmoss", { move: { name: "greeting", like: "", steps: [{ pose: "Cheer", for: 1 }, { pose: "bow", or: "wave" }] } }, "d1");
     expect(r).toMatchObject({ ok: true, note: 'Your move "greeting" is kept. Not drawn yet: bow (shown as wave).' });
     expect(moved()).toEqual([{ hold: { pose: "arms up" }, seconds: 1 }, { hold: { pose: "wave" }, seconds: 1, meant: { pose: "bow" } }]);
@@ -290,6 +293,35 @@ describe("small verbs", () => {
     const w = at(join(dir, "{agentId}.token"));
     expect(await w.where("labmoss")).toBeDefined(); expect(await w.where("labfern")).toBeUndefined(); expect(await w.where("labwren")).toBeUndefined(); expect(await w.where("../labmoss")).toBeUndefined();
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/k3y|\.token/);
+  });
+});
+
+describe("their own words and moves", () => {
+  test("what they write arrives whole, too long is said, and it is never a habit", async () => {
+    const { w, habit } = world(), got: string[] = [];
+    const server = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); if (j.op === "do") got.push(j.what); r.end(JSON.stringify(j.op === "do" ? { ok: true, did: "sent" } : {})); }); });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    const own = world({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, intents(), habit), words = `"${"yes, then no. ".repeat(40)}"`;
+    expect(await own.w.act("labmoss", { what: `text Gano: ${words}, then wave` }, "q1")).toMatchObject({ ok: true });
+    expect(got).toEqual([`text Gano: ${words}`, "wave"]);
+    expect(await own.w.act("labmoss", { what: `post: "${"x".repeat(1300)}"` }, "q2")).toMatchObject({ ok: false, why: expect.stringMatching(/1200 is the most/) }); expect(got).toHaveLength(2);
+    expect(JSON.stringify(habit.all())).not.toMatch(/gano/i); expect(await w.scene("labmoss")).toMatch(/between quotes/);
+    server.close();
+  });
+  test("a dance in one plain sentence: tried, kept by name, done again, and forgotten", async () => {
+    const { w, moves } = world();
+    expect(await w.scene("labmoss")).toMatch(/make up a dance called rain dance/);
+    expect(await w.act("labmoss", { what: "make up a dance called rain dance: arms up for 0.2 seconds, then arms down for 0.2 seconds, then all of it again" }, "own-1")).toEqual({ ok: true, did: "does rain dance" });
+    expect(moves.kept[0]!.steps).toHaveLength(4);
+    expect(await w.act("labmoss", { what: "do my rain dance" }, "own-2")).toEqual({ ok: true, did: "does rain dance" });
+    expect(await w.act("labmoss", { what: "make up a move: tail up" }, "own-3")).toMatchObject({ ok: false, why: expect.stringMatching(/nothing in this body does/) });
+    expect(await w.act("labmoss", { what: "forget my rain dance" }, "own-4")).toMatchObject({ ok: true }); expect(moves.kept).toHaveLength(0);
+  });
+  test("just moving, and a name afterwards", async () => {
+    const { w, moves } = world();
+    expect(await w.act("labmoss", { what: "make up a move: left arm up for 0.2 seconds" }, "own-5")).toMatchObject({ ok: true, note: expect.stringMatching(/call that/) }); expect(moves.kept).toHaveLength(0);
+    expect(await w.act("labmoss", { what: "call that my hello" }, "own-6")).toMatchObject({ ok: true }); expect(moves.kept.map((m) => m.name)).toEqual(["hello"]);
+    expect(await w.act("labmoss", { what: "call that my hello" }, "own-7")).toMatchObject({ ok: false }); // nothing left to name: the world hears it
   });
 });
 

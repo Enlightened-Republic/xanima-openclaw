@@ -14,7 +14,9 @@
 //     Habits come only from what worked for this agent before, and what it sees brings them to mind.
 //   - What a person does in their head or with a word needs no world: "remind me when Wren's awake to ask about
 //     lunch", "invite Wren to a film at 7", "say yes to Wren". The brain does those, in the same line.
-//   - It can make up a move from its body's parts, give it a name, and use the name from then on.
+//   - What it says or writes goes between quotes, "DO: text Gano: \"on my way\"", and arrives exactly so.
+//   - It can make up a move in plain words, "make up a dance called rain dance: arms up, then spin", and use
+//     the name from then on. Without a name it is done once, and "call that rain dance" keeps it.
 //     The world tries a move before it is kept.
 //   - The world is told when a turn that started something has ended or was cut off, and hears from
 //     a running one every few seconds. So a pour that was cut off halfway stays halfway, and its
@@ -56,6 +58,8 @@ type Awaitable<T> = T | Promise<T>;
 type Log = { warn: (m: string) => void };
 export interface MoveStore {
   list(agentId: string): Awaitable<core.Move[] | null>;
+  /** They don't want it any more. */
+  drop?(agentId: string, name: string): Awaitable<unknown>;
   keep(agentId: string, m: { name: string; like: string; steps: core.MoveStep[] }): Awaitable<{ ok?: boolean; error?: string } | null>;
   used(agentId: string, name: string): Awaitable<unknown>;
 }
@@ -96,11 +100,22 @@ const MAX_LATER = 60 * 60_000;
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
 const lines = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => line(x, max)).filter(Boolean) : []);
 
+const QUOTED = /"[^"\n]*"|“[^”\n]*”/g;
+const SPEAKS = /^((?:say|whisper|shout|call out|tell|text|message|post|reply|answer|comment|write|leave a note|sign)\b[^:"“]{0,80}:)\s+(?=[^\s"“])(.+)$/i;
+/** What they say or write is theirs, word for word. Without quotes, everything after the colon is it. */
+const quoteWords = (s: string): string => { const m = SPEAKS.exec(s.trim()); return m ? `${m[1]} "${m[2]!.replace(/"/g, "'")}"` : s; };
+/** Do something with a sentence while what is between quotes is out of reach. */
+function aside<T>(s: string, f: (s: string, back: (t: string) => string) => T): T {
+  const kept: string[] = [], out = s.replace(QUOTED, (q) => `\uE000${kept.push(q) - 1}\uE001`);
+  return f(out, (t) => t.replace(/\uE000(\d+)\uE001/g, (_m, i: string) => kept[Number(i)] ?? ""));
+}
 const TELL = /[\s,;.]*(?:,|;|\band\b)\s*(?:and\s+)?(?:then\s+)?(?:tell|wake)\s+me\b.*$/i;
 /** "go to the pond, then sit down, then tell me" is two things to do, and wanting to hear about it. Only "then" splits: "salt and pepper" is one thing. */
 export function splitSteps(what: string): { acts: string[]; tell: boolean } {
-  const acts = what.replace(TELL, "").split(/\s*[,;]\s*(?:and\s+)?then\s+|\s+and\s+then\s+/i).map((a) => a.replace(/^[\s,;]+|[\s,;.!]+$/g, "")).filter(Boolean);
-  return { acts, tell: TELL.test(what) };
+  return aside(quoteWords(what), (what, back) => {
+    const acts = what.replace(TELL, "").split(/\s*[,;]\s*(?:and\s+)?then\s+|\s+and\s+then\s+/i).map((a) => a.replace(/^[\s,;]+|[\s,;.!]+$/g, "")).filter(Boolean);
+    return { acts: acts.map(back), tell: TELL.test(what) };
+  });
 }
 const GO_ON = /^(?:carry on|go on|keep going|continue|finish)\b/i;
 
@@ -121,9 +136,12 @@ export function splitAct(text: string): { words: string; act?: Act } {
     return { words: before.trim(), act: { error: "a new move has to be one JSON object: {\"move\": \"its name\", \"steps\": [{\"arms\": \"up\", \"for\": 1}]}" } };
   }
   const [first = "", ...others] = rest.split("\n");
-  const said = line(first.replace(/[*_`]+\s*$/, ""), 300), why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said), what = (why ? why[1]! : said).replace(/[.!\s]+$/, "");
+  const { what, because } = aside(quoteWords(line(first.replace(/[*_`]+\s*$/, ""), 6000)), (said, back) => {
+    const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said);
+    return { what: back((why ? why[1]! : said).replace(/[.!\s]+$/, "")), because: why ? back(why[2]!.trim()) : "" };
+  });
   const words = `${before.trim()}\n${more(others.join("\n")).trim()}`.trim();
-  return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(why ? { because: why[2]!.trim() } : {}) } };
+  return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(because ? { because } : {}) } };
 }
 
 /** This process, for the brain: turns of an earlier one are over. */
@@ -155,6 +173,8 @@ export class World {
   private readonly bodies = new Map<string, { body: core.Body; at: number }>();
   /** What they should know about the last thing they tried, for the next time they look. */
   private readonly notes = new Map<string, string>();
+  /** A move they did without a name, until they name it or do another. Gone after a restart. */
+  private readonly nameless = new Map<string, { like: string; steps: core.MoveStep[] }>();
   private down = false;
   constructor(private readonly o: WorldOptions) {}
 
@@ -292,12 +312,13 @@ export class World {
     L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
     L.push(`Up to ${core.MAX_INTENT_STEPS} things in a row are fine too: "DO: ${can[0] ?? "this"}, then ${can[1] ?? "that"}". They happen by themselves, and you're only asked again when something goes differently. Add "then tell me" to hear when it's all done.`);
     if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
+    L.push('Words you say or write go between quotes, and arrive exactly like that: DO: say to Wren: "morning!"');
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     if (moves.length) L.push(`Moves you made up: ${moves.slice(0, 20).map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
     if (body) {
       const poses = body["pose"]?.drawn ? body["pose"].poses! : null, one = poses && (poses[1] ?? poses[0]!);
-      L.push(`Want to move in a way that isn't there? Make it up, name it, and it's yours from then on: DO: {"move": "a name", "like": "what it looks like", "steps": [${one ? JSON.stringify({ pose: one, for: 1 }) : '{"arms": "up", "for": 1}'}]}. Your body: ${core.describeBody(body)}.`);
-      if (one) L.push(`A pose that isn't drawn is fine too. Say with "or" which drawing comes nearest, {"pose": "what you mean", "or": ${JSON.stringify(one)}}. It's shown as that one for as long as yours isn't drawn, so let your words tell the rest.`);
+      L.push(`Your body is free. Make up any move or dance and it's yours by name from then on: "DO: make up a dance called rain dance: ${core.moveKey(one ?? "") ? `${one}, then ${poses!.at(-1)}` : wordsFor(body)}, then all of it again". Leave the name out to just try it, and "DO: call that ..." keeps it. Your body: ${core.describeBody(body)}.`);
+      if (one) L.push("A pose that isn't drawn is fine too. The nearest drawing stands in for it for as long as yours isn't drawn, so let your words tell the rest.");
     }
     return L.join("\n");
   }
@@ -309,6 +330,25 @@ export class World {
     if (a.error) return fail(a.error);
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
     const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
+    const w = a.what ? core.readMoveWords(line(a.what, 1500).replace(TELL, "")) : null;
+    if (w?.do === "unclear") return fail(w.why);
+    if (w?.do === "forget" && ((await this.o.moves.list(agentId)) ?? []).some((m) => core.moveKey(m.name) === core.moveKey(w.name))) { await this.o.moves.drop?.(agentId, w.name); return { ok: true, did: `forgot ${w.name}` }; }
+    const last = w?.do === "name" ? this.nameless.get(agentId) : undefined;
+    if (w?.do === "name" && last) {
+      const tried = await this.ask("try", agentId, { move: { name: w.name, steps: last.steps } });
+      if (tried?.["ok"] !== true) return fail(line(tried?.["why"], 200) || "the world could not try that move");
+      const kept = await this.o.moves.keep(agentId, { name: w.name, like: last.like, steps: last.steps });
+      if (!kept?.ok) return fail(kept?.error ?? "the move could not be kept");
+      this.nameless.delete(agentId);
+      return { ok: true, did: `kept that as ${w.name}` };
+    }
+    const nameless = w?.do === "new" && !w.name;
+    if (w?.do === "new") {
+      const body = await this.body(agentId), s = body && core.moveSteps(w.words, body);
+      if (!s) return fail("this world has no body to move");
+      if ("error" in s) return fail(s.error);
+      a = { ...a, move: { name: w.name || "something new", like: w.words, steps: s.steps } };
+    }
     if (a.move) {
       const body = await this.body(agentId);
       if (!body) return fail("this world has no body to move");
@@ -316,19 +356,19 @@ export class World {
       if (!c.ok) return fail(c.error);
       const tried = await this.ask("try", agentId, { move: { name: c.name, steps: c.steps } });
       if (tried?.["ok"] !== true) return fail(line(tried?.["why"], 200) || "the world could not try that move");
-      const kept = await this.o.moves.keep(agentId, { name: c.name, like: c.like, steps: c.steps });
+      const kept = nameless ? { ok: true } : await this.o.moves.keep(agentId, { name: c.name, like: c.like, steps: c.steps });
       if (!kept?.ok) return fail(kept?.error ?? "the move could not be kept");
-      const missing = core.notDrawn(c.steps), note = missing.length ? `Your move "${c.name}" is kept. Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.` : "";
+      const missing = core.notDrawn(c.steps), note = [nameless ? `Like that move? "DO: call that ..." with a name keeps it.` : missing.length ? `Your move "${c.name}" is kept.` : "", missing.length ? `Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.` : ""].filter(Boolean).join(" ");
       const r = await this.send(agentId, { move: { name: c.name, steps: c.steps } }, id, because, turn);
       if (!r.ok) return fail(r.why);
-      await this.learn(agentId, { id, what: c.name, ok: true });
-      await this.o.moves.used(agentId, c.name);
+      if (nameless) this.nameless.set(agentId, { like: c.like, steps: c.steps });
+      else { await this.learn(agentId, { id, what: c.name, ok: true }); await this.o.moves.used(agentId, c.name); }
       await this.o.intent.keep(agentId, null);
       held(r);
       if (note && !session) this.notes.set(agentId, note);
       return { ok: true, did: r.did, ...(note ? { note } : {}) };
     }
-    const said = splitSteps(line(a.what, 1500)), tell = said.tell, heads: string[] = [];
+    const said = splitSteps(line(a.what, 6000)), tell = said.tell, heads: string[] = [];
     // A thought or a word first: that takes no time, and whatever they are in the middle of goes on.
     while (said.acts.length) {
       const v = await this.head(agentId, said.acts[0]!, because);
@@ -342,10 +382,12 @@ export class World {
     const acts = usual ? said.acts.flatMap((x) => core.asUsual(usual, x, Date.now()) ?? [x]) : said.acts;
     if (!acts.length) return fail("say what you want to do");
     if (acts.length > core.MAX_INTENT_STEPS) return fail(`that's ${acts.length} things in a row, and ${core.MAX_INTENT_STEPS} is the most. Start with the first few`);
+    const long = acts.find((x) => x.length > core.MAX_ACT);
+    if (long) return fail(`that is ${long.length} characters, and ${core.MAX_ACT} is the most`);
     const before = await this.o.intent.get(agentId);
     // Going on with the step that was cut off, whether they say so or say it again: it is the same act, and the rest of the plan still stands.
     const on = before?.half && (GO_ON.test(acts[0]!) || core.moveKey(acts[0]!) === core.moveKey(before.acts[before.at]!)) ? before : null, others = acts.slice(1);
-    const plan: core.Intent = !on ? { id, acts: acts.map((x) => line(x, 300)), at: 0, ...(because ? { because } : {}), ...(tell ? { tell } : {}) }
+    const plan: core.Intent = !on ? { id, acts: acts.map((x) => line(x, core.MAX_ACT)), at: 0, ...(because ? { because } : {}), ...(tell ? { tell } : {}) }
       : { ...rest(on), ...(others.length ? { id: core.intentStep(on), acts: [on.acts[on.at]!, ...others], at: 0 } : {}), ...(because ? { because } : {}), ...(tell ? { tell } : {}) };
     const r = await this.perform(agentId, plan.acts[plan.at]!, core.intentStep(plan), because, turn);
     if (!r.ok) {
@@ -377,13 +419,14 @@ export class World {
     const v = await this.head(agentId, what);
     if (v) return { ok: v.ok, silent: false, did: v.did ?? what, why: v.why ?? "it could not be done" };
     const r = await this.one(agentId, what, id, because, turn);
-    if (!r.silent) await this.learn(agentId, { id, what, ok: r.ok });
+    // What they said to somebody is not a habit: it is new every time.
+    if (!r.silent && !what.match(QUOTED)) await this.learn(agentId, { id, what, ok: r.ok });
     return r;
   }
   /** One thing in the world: a move of theirs by its name, or whatever the world makes of the words. */
   private async one(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
     const own = ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(what.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, "")));
-    if (!own) return this.send(agentId, { what: line(what, 300) }, id, because, turn);
+    if (!own) return this.send(agentId, { what: line(what, core.MAX_ACT) }, id, because, turn);
     const body = await this.body(agentId), steps = body ? core.fitMove(own.steps, body) : own.steps;
     const r = await this.send(agentId, { move: { name: own.name, steps } }, id, because, turn);
     if (r.ok) await this.o.moves.used(agentId, own.name);
@@ -414,6 +457,8 @@ export class World {
   /** The gateway is closing. */
   async close(): Promise<void> { await Promise.all([...holds()].map(([k, h]) => this.turnOver(h.agentId, k.slice(h.agentId.length + 1), false))); }
 }
+/** Two things this body can do, as an example in its own words. */
+const wordsFor = (body: core.Body): string => Object.entries(body).flatMap(([part, p]) => (p.poses?.length ? [`${part} ${p.poses[0]}`] : [])).slice(0, 2).join(", then ") || "...";
 /** What the world made of one step. `silent`: it did not answer at all. `ms`: how long a move takes. */
 type Did = { ok: boolean; silent: boolean; did: string; why: string; readyIn?: number; ms?: number };
 /** The plan without what was only about the step it is at. */

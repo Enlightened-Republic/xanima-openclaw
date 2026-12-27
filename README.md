@@ -446,9 +446,15 @@ one's key.
   an agent keeps using (at most four) stay in full view for that agent, from its next
   conversation (or compaction) on, since OpenClaw fixes the tools of a conversation
   when it begins. The rest are still there when it looks for them.
-- **Moves of their own.** An agent makes one up from the parts of its body, `DO:
-  {"move": "lamp cheer", "steps": [{"arms": "up", "for": 1}]}`. The world tries it
-  first, then it is kept in the brain, and `DO: lamp cheer` is enough from then on.
+- **Their own words.** What an agent says or writes goes between quotes, `DO: text Gano:
+  "on my way"`, and reaches the world exactly like that, up to 1200 characters. If the
+  world refuses it ("that's 300 characters, 280 fit"), the agent hears why.
+- **Moves of their own.** An agent makes one up in plain words from what its body can
+  do: `DO: make up a dance called rain dance: arms up, then spin, then all of it again`.
+  The world tries it first, then it is kept in the brain, and `DO: rain dance` is enough
+  from then on. Without a name it is done once, and `DO: call that rain dance` keeps it.
+  `DO: forget my rain dance` lets it go. For exact angles there is also
+  `{"move": "lamp cheer", "steps": [{"left arm": {"lift": 90}, "for": 1}]}`.
   A move can only hold body parts, how they are held, and seconds.
 - **Or a row of drawings.** A world whose characters are drawn answers `body` with
   its poses, `{ "poses": ["standing", "wave", { "name": "arms up", "also": ["cheer"] }] }`,
@@ -864,7 +870,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.11.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.12.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

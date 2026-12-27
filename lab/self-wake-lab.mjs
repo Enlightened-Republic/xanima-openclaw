@@ -419,7 +419,8 @@ try {
 
   await happens("The lamp over the bench comes on.");
   const made = await until("a move", 60, () => log("move", "labmoss")[0]);
-  const kept = sql("labmoss", "SELECT name, like_words, uses FROM inner_moves");
+  // The world has it a moment before the brain has counted it.
+  const kept = (await until("the move counted", 10, () => { const k = sql("labmoss", "SELECT name, like_words, uses FROM inner_moves"); return k[0]?.uses ? k : null; })) ?? [];
   check("one makes up a move nobody gave them, and has it from then on", made?.name === "lamp cheer" && kept.length === 1 && kept[0].uses === 1, `${kept[0]?.name}: ${kept[0]?.like_words}`);
   if (DRAWN.DRAWN) {
     const wishes = (await post("/state", {})).wishes;

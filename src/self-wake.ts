@@ -387,7 +387,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     together: { take: (a) => core.takeOut(a, configFor(a)), deliver: (a, m) => core.deliverIn(a, configFor(a), m), sent: (a, ids, lost) => core.sentOut(a, configFor(a), ids, lost) },
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
-    moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
+    moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n), drop: (a, n) => core.dropMove(a, configFor(a), n) },
     intent: { get: (a) => core.intentOf(a, configFor(a)), keep: (a, it) => core.keepIntent(a, configFor(a), it) },
     habits: { get: (a) => core.habitsOf(a, configFor(a)), practise: (a, p) => core.practiseAct(a, configFor(a), p), tool: (a, n) => core.practiseTool(a, configFor(a), n) },
     say: (a, t) => core.sayVerb(a, configFor(a), t),
@@ -421,6 +421,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       list: async (a) => (await json<{ moves?: core.Move[] }>(a, { action: "moves" }))?.moves ?? null,
       keep: (a, m) => json(a, { action: "move_keep", ...m }),
       used: (a, name) => json(a, { action: "move_used", name }),
+      drop: (a, name) => json(a, { action: "move_drop", name }),
     },
     intent: {
       get: async (a) => core.readIntent((await json<{ intent?: unknown }>(a, { action: "intent" }))?.intent),
