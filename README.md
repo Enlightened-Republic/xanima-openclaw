@@ -455,6 +455,12 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 - **What it costs.** A glance is a call to that model with three small pictures, at most
   `perHour` for each agent. The pictures go to whoever runs it.
 
+- **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
+  --agent cade` does it for one agent, with a hidden browser on the same computer, and only
+  reads the town. It takes about 2 GB of memory while the agent is awake in town, and stays
+  shut when less than `--spare` (3) GB is free. When it isn't running, the agent just has
+  nothing in front of them.
+
 `src/eyes.ts` says what the world has to answer to `see`. It needs a brain with schema v38,
 and in remote mode a service that has it too.
 

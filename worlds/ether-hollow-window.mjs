@@ -1,7 +1,8 @@
 // Eyes for agents who live in Ether Hollow as it is now (the Godot town), until a town answers for itself.
 //
 //   node ether-hollow-window.mjs --agent cade [--port 8130] [--site https://etherhollow.enlightenedrepublic.online]
-//        [--playwright <folder with playwright-core>] [--chrome <path>]
+//        [--playwright <folder with playwright-core>] [--chrome <path>] [--every 3] [--fps 1] [--near 80]
+//        [--spare 3]
 //
 // It opens the town's own web page in a browser nobody sees, stands where the agent's body stands
 // (the crew snapshot the page shows everyone), and answers the world questions of src/world.ts and
@@ -13,8 +14,13 @@
 // uses the page's own "follow someone" and answers it with a spot instead of a person.
 //
 // It listens on this computer only. While the body sleeps the eyes are closed, and the browser too.
+// To stay light it draws a few frames a second (--fps) and takes a picture every few seconds (--every).
+// Only while it turns or goes somewhere does it draw faster. Pictures are held in memory, never on disk.
+// The town page needs about 2 GB. The eyes stay closed while the computer has less than --spare GB free,
+// and close when it gets down to 1 GB. --near draws only what is that close, in metres.
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { freemem } from "node:os";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -41,8 +47,8 @@ export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Mat
 /** The short way round, -180 to 180. */
 export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
 
-export function makeWindow({ agent, site, port, launch, log = () => {} }) {
-  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, used = 0, still = 0, shot = 0, line = Promise.resolve();
+export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3 }) {
+  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, still = 0, shot = 0, line = Promise.resolve();
   const shots = new Map(), here = `http://127.0.0.1:${port}`;
   const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
 
@@ -52,6 +58,8 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
     try { const r = await fetch(`${site}/live/state.json`, { signal: AbortSignal.timeout(5000) }); if (r.ok) body = bodyOf(await r.json(), agent) ?? body; } catch { /* the last one stands */ }
     return body;
   }
+  /** How many frames a second the page may draw. */
+  const pace = (n) => page?.evaluate((ms) => { window.__frameMs = ms; }, 1000 / n).catch(() => {});
   async function close(why) { const b = browser; browser = page = stands = null; opening = null; shots.clear(); if (b) { log(`eyes closed: ${why}`); await b.close().catch(() => {}); } }
   function open() {
     return (opening ??= (async () => {
@@ -59,7 +67,8 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
       browser = await launch();
       browser.on("disconnected", () => { browser = page = stands = opening = null; });
       const p = await browser.newPage({ viewport: { width: W, height: H } });
-      await p.goto(`${here}/?3d&lite=1&follow=Eyes`, { waitUntil: "commit" });
+      await p.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); let last = 0; window.__frameMs = 0; window.requestAnimationFrame = (f) => { const left = window.__frameMs - (performance.now() - last) - 8; const go = () => raf((t) => { last = performance.now(); f(t); }); return left > 4 ? setTimeout(go, left) : go(); }; });
+      await p.goto(`${here}/?3d&lite=1&pack=phone&follow=Eyes${reach ? `&near=${reach}` : ""}`, { waitUntil: "commit" });
       const up = Date.now() + 240_000;
       while (!(await p.evaluate(() => window.ehBoot?.done).catch(() => false))) { if (Date.now() > up) throw new Error("the town's page did not open"); await sleep(500); }
       await sleep(1500);
@@ -75,6 +84,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
   /** The page follows a spot, and lets go of it there. */
   async function stand(x, z) {
     walking = true;
+    await pace(20);
     try {
       const at = spotFor(x, z, facing);
       spot = at; seenAt = null;
@@ -97,11 +107,12 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
   /** Degrees, left is more. */
   async function turn(by) {
     turning = true;
+    await pace(20);
     try {
       for (let left = by / TURN; Math.abs(left) > 2;) { const k = Math.max(-500, Math.min(500, left)), from = k > 0 ? 730 : 230; await page.mouse.move(from, 400); await page.mouse.down(); await page.mouse.move(from - k, 400, { steps: 8 }); await page.mouse.up(); left -= k; await sleep(150); }
       facing = (((facing + by) % 360) + 360) % 360;
       await sleep(400);
-    } finally { turning = false; still = Date.now(); }
+    } finally { turning = false; still = Date.now(); await pace(fps); }
   }
   /** The body and the eyes in the same place. */
   async function follow(b) {
@@ -116,10 +127,11 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
     if (b.again) { const s = shots.get(String(b.again)); return s ? picture(s) : { ok: false, why: "that is too long ago" }; }
     const me = await look();
     if (!me || me.asleep) return { ok: false, why: "asleep" };
+    if (!page && !opening && free() < spare) return { ok: false, why: "too little memory" };
     if (!page) { void open(); return { ok: false, why: "waking up" }; }
     const last = [...shots.values()].at(-1);
     if (stands && !walking && seenAt && !near(stands, 3)) { log("was moved, going back"); stands = null; }
-    if (stands && !walking && last && (turning || taking || Date.now() - last.at < 700)) return picture({ ...last, turning });
+    if (stands && !walking && last && (turning || taking || (last.at > still && Date.now() - last.at < every * 1000))) return picture({ ...last, turning });
     if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (Date.now() - still > STILL_MS) await turn(60); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`)); // nobody stares at one spot all day
     if (walking || !stands) return { ok: false, why: "on the way" };
     const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, jpeg: "" };
@@ -175,15 +187,17 @@ export function makeWindow({ agent, site, port, launch, log = () => {} }) {
       }
       if (u.pathname === "/api/visitors") { try { const v = JSON.parse(raw); if (typeof v.x === "number" && typeof v.z === "number") seenAt = v; } catch { /* not one */ } return json({ others: [{ sid: "aaaaaaaaaaaa", x: spot.x, y: 0, z: spot.z, h: 0, look: { cap: 0, backpack: 0, skin: 0, pants: 0 }, ai: { name: "Eyes", color: "cyan" } }], n: 2 }); }
       if (req.method !== "GET" && req.method !== "HEAD") return json({});
+      if (u.pathname === sounds) return json({ error: "eyes only" }, 404); // the town without its sounds, which are most of its weight
       const r = await fetch(site + u.pathname + u.search, { method: req.method, redirect: "follow" });
       if (u.pathname === "/live/state.json" && r.ok) { const s = await r.json(); if (s?.crew) delete s.crew[agent]; return json(s); } // nobody sees themselves standing there
+      if (u.pathname === "/" && r.ok && req.method === "GET") { const html = await r.text(); const m = /EH_PHONE = \{[^}]*audio: '([\w.]+\.pck)'/.exec(html); sounds = m ? `/${m[1]}` : ""; res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end(html); }
       const head = {};
       for (const k of ["content-type", "cache-control", "etag", "last-modified", "cross-origin-opener-policy", "cross-origin-embedder-policy"]) if (r.headers.get(k)) head[k] = r.headers.get(k);
       res.writeHead(r.status, head);
       if (r.body) await pipeline(Readable.fromWeb(r.body), res); else res.end();
     } catch (e) { log(`${req.method} ${String(req.url).slice(0, 80)}: ${String(e.message).split("\n")[0]}`); if (!res.headersSent) json({ error: "trouble" }, 502); else res.destroy(); }
   });
-  const rest = setInterval(async () => { const me = await look(); if (page && (me?.asleep || Date.now() - used > IDLE_MS)) await queue(() => close(me?.asleep ? "asleep" : "nobody is looking")); }, 30_000);
+  const rest = setInterval(async () => { const me = await look(); const why = me?.asleep ? "asleep" : Date.now() - used > IDLE_MS ? "nobody is looking" : free() < Math.min(1, spare) ? "too little memory" : ""; if (page && why) await queue(() => close(why)); }, 30_000);
   return {
     start: () => new Promise((ok, no) => { server.once("error", no); server.listen(port, "127.0.0.1", ok); }),
     stop: async () => { clearInterval(rest); await close("stopped"); server.closeAllConnections?.(); await new Promise((ok) => server.close(ok)); },
@@ -196,7 +210,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (!agent || !/^[a-z0-9_-]+$/i.test(agent)) { console.error("--agent <id> is needed"); process.exit(1); }
   const lib = createRequire(pathToFileURL(resolve(flag("playwright", import.meta.dirname), "x.js")).href), pw = (() => { try { return lib("playwright-core"); } catch { return lib("playwright"); } })();
   const args = ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", ...(process.argv.includes("--software") ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : [])];
-  const w = makeWindow({ agent, port, site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
+  const w = makeWindow({ agent, port, every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
   await w.start();
   console.log(`eyes for ${agent} on http://127.0.0.1:${port}/world`);
   for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => void w.stop().then(() => process.exit(0)));

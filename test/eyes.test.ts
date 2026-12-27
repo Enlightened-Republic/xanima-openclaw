@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
-import { bodyOf, spotFor, turnBy } from "../worlds/ether-hollow-window.mjs";
+import { bodyOf, makeWindow, spotFor, turnBy } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -169,5 +169,21 @@ describe("the window on the town as it is now", () => {
     expect(bodyOf({ crew: {} }, "cade")).toBeNull(); expect(bodyOf(null, "cade")).toBeNull();
     expect(spotFor(10, 10, 0).z).toBeCloseTo(8.6); expect(spotFor(10, 10, 90).x).toBeCloseTo(8.6);
     expect(turnBy(350, 10)).toBe(20); expect(turnBy(10, 350)).toBe(-20); expect(turnBy(0, 180)).toBe(-180);
+  });
+
+  it("leaves the browser shut while the computer is short of memory", async () => {
+    const site = createHttp((_q, r) => r.end(JSON.stringify({ crew: { cade: { x: 1, z: 2, yaw: 0, activity: "at the counter" } } }))).listen(0, "127.0.0.1");
+    await new Promise((r) => site.once("listening", r));
+    const spare = createHttp().listen(0, "127.0.0.1"); await new Promise((r) => spare.once("listening", r));
+    const port = (spare.address() as AddressInfo).port; await new Promise((r) => spare.close(r));
+    let free = 2, opened = 0;
+    const w = makeWindow({ agent: "cade", port, site: `http://127.0.0.1:${(site.address() as AddressInfo).port}`, free: () => free, launch: async () => { opened++; throw new Error("no browser here"); } });
+    await w.start();
+    const see = async () => (await fetch(`http://127.0.0.1:${port}/world`, { method: "POST", body: JSON.stringify({ agent: "cade", op: "see" }) })).json();
+    try {
+      expect(await see()).toMatchObject({ ok: false, why: "too little memory" }); expect(opened).toBe(0);
+      free = 8;
+      expect(await see()).toMatchObject({ ok: false, why: "waking up" }); expect(opened).toBe(1);
+    } finally { await w.stop(); site.close(); }
   });
 });
