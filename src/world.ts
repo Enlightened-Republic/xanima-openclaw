@@ -10,6 +10,8 @@
 //   - It can decide on a few things in a row, "DO: go to the pond, then sit on the bench". They happen one
 //     after another without asking it again. It hears about it when something goes differently, or at the
 //     end when it adds "then tell me". The brain remembers how far it got, so a restart loses nothing.
+//   - What it does often becomes a habit: "DO: go to the bench as usual" is the whole row it always does there.
+//     Habits come only from what worked for this agent before, and what it sees brings them to mind.
 //   - It can make up a move from its body's parts, give it a name, and use the name from then on.
 //     The world tries a move before it is kept.
 //   - The world is told when a turn that started something has ended or was cut off, and hears from
@@ -45,6 +47,7 @@
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import * as core from "xanima-core";
+import { setInHand } from "./tools-in-hand.js";
 
 type Awaitable<T> = T | Promise<T>;
 type Log = { warn: (m: string) => void };
@@ -58,6 +61,12 @@ export interface IntentStore {
   get(agentId: string): Awaitable<core.Intent | null>;
   keep(agentId: string, it: core.Intent | null): Awaitable<unknown>;
 }
+/** What they have got used to (xanima-core's inner-habits). A brain service without it answers null, and then there are no habits. */
+export interface HabitStore {
+  get(agentId: string): Awaitable<core.Habits | null>;
+  practise(agentId: string, p: core.Practice): Awaitable<unknown>;
+  tool(agentId: string, name: string): Awaitable<unknown>;
+}
 export interface Act { what?: string; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string }
 export interface WorldOptions {
@@ -65,6 +74,7 @@ export interface WorldOptions {
   live: () => unknown;
   moves: MoveStore;
   intent: IntentStore;
+  habits: HabitStore;
   /** Something this agent started will have come to its end after this long. */
   later: (agentId: string, ms: number) => void;
   log: Log;
@@ -186,6 +196,7 @@ export class World {
       delete w.unfinished; // something they left for this: no reason to ask about it while they are at it
       if (it.half && !done) { await this.o.intent.keep(agentId, null); return w; } // it was put down
       if (!it.todo && !done && (runs || (it.until ?? 0) > Date.now())) return w;
+      if (done?.ok === false) await this.learn(agentId, { id, ok: false });
       if (done?.ok === false) { await this.o.intent.keep(agentId, { ...it, end: { id, ok: false, why: done.what } }); return w; }
       await this.steps(agentId, it.todo && !done ? it : next(it));
       const after = (await this.now(agentId)).w;
@@ -258,6 +269,11 @@ export class World {
     if (it?.end) this.toldOf.set(agentId, it.end.id);
     if (it && (it.end || it.acts.length > 1) && !prompt.includes(core.describeIntent(it))) L.push(core.describeIntent(it));
     if (note) L.push(note);
+    const h = await this.habits(agentId);
+    if (h) {
+      setInHand(agentId, core.toolsInHand(h, Date.now()));
+      L.push(...core.describeHabits(core.comesToMind(h, { sees, can }, Date.now())));
+    }
     L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
     L.push(`Up to ${core.MAX_INTENT_STEPS} things in a row are fine too: "DO: ${can[0] ?? "this"}, then ${can[1] ?? "that"}". They happen by themselves, and you're only asked again when something goes differently. Add "then tell me" to hear when it's all done.`);
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
@@ -289,13 +305,15 @@ export class World {
       const missing = core.notDrawn(c.steps), note = missing.length ? `Your move "${c.name}" is kept. Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.` : "";
       const r = await this.send(agentId, { move: { name: c.name, steps: c.steps } }, id, because, turn);
       if (!r.ok) return fail(r.why);
+      await this.learn(agentId, { id, what: c.name, ok: true });
       await this.o.moves.used(agentId, c.name);
       await this.o.intent.keep(agentId, null);
       held(r);
       if (note && !session) this.notes.set(agentId, note);
       return { ok: true, did: r.did, ...(note ? { note } : {}) };
     }
-    const { acts, tell } = splitSteps(line(a.what, 1500));
+    const said = splitSteps(line(a.what, 1500)), tell = said.tell, usual = said.acts.some((x) => /usual|always/i.test(x)) ? await this.habits(agentId) : null;
+    const acts = usual ? said.acts.flatMap((x) => core.asUsual(usual, x, Date.now()) ?? [x]) : said.acts;
     if (!acts.length) return fail("say what you want to do");
     if (acts.length > core.MAX_INTENT_STEPS) return fail(`that's ${acts.length} things in a row, and ${core.MAX_INTENT_STEPS} is the most. Start with the first few`);
     const before = await this.o.intent.get(agentId);
@@ -318,8 +336,17 @@ export class World {
     else await this.o.intent.keep(agentId, null); // done, and they know
     return { ok: true, did: r.did, ...(session && more ? { note: `The rest (${plan.acts.slice(plan.at + 1).join(", then ")}) follows by itself once you're done talking.` } : {}) };
   }
-  /** One thing in the world: a move of theirs by its name, or whatever the world makes of the words. */
+  /** Habits are a help. When they can't be read or kept, everything goes on without them. */
+  private async habits(agentId: string): Promise<core.Habits | null> { try { return await this.o.habits.get(agentId); } catch { return null; } }
+  private async learn(agentId: string, p: core.Practice): Promise<void> { try { await this.o.habits.practise(agentId, p); } catch { /* not this time */ } }
+  /** One step, and what they learn from it. */
   private async perform(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
+    const r = await this.one(agentId, what, id, because, turn);
+    if (!r.silent) await this.learn(agentId, { id, what, ok: r.ok });
+    return r;
+  }
+  /** One thing in the world: a move of theirs by its name, or whatever the world makes of the words. */
+  private async one(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
     const own = ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(what.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, "")));
     if (!own) return this.send(agentId, { what: line(what, 300) }, id, because, turn);
     const body = await this.body(agentId), steps = body ? core.fitMove(own.steps, body) : own.steps;

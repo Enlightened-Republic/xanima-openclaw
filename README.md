@@ -428,6 +428,16 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   turn in between, also after a restart. The agent is asked again when a step goes
   differently, or at the end if it added "then tell me". When it all went well, it
   simply finds out the next time it thinks. Something new replaces what was left.
+- **Habits of their own.** What an agent does often in a row, on about three
+  occasions, it knows by heart: `DO: go to the bench as usual` does all of it, and
+  "cocoa as usual" finds the row with cocoa in it. What it sees brings back what it
+  did with that before. Nobody writes these. They grow from what worked for that
+  agent, fade when it stops working or isn't done any more, and something it has
+  never seen brings nothing to mind.
+- **Tools in hand.** OpenClaw keeps most brain tools behind its tool search. The ones
+  an agent keeps using (at most four) stay in full view for that agent, from its next
+  conversation (or compaction) on, since OpenClaw fixes the tools of a conversation
+  when it begins. The rest are still there when it looks for them.
 - **Moves of their own.** An agent makes one up from the parts of its body, `DO:
   {"move": "lamp cheer", "steps": [{"arms": "up", "for": 1}]}`. The world tries it
   first, then it is kept in the brain, and `DO: lamp cheer` is enough from then on.
@@ -449,7 +459,7 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `habits` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -846,7 +856,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.9.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.10.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

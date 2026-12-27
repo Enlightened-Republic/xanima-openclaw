@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|decide|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|decide|habits|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -513,6 +513,46 @@ try {
   await until("being told", 60, () => answers().some((c) => c.answer === "That was nice."));
   await sleep(3000);
   check("the gateway killed on the way: the rest still follows, each thing once, and they are told at the end", half < 3 && did().join() === [...walked, "does stands up"].join() && answers().filter((c) => c.answer === "That was nice.").length === 1, `${did().join(", ")}\n      ${answers().map((c) => c.answer).join(" / ")}`);
+  await stop(g); await stop(m); await stop(world);
+  model = start([join(HERE, "pretend-model.mjs")]);
+  }
+  if (part("habits")) {
+  // The same evening three times, a day apart, and then with one word. The days are made by moving what is remembered back in time.
+  await stop(model);
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const worldLog = join(root, "habits.log"), world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), TOKEN: "lab-world", LOG: worldLog, STATE: join(root, "habits.json"), SPEED: "120" });
+  await until("the world", 10, () => fetch(town + "/state", { method: "POST", headers: { authorization: "Bearer lab-world" }, body: "{}" }).then((r) => r.ok, () => false));
+  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-decider.mjs") }), a0 = asked().length, calm = { social: 0, fun: 0, inspiration: 0, autonomy: 0, competence: 0, relatedness: 0 };
+  let from = Date.now();
+  const did = () => (existsSync(worldLog) ? readFileSync(worldLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((e) => e.at >= from && e.who === "labmoss" && /^(does|arrived)$/.test(e.kind)).map((e) => e.what ?? e.place);
+  const turns = () => asked().slice(a0).filter((c) => c.at >= from && c.who === "labmoss"), tell = (message) => call("chat.send", { sessionKey: "agent:labmoss:main", message, idempotencyKey: randomUUID() });
+  const kept = () => JSON.parse(sql("labmoss", "SELECT value FROM meta_kv WHERE key = 'inner:habits'")[0]?.value ?? "{}");
+  const nextDay = () => { const db = new Database(join(brains, "labmoss", "brain.db")), h = kept(), older = (o) => { for (const v of Object.values(o ?? {})) if (typeof v === "object") { if (typeof v.last === "number") v.last -= 86_400_000; else older(v); } }; for (const k of ["acts", "next", "tools"]) older(h[k]); db.prepare("UPDATE meta_kv SET value = ? WHERE key = 'inner:habits'").run(JSON.stringify(h)); db.close(); };
+  const evening = ["the bench", "sits down on the bench", "stands up", "the pond"];
+
+  g = await gateway({ enabled: true, unlimited: AGENTS, together: false, world: { url: town, tokenEnv: "LAB_WORLD" } }, { LAB_WORLD: "lab-world" }, calm);
+  let early = "";
+  for (let i = 0; i < 3; i++) {
+    from = Date.now();
+    tell("Please check your brain"); await until("the tool", 20, () => kept().tools?.brain_stats?.n === i + 1);
+    tell("Please do this: go to the bench, then sit on the bench, then stand up, then go to the pond, then tell me");
+    await until("home again", 60, () => turns().some((c) => c.answer === "That was nice."));
+    if (i < 2) early += turns().map((c) => c.prompt ?? "").join("\n");
+    if (i < 2) nextDay();
+  }
+  const first = turns().find((c) => c.tools), scene = turns().map((c) => c.prompt ?? "").findLast((p) => /by heart/.test(p));
+  check("three evenings make a habit, and not before: they are told they know it by heart", !/by heart/.test(early) && !!scene, scene?.split("\n").find((l) => /by heart/.test(l)));
+
+  from = Date.now();
+  tell("Please do this: go to the bench as usual, then tell me");
+  await until("home again", 60, () => turns().some((c) => c.answer === "That was nice."));
+  check("one word starts it, and all of it happens in the same order", did().slice(0, 4).join() === evening.join(), did().join(", "));
+  // OpenClaw keeps the tools of a conversation as they were when it began, so that its prompt stays in the cache.
+  call("chat.send", { sessionKey: "agent:labmoss:another", message: "Good evening", idempotencyKey: randomUUID() });
+  await until("a new conversation", 20, () => turns().some((c) => /Good evening/.test(c.prompt ?? "")));
+  const now_ = turns().findLast((c) => c.tools);
+  check("the brain tool they keep using is in full view in their next conversation, and wasn't before", !first?.tools.includes("brain_stats") && now_?.tools.includes("brain_stats") && now_.tools.filter((t) => /^brain_/.test(t)).length === 2, `before: ${first?.tools.filter((t) => /^brain_/.test(t)).join(", ")}. Now: ${now_?.tools.filter((t) => /^brain_/.test(t)).join(", ")}, of ${now_?.tools.length} tools in view`);
+  check("the other one has no such habits", !sql("labfern", "SELECT value FROM meta_kv WHERE key = 'inner:habits'").some((r) => Object.keys(JSON.parse(r.value).acts).length));
   await stop(g); await stop(m); await stop(world);
   model = start([join(HERE, "pretend-model.mjs")]);
   }

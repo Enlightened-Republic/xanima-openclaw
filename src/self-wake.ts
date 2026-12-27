@@ -27,7 +27,8 @@ import { ContactWatch } from "./contact.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
 import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
-import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type IntentStore, type MoveStore } from "./world.js";
+import { onToolUsed } from "./tools-in-hand.js";
+import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type HabitStore, type IntentStore, type MoveStore } from "./world.js";
 
 export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
 
@@ -51,6 +52,7 @@ export interface WakeStore {
   moves: MoveStore;
   /** What they set out to do in a world. */
   intent: IntentStore;
+  habits: HabitStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;
   start(agentId: string): Awaitable<unknown>;
   status(agentId: string): Awaitable<core.WakeStatus | null>;
@@ -386,6 +388,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
     moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
     intent: { get: (a) => core.intentOf(a, configFor(a)), keep: (a, it) => core.keepIntent(a, configFor(a), it) },
+    habits: { get: (a) => core.habitsOf(a, configFor(a)), practise: (a, p) => core.practiseAct(a, configFor(a), p), tool: (a, n) => core.practiseTool(a, configFor(a), n) },
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
@@ -421,6 +424,11 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       get: async (a) => core.readIntent((await json<{ intent?: unknown }>(a, { action: "intent" }))?.intent),
       keep: (a, intent) => json(a, { action: "intent_keep", intent }),
     },
+    habits: {
+      get: async (a) => { const h = (await json<{ habits?: unknown }>(a, { action: "habits" }))?.habits; return h ? core.readHabits(h) : null; },
+      practise: (a, practice) => json(a, { action: "practise", practice }),
+      tool: (a, name) => json(a, { action: "tool_used", name }),
+    },
     stop: (a, reason) => json(a, { action: "stop", reason }),
     start: (a) => json(a, { action: "start" }),
     status: (a) => json(a, { action: "status" }),
@@ -455,7 +463,7 @@ export function registerSelfWake(api: HostApi, o: {
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
   });
   const liveWorld = () => (o.liveInner() as { selfWake?: { world?: unknown } } | undefined)?.selfWake?.world;
-  const world = new World({ live: liveWorld, moves: o.store.moves, intent: o.store.intent, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
+  const world = new World({ live: liveWorld, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, log: o.log, later: (a, ms) => (shared().owner ?? waker).later(a, ms) });
   const waker: SelfWaker = new SelfWaker({
     agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, host: hostRun(),
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
@@ -465,6 +473,7 @@ export function registerSelfWake(api: HostApi, o: {
   api.on("gateway_stop", () => { waker.disarm(); });
   api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { waker.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
   api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? waker).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
+  onToolUsed(world.on ? (a, name) => { if (o.agents().includes(a) && core.selfWakeOn(inner(o.liveInner()), a)) return o.store.habits.tool(a, name); } : null);
   if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => ({
     name: DO_TOOL, ...DO_TOOL_DEF, catalogMode: "direct-only",
     async execute(callId: string, params: Record<string, unknown> | undefined) {

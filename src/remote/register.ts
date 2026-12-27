@@ -18,6 +18,7 @@
 
 import * as core from "xanima-core";
 import { BRAIN_TOOL_DEFS } from "xanima-core";
+import { inHand } from "../tools-in-hand.js";
 import { registerSelfWake, remoteWakeStore } from "../self-wake.js";
 import { capImportance, classifyOrigin, readOwnerAllowFrom } from "../provenance.js";
 import { CONSOLIDATION_CRON_ID, type CronService } from "../engram-graft.js";
@@ -472,7 +473,7 @@ export function registerRemoteMode(
     if (name === "brain_inner" && !core.innerLifeEnabled(config)) continue;
     const schema = remoteToolSchema(name);
     api.registerTool(
-      (toolContext: ToolContextLike) => ({
+      (toolContext: ToolContextLike) => inHand({
         name,
         description: schema.description,
         parameters: schema.parameters,
@@ -501,7 +502,7 @@ export function registerRemoteMode(
           }
           return brainToolResult(r.text, { isError: r.isError });
         },
-      }),
+      }, () => { const w = helpers.resolveToolAgent(toolContext); return "agentId" in w ? w.agentId : undefined; }),
       { name },
     );
   }

@@ -10,6 +10,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, test, vi } from "
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { World, hostRun, splitAct, splitSteps, type MoveStore } from "../src/world.js";
+import { inHand, onToolUsed, setInHand } from "../src/tools-in-hand.js";
+import { brainToolResult } from "../src/tool-result.js";
 import { makeMockApi } from "./mock-api.js";
 
 describe("what an answer says, and what it does", () => {
@@ -40,7 +42,10 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const store = () => { const kept: core.Move[] = []; return { kept, list: () => kept, keep: (_a: string, m: { name: string; like: string; steps: core.MoveStep[] }) => { kept.push({ ...m, madeAt: 0, uses: 0, lastAt: null }); return { ok: true }; }, used: () => true } satisfies MoveStore & { kept: core.Move[] }; };
 const intents = () => { const m = new Map<string, core.Intent>(); return { get: (a: string) => core.readIntent(m.get(a)), keep: (a: string, it: core.Intent | null) => { if (it) m.set(a, structuredClone(it)); else m.delete(a); return true; } }; };
-const world = (over: object = {}, intent = intents()) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, intent, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, intent, log: { warn }, later }) }; };
+const DAY = 86_400_000;
+/** `day` moves on: what was done before is a day older. */
+const habits = () => { let h = core.noHabits(), day = 0; const now = () => Date.now() + day * DAY; return { day: () => { day++; }, all: () => h, get: () => { const c = structuredClone(core.readHabits(h)); for (const t of [...Object.values(c.acts), ...Object.values(c.next).flatMap((n) => Object.values(n)), ...Object.values(c.tools)]) t.last -= day * DAY; return core.readHabits(c); }, practise: (_a: string, p: core.Practice) => { core.practise(h, p, now()); }, tool: (_a: string, n: string) => { core.usedTool(h, n, now()); } }; };
+const world = (over: object = {}, intent = intents(), habit: ReturnType<typeof habits> = habits()) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, intent, habit, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, intent, habits: habit, log: { warn }, later }) }; };
 
 test("they sense it, act in it, and hear plainly what can't be done", async () => {
   const { w, later } = world();
@@ -209,6 +214,59 @@ describe("decided once", () => {
       where = { place: "here", readyIn: 5000, unfinished: { id: "t0", what: "You were drawing a dog." } };
       expect((await w.goOn("labmoss"))?.unfinished).toBeUndefined(); expect(intent.get("labmoss")).toMatchObject({ id: "t2" }); expect(intent.get("labmoss")?.half).toBeUndefined();
     } finally { srv.close(); }
+  });
+});
+
+describe("habits", () => {
+  const go = async (w: World, what: string, place: string) => { await w.act("labmoss", { what }, randomUUID()); for (let i = 0; i < 80; i++) { const at = await w.goOn("labmoss"); if (at?.place === place && !at.moving) break; await wait(50); } };
+  test("done on three days, it goes by itself: one word starts the row, and the scene says so", async () => {
+    const { w, habit, intent } = world(), n0 = randomUUID();
+    await w.act("labmoss", { what: "stand up" }, n0); await go(w, "go to the pond", "the pond");
+    for (let i = 0; i < 3; i++) {
+      expect(await w.scene("labmoss")).not.toMatch(/by heart/); habit.day();
+      await go(w, "go to the bench, then sit on the bench, then stand up", "the bench");
+      for (let j = 0; j < 40 && !intent.get("labmoss")?.end; j++) { await w.goOn("labmoss"); await wait(25); }
+      await go(w, "go to the pond", "the pond");
+    }
+    expect(await w.scene("labmoss")).toMatch(/You know this one by heart: go to the bench, then sit on the bench, then stand up.*"DO: go to the bench as usual"/);
+    const n = log().length;
+    expect(await w.act("labmoss", { what: "go to the bench as usual, then tell me" }, "h1")).toMatchObject({ ok: true });
+    expect(intent.get("labmoss")).toMatchObject({ acts: ["go to the bench", "sit on the bench", "stand up"].concat(intent.get("labmoss")!.acts.slice(3)), tell: true });
+    for (let j = 0; j < 80 && !intent.get("labmoss")?.end; j++) { await w.goOn("labmoss"); await wait(50); }
+    expect(log().slice(n).filter((e) => e.who === "labmoss" && e.kind === "does").map((e) => e["what"])).toEqual(["sits down on the bench", "stands up"]);
+  });
+  test("what they never did isn't usual: only what they named happens, and a habit store that fails stops nothing", async () => {
+    const { w, intent } = world({}, intents(), { ...habits(), get: () => { throw new Error("down"); }, practise: () => { throw new Error("down"); } });
+    expect((await w.act("labmoss", { what: "stand up" }, randomUUID())).why ?? "").not.toMatch(/down/); expect(await w.scene("labmoss")).toMatch(/Around you/);
+    const b = world(); await b.w.act("labmoss", { what: "go to the cart as usual" }, "h2");
+    expect(b.intent.get("labmoss")).toMatchObject({ acts: ["go to the cart"] }); expect(intent.get("labmoss")?.end?.ok).not.toBe(true); await wait(700);
+  });
+  test("a refusal and a thing that went differently teach too", async () => {
+    const { w, habit } = world();
+    await w.act("labmoss", { what: "fly to the moon" }, randomUUID()); expect(Object.keys(habit.all().acts)).toEqual([]);
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench", why: "the path is flooded" }) });
+    await w.act("labmoss", { what: "go to the bench" }, "h3"); const s = habit.all().acts["go bench"]!.s;
+    for (let j = 0; j < 80 && habit.all().acts["go bench"]!.s === s; j++) { await w.goOn("labmoss"); await wait(50); }
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench" }) });
+    expect(habit.all().acts["go bench"]!.s).toBeLessThan(s);
+  });
+});
+
+describe("tools in hand", () => {
+  const tool = (r: object = {}) => ({ name: "brain_inner", execute: async () => ({ content: [], ...r }) });
+  afterEach(() => onToolUsed(null));
+  test("what they keep using is in view, for them alone, and only what worked is counted", async () => {
+    const used: string[] = []; onToolUsed((a, n) => { used.push(`${a} ${n}`); });
+    setInHand("labmoss", ["brain_inner"]);
+    expect(inHand(tool(), () => "labmoss")).toMatchObject({ catalogMode: "direct-only" });
+    for (const a of ["labfern", undefined]) expect(inHand(tool(), () => a)).not.toHaveProperty("catalogMode");
+    await inHand(tool(), () => "labfern").execute(); await inHand(tool(brainToolResult("no", { isError: true })), () => "labfern").execute(); await inHand(tool(), () => undefined).execute();
+    expect(used).toEqual(["labfern brain_inner"]);
+  });
+  test("a count that fails never fails the tool, and without a world nothing changes", async () => {
+    onToolUsed(() => { throw new Error("x"); }); setInHand("labmoss", ["brain_inner"]);
+    await expect(inHand(tool(), () => "labmoss").execute()).resolves.toEqual({ content: [] });
+    onToolUsed(null); expect(inHand(tool(), () => "labmoss")).not.toHaveProperty("catalogMode");
   });
 });
 
