@@ -26,6 +26,10 @@ describe("what an answer says, and what it does", () => {
     ['DO: post: "I was late because of rain, then I slept"', "", { what: 'post: "I was late because of rain, then I slept"' }],
     ['DO: text Gano: "on my way!", because I miss him', "", { what: 'text Gano: "on my way!"', because: "I miss him" }],
     ["DO: say to Tripp: sorry, because the bus was late", "", { what: 'say to Tripp: "sorry, because the bus was late"' }],
+    ["DO: post: We ate, then danced!", "", { what: 'post: "We ate, then danced!"' }],
+    ['DO: post titled "Moth news": they ate it, then left', "", { what: 'post titled "Moth news": "they ate it, then left"' }],
+    ["DO: draw a cat and post it: my cat, because why not", "", { what: 'draw a cat and post it: "my cat, because why not"' }],
+    ['DO: reply to Tripp\'s last post: you said "no", then left', "", { what: 'reply to Tripp\'s last post: “you said "no", then left”' }],
   ])("%s", (text, words, act) => { const r = splitAct(text); expect(r.words).toBe(words); expect(r.act).toEqual(act); });
   it("a move that is not whole is an error they can read", () => { expect(splitAct('DO: {"move": "x", "steps": [').act?.error).toMatch(/one JSON object/); });
 });
@@ -303,7 +307,9 @@ describe("their own words and moves", () => {
     await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
     const own = world({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, intents(), habit), words = `"${"yes, then no. ".repeat(40)}"`;
     expect(await own.w.act("labmoss", { what: `text Gano: ${words}, then wave` }, "q1")).toMatchObject({ ok: true });
-    expect(got).toEqual([`text Gano: ${words}`, "wave"]);
+    expect(got).toEqual([`text Gano: ${words.slice(1, -1).trim()}`, "wave"]); got.length = 0;
+    await own.w.act("labmoss", { what: 'post: We ate, then I said "Yum: more!"' }, "q3"); await own.w.act("labmoss", { what: "go home, then post: Bye, then gone" }, "q4"); await own.w.act("labmoss", { what: "react funny to that one" }, "q5"); await own.w.act("labmoss", { what: 'post titled "Moth news": They ate it, then left' }, "q6");
+    expect(got).toEqual(['post: We ate, then I said "Yum: more!"', "go home", "post: Bye, then gone", "react funny to that one", 'post titled "Moth news": They ate it, then left']); got.length = 2;
     expect(await own.w.act("labmoss", { what: `post: "${"x".repeat(1300)}"` }, "q2")).toMatchObject({ ok: false, why: expect.stringMatching(/1200 is the most/) }); expect(got).toHaveLength(2);
     expect(JSON.stringify(habit.all())).not.toMatch(/gano/i); expect(await w.scene("labmoss")).toMatch(/between quotes/);
     server.close();
@@ -332,6 +338,18 @@ describe("their own words and moves", () => {
         expect(await w.act("labmoss", { what: "wiggle" }, randomUUID())).toMatchObject({ ok: true });
         await w.act("labmoss", { what: "call that oops" }, randomUUID()); expect(moves.kept.map((m) => m.name)).toEqual(["storm dance"]);
       }
+    } finally { srv.close(); }
+  });
+  test("a step in free words reaches the world exactly as it was said", async () => {
+    const got: Record<string, any>[] = [];
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); got.push(j); r.end(JSON.stringify(j.op === "body" ? { body: { "whole body": { poses: ["spin"] } } } : { ok: true, did: "moves", ...(j.what ? { move: { steps: [{ hold: { "whole body": "Crouch low and sway" }, seconds: 1 }] } } : {}) })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, moves } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      expect(await w.act("labmoss", { what: "make up a dance called tide: Crouch low and sway, then spin" }, "k1")).toMatchObject({ ok: true });
+      expect(got.at(-1)!.move.steps.map((x: { hold: object }) => x.hold)).toEqual([{ "whole body": "Crouch low and sway" }, { "whole body": "spin" }]);
+      await w.act("labmoss", { what: "crouch low and sway" }, "k2"); await w.act("labmoss", { what: "call that swell" }, "k3");
+      expect(moves.kept.map((m) => m.name)).toEqual(["tide", "swell"]);
     } finally { srv.close(); }
   });
   test("the same on a body of drawings: what was meant is kept, for when it is drawn", async () => {

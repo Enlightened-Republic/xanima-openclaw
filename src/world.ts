@@ -14,7 +14,8 @@
 //     Habits come only from what worked for this agent before, and what it sees brings them to mind.
 //   - What a person does in their head or with a word needs no world: "remind me when Wren's awake to ask about
 //     lunch", "invite Wren to a film at 7", "say yes to Wren". The brain does those, in the same line.
-//   - What it says or writes goes between quotes, "DO: text Gano: \"on my way\"", and arrives exactly so.
+//   - What it says or writes goes between quotes, "DO: text Gano: \"on my way\"", and arrives exactly so,
+//     without the quotes: `text Gano: on my way`. Everything after the first colon is theirs.
 //   - It can make up a move in plain words, "make up a dance called rain dance: arms up, then spin", and use
 //     the name from then on. Without a name it is done once, and "call that rain dance" keeps it.
 //     The world tries a move before it is kept.
@@ -33,6 +34,8 @@
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
+//                                                A part with `free: true`, and one called "whole body", takes any words
+//                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn? }      the same id again is the same act, never a second one
@@ -103,9 +106,11 @@ const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").repla
 const lines = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => line(x, max)).filter(Boolean) : []);
 
 const QUOTED = /"[^"\n]*"|“[^”\n]*”/g;
-const SPEAKS = /^((?:say|whisper|shout|call out|tell|text|message|post|reply|answer|comment|write|leave a note|sign)\b[^:"“]{0,80}:)\s+(?=[^\s"“])(.+)$/i;
+const SPEAKS = /^((?:(?!make up|invent|create|come up)[^:"“]{0,200}\b)?(?:say|whisper|shout|call out|tell|text|message|post|reply|answer|comment|write|leave a note|sign)\b(?:[^:"“]|"[^"\n]{0,80}"|“[^”\n]{0,80}”){0,80}:)\s+(?=[^\s"“])(.+)$/i;
 /** What they say or write is theirs, word for word. Without quotes, everything after the colon is it. */
-const quoteWords = (s: string): string => { const m = SPEAKS.exec(s.trim()); return m ? `${m[1]} "${m[2]!.replace(/"/g, "'")}"` : s; };
+const quoteWords = (s: string): string => { const m = SPEAKS.exec(s.trim()); return !m ? s : m[2]!.includes('"') ? `${m[1]} “${m[2]!.replace(/[“”]/g, '"')}”` : `${m[1]} "${m[2]}"`; };
+/** For the world: what comes after the colon is theirs, so the quotes around it are not part of it. */
+const unquoted = (s: string): string => s.replace(/^((?:[^:"“]|"[^"\n]*"|“[^”\n]*”)*:\s*)(?:"([^"\n]*)"|“([^”\n]*)”)$/, (_m, head: string, a?: string, b?: string) => head + (a ?? b ?? ""));
 /** Do something with a sentence while what is between quotes is out of reach. */
 function aside<T>(s: string, f: (s: string, back: (t: string) => string) => T): T {
   const kept: string[] = [], out = s.replace(QUOTED, (q) => `\uE000${kept.push(q) - 1}\uE001`);
@@ -282,9 +287,10 @@ export class World {
     const j = await this.ask("body", agentId);
     if (!j) return known?.body ?? null;
     const body: core.Body = {}, b = j["body"];
-    if (b && typeof b === "object" && !Array.isArray(b)) for (const [k, v] of Object.entries(b as Record<string, { poses?: unknown; turns?: unknown } | null>).slice(0, 40)) {
+    if (b && typeof b === "object" && !Array.isArray(b)) for (const [k, v] of Object.entries(b as Record<string, { poses?: unknown; turns?: unknown; free?: unknown } | null>).slice(0, 40)) {
       const turns = Object.entries((v?.turns ?? {}) as Record<string, unknown>).filter((e): e is [string, [number, number]] => Array.isArray(e[1]) && e[1].length === 2 && e[1].every((n) => typeof n === "number"));
-      body[line(k, 30)] = { poses: lines(v?.poses, 20, 20), ...(turns.length ? { turns: Object.fromEntries(turns.slice(0, 4).map(([a, r]) => [line(a, 20), r])) } : {}) };
+      const free = v?.free === true || /^whole body$/i.test(line(k, 30));
+      body[line(k, 30)] = { poses: lines(v?.poses, 20, 20), ...(free ? { free } : {}), ...(turns.length ? { turns: Object.fromEntries(turns.slice(0, 4).map(([a, r]) => [line(a, 20), r])) } : {}) };
     }
     const drawn = (Array.isArray(j["poses"]) ? j["poses"].slice(0, 60) : []).map((p: unknown) => (typeof p === "string" ? { name: line(p, 40), also: [] } : { name: line((p as { name?: unknown } | null)?.name, 40), also: lines((p as { also?: unknown } | null)?.also, 8, 40) })).filter((p) => p.name);
     if (drawn.length) body["pose"] = { drawn: true, poses: drawn.map((p) => p.name), also: Object.fromEntries(drawn.filter((p) => p.also.length).map((p) => [p.name, p.also])) };
@@ -429,7 +435,7 @@ export class World {
   private async one(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
     const own = ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(what.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, "")));
     if (!own) {
-      const r = await this.send(agentId, { what: line(what, core.MAX_ACT) }, id, because, turn);
+      const r = await this.send(agentId, { what: line(unquoted(what), core.MAX_ACT) }, id, because, turn);
       if (r.ok && r.steps !== undefined) await this.sawSteps(agentId, what, r.steps);
       return r;
     }
@@ -452,7 +458,7 @@ export class World {
   }
   private async send(agentId: string, what: object, id: string, because?: string, turn?: string): Promise<Did> {
     const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"];
-    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], 300), why: line(r?.["why"], 300) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
+    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], 600), why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string): void {

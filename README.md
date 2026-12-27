@@ -447,7 +447,7 @@ one's key.
   conversation (or compaction) on, since OpenClaw fixes the tools of a conversation
   when it begins. The rest are still there when it looks for them.
 - **Their own words.** What an agent says or writes goes between quotes, `DO: text Gano:
-  "on my way"`, and reaches the world exactly like that, up to 1200 characters. If the
+  "on my way"`, and reaches the world word for word, without the quotes, up to 1200 characters. If the
   world refuses it ("that's 300 characters, 280 fit"), the agent hears why.
 - **Moves of their own.** An agent makes one up in plain words from what its body can
   do: `DO: make up a dance called rain dance: arms up, then spin, then all of it again`.
@@ -872,7 +872,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.12.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.14.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests
