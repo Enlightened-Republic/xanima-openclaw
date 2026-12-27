@@ -963,6 +963,19 @@
                                 "minimum": 0,
                                 "description": "Most glances an hour for each agent (default 240)."
                               },
+                              "everySeconds": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "The least seconds between two glances (default 5)."
+                              },
+                              "keep": {
+                                "type": "string",
+                                "enum": [
+                                  "brain",
+                                  "here"
+                                ],
+                                "description": "Where what they saw is kept: their brain (default, schema v38), or a small file beside OpenClaw for a brain that does not have it yet. With here, nothing they see wakes them."
+                              },
                               "folders": {
                                 "type": "array",
                                 "items": {

@@ -1,0 +1,193 @@
+// Eyes for agents who live in Ether Hollow as it is now (the Godot town), until a town answers for itself.
+//
+//   node ether-hollow-window.mjs --agent cade [--port 8130] [--site https://etherhollow.enlightenedrepublic.online]
+//        [--playwright <folder with playwright-core>] [--chrome <path>]
+//
+// It opens the town's own web page in a browser nobody sees, stands where the agent's body stands
+// (the crew snapshot the page shows everyone), and answers the world questions of src/world.ts and
+// `see` of src/eyes.ts for that one agent.
+//
+// It only ever reads the town. Everything the page asks for goes through here, and only GET goes on
+// to the site. Whatever the page would send (a visit, a passport, where a visitor walks) stops here,
+// so nobody sees a visitor and nothing in the town changes. To put the eyes in the right place it
+// uses the page's own "follow someone" and answers it with a spot instead of a person.
+//
+// It listens on this computer only. While the body sleeps the eyes are closed, and the browser too.
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
+
+const W = 960, H = 720, CLIP = { x: 120, y: 55, width: 700, height: 490 }; // the part of the page without buttons
+const TURN = 60 / 260; // degrees for each pixel of dragging
+const VIEW = 75; // degrees from the left of a picture to the right
+const BACK = 1.4; // how far behind someone it follows
+const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000;
+const FAR = { x: 590, z: 590 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const round = (n) => Math.round(n * 10) / 10;
+
+/** What the town's snapshot says about them. */
+export function bodyOf(state, agent) {
+  const c = state?.crew?.[agent];
+  if (!c || typeof c.x !== "number" || typeof c.z !== "number") return null;
+  const doing = String(c.activity ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  return { x: c.x, z: c.z, yaw: Number(c.yaw) || 0, doing, asleep: /^(?:asleep|sleeping|napping)\b/i.test(doing) };
+}
+/** Where the page has to follow someone to, for the eyes to end up at x, z while they look along `facing` (degrees, 0 = north, left is more). */
+export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Math.PI) / 180), z: z - BACK * Math.cos((facing * Math.PI) / 180) });
+/** The short way round, -180 to 180. */
+export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
+
+export function makeWindow({ agent, site, port, launch, log = () => {} }) {
+  let spot = FAR, seenAt = null, body = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, used = 0, still = 0, shot = 0, line = Promise.resolve();
+  const shots = new Map(), here = `http://127.0.0.1:${port}`;
+  const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
+
+  async function look() {
+    if (Date.now() - stateAt < STATE_MS) return body;
+    stateAt = Date.now();
+    try { const r = await fetch(`${site}/live/state.json`, { signal: AbortSignal.timeout(5000) }); if (r.ok) body = bodyOf(await r.json(), agent) ?? body; } catch { /* the last one stands */ }
+    return body;
+  }
+  async function close(why) { const b = browser; browser = page = stands = null; opening = null; shots.clear(); if (b) { log(`eyes closed: ${why}`); await b.close().catch(() => {}); } }
+  function open() {
+    return (opening ??= (async () => {
+      const t = Date.now();
+      browser = await launch();
+      browser.on("disconnected", () => { browser = page = stands = opening = null; });
+      const p = await browser.newPage({ viewport: { width: W, height: H } });
+      await p.goto(`${here}/?3d&lite=1&follow=Eyes`, { waitUntil: "commit" });
+      const up = Date.now() + 240_000;
+      while (!(await p.evaluate(() => window.ehBoot?.done).catch(() => false))) { if (Date.now() > up) throw new Error("the town's page did not open"); await sleep(500); }
+      await sleep(1500);
+      await p.keyboard.press("v"); // from watching to walking
+      await sleep(1500);
+      facing = 0; page = p;
+      log(`eyes open after ${round((Date.now() - t) / 1000)} s`);
+    })().catch(async (e) => { log(`could not open: ${String(e.message).split("\n")[0]}`); await close("trouble"); }));
+  }
+  const say = (what) => page.evaluate((m) => window.postMessage(m, "*"), what);
+  /** The page follows a spot, and lets go of it there. */
+  async function stand(x, z) {
+    walking = true;
+    try {
+      const at = spotFor(x, z, facing);
+      spot = at; seenAt = null;
+      await say("eh-follow:Eyes");
+      for (let i = 0; i < 40 && !(seenAt && Math.hypot(seenAt.x - x, seenAt.z - z) < 0.6); i++) await sleep(250);
+      const there = seenAt && Math.hypot(seenAt.x - x, seenAt.z - z) < 0.6;
+      await say("eh-follow:");
+      spot = FAR; // whoever was followed is not in the picture
+      await sleep(3000);
+      await page.keyboard.press("f"); // through their own eyes
+      await sleep(1000);
+      stands = { x, z };
+      log(`stands at ${round(x)}, ${round(z)}${there ? "" : " (not sure)"}`);
+    } finally { walking = false; }
+  }
+  /** Degrees, left is more. */
+  async function turn(by) {
+    turning = true;
+    try {
+      for (let left = by / TURN; Math.abs(left) > 2;) { const k = Math.max(-500, Math.min(500, left)), from = k > 0 ? 730 : 230; await page.mouse.move(from, 400); await page.mouse.down(); await page.mouse.move(from - k, 400, { steps: 8 }); await page.mouse.up(); left -= k; await sleep(150); }
+      facing = (((facing + by) % 360) + 360) % 360;
+      await sleep(400);
+    } finally { turning = false; still = Date.now(); }
+  }
+  /** The body and the eyes in the same place. */
+  async function follow(b) {
+    if (stands && Math.hypot(stands.x - b.x, stands.z - b.z) < 0.5) return;
+    await stand(b.x, b.z);
+    await turn(turnBy(facing, b.yaw + 180)); // a body with yaw 0 looks south
+  }
+  const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, jpeg: s.jpeg });
+
+  async function see(b) {
+    used = Date.now();
+    if (b.again) { const s = shots.get(String(b.again)); return s ? picture(s) : { ok: false, why: "that is too long ago" }; }
+    const me = await look();
+    if (!me || me.asleep) return { ok: false, why: "asleep" };
+    if (!page) { void open(); return { ok: false, why: "waking up" }; }
+    const last = [...shots.values()].at(-1);
+    if (last && Date.now() - last.at < 700) return picture(last);
+    if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (Date.now() - still > STILL_MS) await turn(60); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`)); // nobody stares at one spot all day
+    if (walking || !stands) return { ok: false, why: "on the way" };
+    const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, jpeg: "" };
+    s.jpeg = (await page.screenshot({ type: "jpeg", quality: 85, clip: CLIP, timeout: 10_000 })).toString("base64");
+    s.turning ||= turning;
+    shots.set(s.id, s);
+    if (shots.size > 200) shots.delete(shots.keys().next().value);
+    return picture(s);
+  }
+  async function act(b) {
+    const what = String(b.what ?? "").toLowerCase().trim(), me = await look(), no = (why) => ({ ok: false, why });
+    if (me?.asleep) return no("you're asleep");
+    if (!page || !stands) return no("your eyes aren't open yet");
+    used = Date.now();
+    let by = null;
+    if (/^look at/.test(what) && b.at) {
+      const s = shots.get(String(b.at.picture));
+      if (!s) return no("that was too long ago to find it again");
+      if (Math.hypot(s.position.x - me.x, s.position.z - me.z) > 6) return no("you're somewhere else now");
+      by = turnBy(facing, s.facing - (Number(b.at.x) - 0.5) * VIEW);
+    } else if (/\b(?:look|turn) (?:to the )?left\b/.test(what)) by = 60;
+    else if (/\b(?:look|turn) (?:to the )?right\b/.test(what)) by = -60;
+    else if (/\b(?:look behind|turn around|look back)\b/.test(what)) by = 180;
+    else if (/\blook around\b/.test(what)) by = 120;
+    if (by === null || !Number.isFinite(by)) return no("from here you can only look. Your body goes where your day takes it");
+    await queue(() => turn(by));
+    return { ok: true, did: String(b.what).slice(0, 200) };
+  }
+  async function answer(b) {
+    if (b?.agent !== agent) return null;
+    if (b.op === "see") return see(b);
+    if (b.op === "do") return act(b);
+    const me = await look();
+    if (b.op === "where") return me ? { place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, moving: false, places: [] } : { ok: false };
+    if (b.op === "look") return { sees: me ? [`Your body in town: ${me.doing || "out and about"}.`] : [], can: me && !me.asleep && page ? ["look left", "look right", "turn around"] : [] };
+    return { ok: true };
+  }
+
+  const server = createServer(async (req, res) => {
+    const json = (o, code = 200) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
+    try {
+      const u = new URL(req.url, here);
+      if (req.headers.host !== `127.0.0.1:${port}`) return json({ error: "not here" }, 403);
+      let raw = "";
+      if (req.method === "POST") for await (const d of req) { raw += d; if (raw.length > 64 * 1024) return json({ error: "too long" }, 413); }
+      if (req.method === "POST" && u.pathname === "/world") {
+        if (req.headers.origin) return json({ error: "not for web pages" }, 403);
+        const r = await answer(JSON.parse(raw));
+        return r ? json(r) : json({ error: "nobody by that name here" }, 404);
+      }
+      if (u.pathname === "/api/visitors") { try { const v = JSON.parse(raw); if (typeof v.x === "number" && typeof v.z === "number") seenAt = v; } catch { /* not one */ } return json({ others: [{ sid: "aaaaaaaaaaaa", x: spot.x, y: 0, z: spot.z, h: 0, look: { cap: 0, backpack: 0, skin: 0, pants: 0 }, ai: { name: "Eyes", color: "cyan" } }], n: 2 }); }
+      if (req.method !== "GET" && req.method !== "HEAD") return json({});
+      const r = await fetch(site + u.pathname + u.search, { method: req.method, redirect: "follow" });
+      if (u.pathname === "/live/state.json" && r.ok) { const s = await r.json(); if (s?.crew) delete s.crew[agent]; return json(s); } // nobody sees themselves standing there
+      const head = {};
+      for (const k of ["content-type", "cache-control", "etag", "last-modified", "cross-origin-opener-policy", "cross-origin-embedder-policy"]) if (r.headers.get(k)) head[k] = r.headers.get(k);
+      res.writeHead(r.status, head);
+      if (r.body) await pipeline(Readable.fromWeb(r.body), res); else res.end();
+    } catch (e) { log(`${req.method} ${String(req.url).slice(0, 80)}: ${String(e.message).split("\n")[0]}`); if (!res.headersSent) json({ error: "trouble" }, 502); else res.destroy(); }
+  });
+  const rest = setInterval(async () => { const me = await look(); if (page && (me?.asleep || Date.now() - used > IDLE_MS)) await queue(() => close(me?.asleep ? "asleep" : "nobody is looking")); }, 30_000);
+  return {
+    start: () => new Promise((ok, no) => { server.once("error", no); server.listen(port, "127.0.0.1", ok); }),
+    stop: async () => { clearInterval(rest); await close("stopped"); server.closeAllConnections?.(); await new Promise((ok) => server.close(ok)); },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const flag = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
+  const agent = flag("agent"), port = Number(flag("port", 8130)), chrome = flag("chrome");
+  if (!agent || !/^[a-z0-9_-]+$/i.test(agent)) { console.error("--agent <id> is needed"); process.exit(1); }
+  const lib = createRequire(pathToFileURL(resolve(flag("playwright", import.meta.dirname), "x.js")).href), pw = (() => { try { return lib("playwright-core"); } catch { return lib("playwright"); } })();
+  const args = ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", ...(process.argv.includes("--software") ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : [])];
+  const w = makeWindow({ agent, port, site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
+  await w.start();
+  console.log(`eyes for ${agent} on http://127.0.0.1:${port}/world`);
+  for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => void w.stop().then(() => process.exit(0)));
+}

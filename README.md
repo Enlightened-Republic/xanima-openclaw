@@ -450,6 +450,8 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 - **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
   `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
   this, without a world or a glance model. Their model has to take pictures.
+- **A brain service without schema v38** can't keep what they see. `"keep": "here"` puts it
+  in a small file beside OpenClaw instead. Everything works except being woken by a sight.
 - **What it costs.** A glance is a call to that model with three small pictures, at most
   `perHour` for each agent. The pictures go to whoever runs it.
 
@@ -870,7 +872,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.9.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.10.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

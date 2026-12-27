@@ -10,7 +10,8 @@ import jpeg from "jpeg-js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
-import { Eyes, enlarge, greyOf, pictureType, type SightStore } from "../src/eyes.js";
+import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
+import { bodyOf, spotFor, turnBy } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -123,9 +124,9 @@ describe("what can go wrong", () => {
 
   it("a glance limit an hour, and the eyes stay free after it", async () => {
     answer = () => seen(1);
-    const w = make({}, { perHour: 2 });
+    const w = make({}, { perHour: 2, everySeconds: 0 });
     await done("lim", w, 1); await done("lim", w, 2); await w.e.tick("lim"); await wait(60);
-    expect(glances).toHaveLength(2); expect(w.store.see).toHaveBeenCalledTimes(3);
+    expect(glances).toHaveLength(2); expect(w.store.see).toHaveBeenCalledTimes(3); expect(w.store.see.mock.calls[2]!.at(-1)).toEqual({ lookEvery: 1e9 });
     w.on(3600_001); await done("lim", w, 3); expect(glances).toHaveLength(3);
   });
   it("a model that is out, or talks nonsense, costs them nothing but that glance", async () => {
@@ -153,4 +154,20 @@ it("a brain service is asked the same, in its own words", async () => {
   expect(await s.keep("a", { what: "x" })).toMatchObject({ id: "s" }); expect(await s.find("a", "cart")).toBeNull(); expect(await s.inFront("a")).toEqual({ text: "A cart." });
   out["see"] = { off: true }; expect(await s.see("a", { grey: [] })).toBeNull();
   expect(await remoteWakeStore(async () => ({ text: "unknown action", isError: true })).sight.see("a", { grey: [] })).toBeNull();
+});
+
+it("a brain that can't hold sights yet is never opened: a small file does", () => {
+  const d = mkdtempSync(join(tmpdir(), "xanima-book-")), s = sightsHere(join(d, "eyes")), g = s.see("cade", { grey: new Array(768).fill(0).map((_, i) => (i * 37) % 255) }) as core.Glimpse;
+  expect(g.look).toBe(true); s.keep("cade", { view: g.view, what: "A lamp.", things: [{ what: "a lamp", x: 0.5, y: 0.5 }], picture: "p" });
+  expect(sightsHere(join(d, "eyes")).find("cade", "lamp")).toMatchObject({ picture: "p" });
+  expect(sightsHere(join(d, "eyes")).find("wren", "lamp")).toBeNull();
+});
+
+describe("the window on the town as it is now", () => {
+  it("stands where the body stands, whichever way it looks", () => {
+    expect(bodyOf({ crew: { cade: { x: 53, z: 7.9, yaw: 0, activity: "asleep in the trailer" } } }, "cade")).toEqual({ x: 53, z: 7.9, yaw: 0, doing: "asleep in the trailer", asleep: true });
+    expect(bodyOf({ crew: {} }, "cade")).toBeNull(); expect(bodyOf(null, "cade")).toBeNull();
+    expect(spotFor(10, 10, 0).z).toBeCloseTo(8.6); expect(spotFor(10, 10, 90).x).toBeCloseTo(8.6);
+    expect(turnBy(350, 10)).toBe(20); expect(turnBy(10, 350)).toBe(-20); expect(turnBy(0, 180)).toBe(-180);
+  });
 });

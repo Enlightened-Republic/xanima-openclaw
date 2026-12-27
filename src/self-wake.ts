@@ -388,7 +388,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, r) => core.buildLeftOff(a, configFor(a), r) },
     moves: { list: (a) => core.movesOf(a, configFor(a)), keep: (a, m) => core.keepMove(a, configFor(a), m), used: (a, n) => core.usedMove(a, configFor(a), n) },
-    sight: { see: (a, v) => core.see(a, configFor(a), v), keep: (a, s) => core.keepSight(a, configFor(a), s), find: (a, about) => core.lookFor(a, configFor(a), about), inFront: (a) => core.inFront(a, configFor(a)) },
+    sight: { see: (a, v, o) => core.see(a, configFor(a), v, Date.now(), o), keep: (a, s) => core.keepSight(a, configFor(a), s), find: (a, about) => core.lookFor(a, configFor(a), about), inFront: (a) => core.inFront(a, configFor(a)) },
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
