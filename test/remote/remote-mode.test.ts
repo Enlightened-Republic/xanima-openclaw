@@ -1,4 +1,5 @@
 // Remote brain mode against a REAL sharpwave-server child process.
+import { RemoteBrainClient } from "../../src/remote/client.js";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -200,6 +201,19 @@ describe.skipIf(!HAVE_SERVER)("remote brain mode (real sharpwave-server)", () =>
 });
 
 describe.skipIf(!HAVE_SERVER)("remote brain mode: a brain that is slow is not down", () => {
+  test("a host that stood still does not mistake its own pause for a slow brain", async () => {
+    const svc = await startServer();
+    const c = new RemoteBrainClient({ url: svc.url, token: svc.mint("ow-pause", ["read", "write"]), timeoutMs: 500, agentId: "ow-pause" });
+    try {
+      await c.callTool("brain_status", {});
+      const answer = c.callTool("brain_status", { format: "json" });
+      await new Promise((r) => setImmediate(r));
+      const until = Date.now() + 1500; // the answer arrives while nothing here can read it
+      while (Date.now() < until) { /* the host is busy */ }
+      expect((await answer).isError).toBe(false);
+    } finally { await c.close(); await svc.stop(); }
+  });
+
   test("a late memory search keeps who they are and the connection, and the next turn works", async () => {
     const svc = await startServer(undefined, { brain: { identity: { changesFrom: ["agent_turn", "owner_turn"] } } }), proxy = await startSlowProxy(svc.url);
     svc.writeTokenFile("ow-slow", svc.mint("ow-slow", ["read", "write"]));

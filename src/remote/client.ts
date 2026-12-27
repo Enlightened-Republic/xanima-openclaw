@@ -51,14 +51,33 @@ export type RemoteClientOptions = {
 const BACKOFF_MIN_MS = 2_000;
 const BACKOFF_MAX_MS = 60_000;
 
-function deadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+const TICK_MS = 50;
+
+/** Rejects after `ms` in which this process could have read the answer. A host that stands still for seconds (one busy
+ *  thread) would otherwise wake up, find the time over, and give up on an answer that is already waiting to be read. */
+function deadline<T>(p: Promise<T>, ms: number, what: string, onTimeout?: () => void): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const t = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new RemoteBrainError("unreachable", `${what} timed out after ${ms}ms`)), ms);
-    timer.unref?.();
+    let left = ms;
+    const tick = () => {
+      const step = Math.min(TICK_MS, left);
+      const at = performance.now();
+      timer = setTimeout(() => {
+        // A late tick counts as little more than its own length: the rest was a pause.
+        left -= Math.min(performance.now() - at, step * 2);
+        if (left > 0) return tick();
+        reject(new RemoteBrainError("unreachable", `${what} timed out after ${ms}ms`));
+        onTimeout?.();
+      }, step);
+      timer.unref?.();
+    };
+    tick();
   });
   return Promise.race([p, t]).finally(() => clearTimeout(timer));
 }
+
+/** The MCP client's own time limit counts pauses too, so it only backs up `deadline`. */
+const BACKUP_TIMEOUT_MS = 120_000;
 
 export function classifyError(err: unknown, token?: string): RemoteBrainError {
   if (err instanceof RemoteBrainError) return err;
@@ -113,7 +132,7 @@ export class RemoteBrainClient {
       const client = new Client({ name: "xanima-openclaw", version: this.opts.clientVersion ?? "0" }, { capabilities: {} });
       client.onerror = () => { /* surfaced through the awaited call instead */ };
       try {
-        await deadline(client.connect(transport, { timeout: this.opts.timeoutMs }), this.opts.timeoutMs, "connect");
+        await deadline(client.connect(transport, { timeout: BACKUP_TIMEOUT_MS }), this.opts.timeoutMs, "connect");
       } catch (err) {
         void client.close().catch(() => {});
         throw err;
@@ -168,16 +187,15 @@ export class RemoteBrainClient {
     if (this.inBackoff()) {
       throw new RemoteBrainError("unreachable", `brain service marked down; retrying after backoff (${Math.ceil((this.downUntil - this.now()) / 1000)}s)`);
     }
-    const started = this.now();
+    const late = new AbortController();
     let connected = false;
     try {
       const run = async () => {
         const client = await this.connect();
         connected = true;
-        const remaining = Math.max(50, timeoutMs - (this.now() - started));
-        return client.callTool({ name, arguments: args }, undefined, { timeout: remaining });
+        return client.callTool({ name, arguments: args }, undefined, { timeout: BACKUP_TIMEOUT_MS, signal: late.signal });
       };
-      const res = await deadline(run(), timeoutMs, `brain ${name}`);
+      const res = await deadline(run(), timeoutMs, `brain ${name}`, () => late.abort());
       const content = (res as { content?: Array<{ type: string; text?: string }> }).content ?? [];
       const text = content.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
       this.noteSuccess();
@@ -208,14 +226,10 @@ export class RemoteBrainClient {
     if (this.inBackoff()) {
       throw new RemoteBrainError("unreachable", "brain service marked down; retrying after backoff");
     }
-    const started = this.now();
+    const late = new AbortController();
     try {
-      const run = async () => {
-        const client = await this.connect();
-        const remaining = Math.max(50, this.opts.timeoutMs - (this.now() - started));
-        return client.listTools(undefined, { timeout: remaining });
-      };
-      const res = await deadline(run(), this.opts.timeoutMs, "tools/list");
+      const run = async () => (await this.connect()).listTools(undefined, { timeout: BACKUP_TIMEOUT_MS, signal: late.signal });
+      const res = await deadline(run(), this.opts.timeoutMs, "tools/list", () => late.abort());
       this.cachedTools = new Set(res.tools.map((t) => t.name));
       this.noteSuccess();
       return this.cachedTools;

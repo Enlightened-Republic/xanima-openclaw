@@ -868,7 +868,7 @@ export function registerRemoteMode(
       // carries on in the background when it loses. The service calls below
       // (recall, goals, status footer) run in PARALLEL: sequentially they could
       // take three times remoteTimeoutMs and blow the hook's own timeout
-      // (remoteTimeoutMs + 1s), which fails open: no memory for that turn
+      // (remoteTimeoutMs + 5s), which fails open: no memory for that turn
       // while the calls kept running.
       await Promise.race([
         ensureAgent(agentId),
@@ -961,7 +961,7 @@ export function registerRemoteMode(
       log.warn(logFields({ op: "before_prompt_build", outcome: "error", brainMode: "remote", error: redact(String(err)) }));
       return;
     }
-  }, { priority: 0, timeoutMs: settings.timeoutMs + 1000 });
+  }, { priority: 0, timeoutMs: settings.timeoutMs + 5000 }); // the client's own limit leaves out pauses of the host, so give it room
 
   api.on("message_received", async (event: { content?: string; text?: string; sessionKey?: string; agentId?: string; senderId?: string; from?: string }, hookCtx: { agentId?: string; sessionKey?: string; sessionId?: string; channelId?: string }) => {
     try {
