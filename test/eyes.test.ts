@@ -121,8 +121,8 @@ describe("in the plugin", () => {
     answer = () => seen(4, "A quiet pond.");
     const t = start("labfern", { glance: { url: glanceUrl, model: "small-eyes" } });
     await t.m.fire("gateway_start", {}, {});
-    await until(() => glances.length); await wait(400);
-    expect(await t.front()).toMatch(/A quiet pond/); expect(t.asked).toEqual([]);
+    let front = ""; for (const end = Date.now() + 8000; !/pond/.test(front) && Date.now() < end; await wait(100)) front = await t.front();
+    expect(front).toMatch(/A quiet pond/); expect(t.asked).toEqual([]);
   }, 20_000);
 
   it("they see a picture of their own, and nobody else's files", async () => {
@@ -242,7 +242,7 @@ describe("what a small model says, as they would have seen it", () => {
     expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
   });
   it("the list has nobody who isn't there, and nobody twice", () => {
-    expect(things(["Mila", "character Mila", "person", "blue robot", "Gano", "Gion's Studio", "pixelated tree"].map((what) => ({ what })), s).map((x) => x.what)).toEqual(["Mila", "Gion's Studio", "tree"]);
+    expect(things(["Mila", "character Mila", "person", "blue robot", "a customer", "two kids", "Gano", "Gion's Studio", "pixelated tree"].map((what) => ({ what })), s).map((x) => x.what)).toEqual(["Mila", "Gion's Studio", "tree"]);
   });
   it("nothing there belongs to the model", () => {
     expect(plain("My cabin has a red roof. I see a bench. A sign says 'Ask me'. A lamp by my shop.")).toBe("A cabin has a red roof. A sign says 'Ask me'. A lamp by a shop.");

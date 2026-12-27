@@ -17,7 +17,7 @@ const LISTED = new RegExp(`,\\s*${LOOKS.source.replace(/,\?\\s\*$/, "(,?)\\s*")}
 const OUTSIDE = /\b(?:video[- ]?game|digital|game|cartoon|retro|animated)[- ,\w]{0,20}\b(?:style|art|rendering|world|scene|environment|setting|image|illustration|graphics|aesthetic)\b|\b(?:rendering|rendered|simulation|screenshot|in-game)\b/i;
 /** It is the model that would be talking, and nothing there is its own. */
 const ME = /\b(?:I|me|mine|myself)\b/;
-const PERSON = /\b(?:person|people|persons|man|men|woman|women|boy|boys|girl|girls|someone|somebody|characters?|figures?|pedestrians?|crowd|robots?)\b/i;
+const PERSON = /\b(?:person|people|persons|man|men|woman|women|boy|boys|girl|girls|someone|somebody|characters?|figures?|pedestrians?|crowd|robots?|customers?|employees?|workers?|visitors?|shopkeepers?|guests?|child|children|kids?)\b/i;
 /** "Gion's Studio" and 'TRIPP' on a sign are no people. */
 const says = (n: string) => new RegExp(`(?<!['"\u2018\u201c\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!['\u2019]s\\b|\\w)`);
 /** Small models read a name above a head well, and add people who aren't there. So, when the world knows who lives there: somebody counts by name, and only if they can be in view. */

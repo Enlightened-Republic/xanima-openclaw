@@ -521,16 +521,21 @@ the name `OPENROUTER_API_KEY`, Xanima would use the key for its memory too.) The
     "model": "google/gemini-3.1-flash-lite",
     "tokenEnv": "XANIMA_EYES_KEY", // the name of the variable, not the key
     "extra": {
+      "max_tokens": 500,
       "provider": { "data_collection": "deny" },
-      "response_format": { "type": "json_schema", "json_schema": { "name": "glance", "strict": true, "schema": {
-        "type": "object", "additionalProperties": false, "required": ["see", "things", "stop"],
+      "response_format": { "type": "json_schema", "json_schema": { "name": "glance", "schema": {
+        "type": "object", "required": ["see", "things", "stop"],
         "properties": {
-          "see": { "type": "string" },
-          "things": { "type": "array", "items": {
-            "type": "object", "additionalProperties": false, "required": ["what", "x", "y"],
-            "properties": { "what": { "type": "string" }, "x": { "type": "integer" }, "y": { "type": "integer" } }
+          "see": { "type": "string", "maxLength": 400 },
+          "things": { "type": "array", "maxItems": 8, "items": {
+            "type": "object", "required": ["what", "x", "y"],
+            "properties": {
+              "what": { "type": "string", "maxLength": 80 },
+              "x": { "type": "integer", "minimum": 0, "maximum": 1000 },
+              "y": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
           } },
-          "stop": { "type": "integer" }
+          "stop": { "type": "integer", "minimum": 0, "maximum": 10 }
         }
       } } }
     }
@@ -555,7 +560,8 @@ that always holds.
 **Why this model.** We tried 26 models on 12 scenes of a drawn 3D town, and gave each finalist
 72 answers. This one added a person who wasn't there in none of them, read all 30 names right,
 and took 1.5 seconds in the middle case. It is a small test in one world, so try yours:
-`lab/glance-town.mjs` shows how. A small model on your own computer (`qwen3-vl:2b`) is free and
+`lab/glance-town.mjs` shows how. These are the settings we
+tested, except that `stop` (how much they would stop for it) went no higher than 4 there. A small model on your own computer (`qwen3-vl:2b`) is free and
 keeps the pictures at home, but added people in 6 of 36 answers.
 
 **Where the pictures go.** To OpenRouter, and from there to Google. `"data_collection": "deny"`
