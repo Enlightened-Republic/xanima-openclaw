@@ -75,7 +75,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       await p.keyboard.press("v"); // from watching to walking
       await sleep(1500);
       facing = 0; page = p;
-      log(`eyes open after ${round((Date.now() - t) / 1000)} s`);
+      log(`eyes open after ${round((Date.now() - t) / 1000)} s, drawn by ${(await p.evaluate(() => window.ehLite?.renderer).catch(() => "")) || "an unknown card"}`); // SwiftShader or Basic Render here means the processor does the drawing
     })().catch(async (e) => { log(`could not open: ${String(e.message).split("\n")[0]}`); await close("trouble"); }));
   }
   /** The page says every two seconds or so where it stands. */
