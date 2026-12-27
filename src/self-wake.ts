@@ -329,7 +329,7 @@ export class SelfWaker {
     const act: Act | null = p?.move && typeof p.move === "object" ? { move: p.move as core.MoveInput, ...(because ? { because } : {}) } : what ? { what, ...(because ? { because } : {}) } : null;
     const r = act ? await world.act(agentId, act, `${sessionKey ?? ""}:${callId}`, sessionKey ?? "") : null;
     const scene = await world.scene(agentId);
-    return { text: `${r ? (r.ok ? `Done: ${r.did || what}.` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
+    return { text: `${r ? (r.ok ? `Done: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
   }
 
   /** agent_end: a real turn after an hour of quiet is "<name> is back" for whoever asked to be woken then. */

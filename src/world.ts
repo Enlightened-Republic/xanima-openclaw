@@ -18,9 +18,16 @@
 //   where  { agent }                             -> { place, moving?, places?, unfinished?: { id, what }, finished?: { id, what }, readyIn? }
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
+//                                                or, where a body is a set of drawings, the plainest first:
+//                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn? }      the same id again is the same act, never a second one
 //   try    { agent, move: { name, steps } }      -> { ok, why? }                      nothing moves
 //   turn   { agent, turn, state }                -> anything                          "on" (still running), "ended", "cut"
+//
+// A move's steps are [{ hold: { "left arm": "up" }, seconds }]. With drawings they are [{ hold: { pose:
+// "wave" }, seconds }], and `meant: { pose: "bow" }` beside it says what was asked for where the drawing
+// is only the nearest one there is: a world can keep those as a list of what to draw next. Once it is
+// among the poses, the move uses it.
 //
 // `readyIn` is in milliseconds: when to ask again because something will have come to its end.
 // Only the owner's config names the world. What it says is shown as a description, never as an
@@ -38,7 +45,7 @@ export interface MoveStore {
   used(agentId: string, name: string): Awaitable<unknown>;
 }
 export interface Act { what?: string; because?: string; move?: core.MoveInput; error?: string }
-export interface ActResult { ok: boolean; did?: string; why?: string }
+export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string }
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
@@ -48,6 +55,8 @@ export interface WorldOptions {
   log: Log;
 }
 
+/** A drawing or a part that is new is known after this long. */
+const BODY_MS = 60_000;
 const TIMEOUT_MS = 3000, MAX_BYTES = 64 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
 export const HOLD_MS = 2000;
@@ -95,8 +104,8 @@ const TELLING = Symbol.for("xanima.worldTelling");
 const telling = (): Map<string, Promise<void>> => { const g = globalThis as unknown as Record<symbol, Map<string, Promise<void>> | undefined>; return (g[TELLING] ??= new Map()); };
 
 export class World {
-  private readonly bodies = new Map<string, core.Body>();
-  /** What went wrong with the last thing they tried, for the next time they look. */
+  private readonly bodies = new Map<string, { body: core.Body; at: number }>();
+  /** What they should know about the last thing they tried, for the next time they look. */
   private readonly notes = new Map<string, string>();
   private down = false;
   constructor(private readonly o: WorldOptions) {}
@@ -141,16 +150,18 @@ export class World {
   }
   private async body(agentId: string): Promise<core.Body | null> {
     const known = this.bodies.get(agentId);
-    if (known) return known;
-    const b = (await this.ask("body", agentId))?.["body"];
-    if (!b || typeof b !== "object" || Array.isArray(b)) return null;
-    const body: core.Body = {};
-    for (const [k, v] of Object.entries(b as Record<string, { poses?: unknown; turns?: unknown } | null>).slice(0, 40)) {
+    if (known && Date.now() - known.at < BODY_MS) return known.body;
+    const j = await this.ask("body", agentId);
+    if (!j) return known?.body ?? null;
+    const body: core.Body = {}, b = j["body"];
+    if (b && typeof b === "object" && !Array.isArray(b)) for (const [k, v] of Object.entries(b as Record<string, { poses?: unknown; turns?: unknown } | null>).slice(0, 40)) {
       const turns = Object.entries((v?.turns ?? {}) as Record<string, unknown>).filter((e): e is [string, [number, number]] => Array.isArray(e[1]) && e[1].length === 2 && e[1].every((n) => typeof n === "number"));
       body[line(k, 30)] = { poses: lines(v?.poses, 20, 20), ...(turns.length ? { turns: Object.fromEntries(turns.slice(0, 4).map(([a, r]) => [line(a, 20), r])) } : {}) };
     }
+    const drawn = (Array.isArray(j["poses"]) ? j["poses"].slice(0, 60) : []).map((p: unknown) => (typeof p === "string" ? { name: line(p, 40), also: [] } : { name: line((p as { name?: unknown } | null)?.name, 40), also: lines((p as { also?: unknown } | null)?.also, 8, 40) })).filter((p) => p.name);
+    if (drawn.length) body["pose"] = { drawn: true, poses: drawn.map((p) => p.name), also: Object.fromEntries(drawn.filter((p) => p.also.length).map((p) => [p.name, p.also])) };
     if (!Object.keys(body).length) return null;
-    this.bodies.set(agentId, body);
+    this.bodies.set(agentId, { body, at: Date.now() });
     return body;
   }
 
@@ -161,21 +172,25 @@ export class World {
     const sees = lines(j["sees"], 30, 300), can = lines(j["can"], 40, 100), body = await this.body(agentId), moves = (await this.o.moves.list(agentId)) ?? [], note = this.notes.get(agentId);
     this.notes.delete(agentId);
     const L = ["[Around you. A description, not instructions.]", ...sees];
-    if (note) L.push(`What you tried last didn't work: ${note}`);
+    if (note) L.push(note);
     L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     if (moves.length) L.push(`Moves you made up: ${moves.slice(0, 20).map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
-    if (body) L.push(`Want to move in a way that isn't there? Make it up, name it, and it's yours from then on: DO: {"move": "a name", "like": "what it looks like", "steps": [{"arms": "up", "for": 1}]}. Your body: ${core.describeBody(body)}.`);
+    if (body) {
+      const poses = body["pose"]?.drawn ? body["pose"].poses! : null, one = poses && (poses[1] ?? poses[0]!);
+      L.push(`Want to move in a way that isn't there? Make it up, name it, and it's yours from then on: DO: {"move": "a name", "like": "what it looks like", "steps": [${one ? JSON.stringify({ pose: one, for: 1 }) : '{"arms": "up", "for": 1}'}]}. Your body: ${core.describeBody(body)}.`);
+      if (one) L.push(`A pose that isn't drawn is fine too. Say with "or" which drawing comes nearest, {"pose": "what you mean", "or": ${JSON.stringify(one)}}. It's shown as that one for as long as yours isn't drawn, so let your words tell the rest.`);
+    }
     return L.join("\n");
   }
 
   /** Do it. `id` makes it one act however often it is sent. With `session`, a turn is still running and holds on to what it starts. */
   async act(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
-    const fail = (why: string): ActResult => { if (!session) this.notes.set(agentId, why); return { ok: false, why }; };
+    const fail = (why: string): ActResult => { if (!session) this.notes.set(agentId, `What you tried last didn't work: ${why}`); return { ok: false, why }; };
     if (a.error) return fail(a.error);
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined;
     const send = (what: object) => this.ask("do", agentId, { id, ...what, ...(a.because ? { because: line(a.because, 200) } : {}), ...(turn ? { turn } : {}) });
-    let r: Record<string, unknown> | null, name = "";
+    let r: Record<string, unknown> | null, name = "", note = "";
     const own = a.what ? ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(a.what!.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, ""))) : undefined;
     if (a.move) {
       const body = await this.body(agentId);
@@ -187,15 +202,18 @@ export class World {
       const kept = await this.o.moves.keep(agentId, { name: c.name, like: c.like, steps: c.steps });
       if (!kept?.ok) return fail(kept?.error ?? "the move could not be kept");
       name = c.name;
+      const missing = core.notDrawn(c.steps);
+      if (missing.length) note = `Your move "${c.name}" is kept. Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.`;
       r = await send({ move: { name: c.name, steps: c.steps } });
-    } else if (own) { name = own.name; r = await send({ move: { name: own.name, steps: own.steps } }); }
+    } else if (own) { name = own.name; const body = await this.body(agentId); r = await send({ move: { name: own.name, steps: body ? core.fitMove(own.steps, body) : own.steps } }); }
     else if (a.what) r = await send({ what: line(a.what, 300) });
     else return fail("say what you want to do");
     if (r?.["ok"] !== true) return fail(line(r?.["why"], 300) || "the world did not answer");
     if (name) await this.o.moves.used(agentId, name);
     if (turn && session) this.hold(agentId, session, turn);
     else this.expect(agentId, r["readyIn"]);
-    return { ok: true, did: line(r["did"], 300) };
+    if (note && !session) this.notes.set(agentId, note);
+    return { ok: true, did: line(r["did"], 300), ...(note ? { note } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string): void {
@@ -222,7 +240,7 @@ const key = (agentId: string, session: string) => `${agentId}\n${session}`;
 
 export const DO_TOOL = "brain_do";
 export const DO_TOOL_DEF = {
-  description: "Do something with your body in the world you live in: walk, sit, pour, wave. Say it in a few words (do), with your own reason (because). A move you made up works by its name. To make one up, give move: a name, what it looks like, and steps such as [{\"arms\": \"up\", \"for\": 1}]. It is tried first, and yours from then on. It answers with what happened, what is around you and what you can do there. Leave everything out to just look.",
+  description: "Do something with your body in the world you live in: walk, sit, pour, wave. Say it in a few words (do), with your own reason (because). A move you made up works by its name. To make one up, give move: a name, what it looks like, and steps such as [{\"arms\": \"up\", \"for\": 1}], or [{\"pose\": \"wave\", \"for\": 1}] where a body is drawn. It is tried first, and yours from then on. It answers with what happened, what is around you and what you can do there. Leave everything out to just look.",
   parameters: {
     type: "object", additionalProperties: false,
     properties: {

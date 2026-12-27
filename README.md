@@ -427,6 +427,12 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   {"move": "lamp cheer", "steps": [{"arms": "up", "for": 1}]}`. The world tries it
   first, then it is kept in the brain, and `DO: lamp cheer` is enough from then on.
   A move can only hold body parts, how they are held, and seconds.
+- **Or a row of drawings.** A world whose characters are drawn answers `body` with
+  its poses, `{ "poses": ["standing", "wave", { "name": "arms up", "also": ["cheer"] }] }`,
+  and a move is a row of them: `[{"pose": "arms up", "for": 1}, {"pose": "bow", "or":
+  "wave"}]`. A pose that isn't drawn is shown as the one named in `or`, else the one
+  with the most words in common, else the first. The world gets what was `meant`, so
+  it can list what to draw next. Once it is drawn, the move uses it by itself.
 
 The world answers `POST <url>` with JSON: `where`, `look`, `body`, `do`, `try` and
 `turn`. The questions and answers are at the top of `src/world.ts`, and

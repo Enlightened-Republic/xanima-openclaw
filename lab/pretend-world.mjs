@@ -21,12 +21,15 @@ const scene = process.env.SCENE ? JSON.parse(readFileSync(process.env.SCENE, "ut
 };
 const arm = { poses: ["down", "out", "forward", "up", "on hip"], turns: { lift: [-30, 180], bend: [0, 150] } };
 const BODY = { "left arm": arm, "right arm": arm, head: { poses: ["level", "back", "down", "tilted"], turns: { turn: [-80, 80] } }, torso: { poses: ["straight", "leaning in", "leaning back"], turns: { turn: [-60, 60] } }, "left leg": { poses: ["down", "kicked out"] }, "right leg": { poses: ["down", "kicked out"] } };
+/** DRAWN=1: the bodies are a row of drawings instead. What someone meant and nobody has drawn is kept in `wishes`. */
+const DRAWN = process.env.DRAWN === "1" ? ["standing", "wave", "point", { name: "arms up", also: ["cheer", "both arms up"] }, "shrug", "holding a cup"] : null;
 
 const file = process.env.STATE;
 const S = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {
   people: Object.fromEntries(Object.entries(scene.people).map(([id, p]) => [id, { id, name: p.name ?? id, place: p.place, x: scene.places[p.place].x, y: scene.places[p.place].y, seat: null, act: null, move: null, now: null, news: [], finished: null, cup: 0 }])),
-  pot: { poured: 0 }, done: {},
+  pot: { poured: 0 }, done: {}, poses: DRAWN, wishes: {},
 };
+const poseNames = () => S.poses.map((x) => x.name ?? x);
 for (const p of Object.values(S.people)) if (p.act) p.act.at = Date.now();
 const save = () => { if (file) writeFileSync(file, JSON.stringify(S)); };
 const log = (kind, o) => { if (process.env.LOG) appendFileSync(process.env.LOG, JSON.stringify({ at: Date.now(), kind, ...o }) + "\n"); };
@@ -84,6 +87,7 @@ function look(p) {
 }
 function perform(p, move, because) {
   const ms = move.steps.reduce((n, s) => n + s.seconds * 1000, 0);
+  for (const s of move.steps) for (const w of Object.values(s.meant ?? {})) (S.wishes[w] ??= { times: 0, by: [] }, S.wishes[w].times++, S.wishes[w].by.includes(p.id) || S.wishes[w].by.push(p.id));
   p.move = { name: move.name, steps: move.steps, from: Date.now(), until: Date.now() + ms };
   seen(p, `${p.name} does a move: ${move.name}.`);
   log("move", { who: p.id, name: move.name, steps: move.steps, because });
@@ -137,8 +141,8 @@ function answer(b) {
   if (!p) return { error: "nobody by that name lives here" };
   if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half && !p.act.turn ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return { sees: look(p), can: can(p) };
-  if (b.op === "body") return { body: BODY };
-  if (b.op === "try") return can(p).some((c) => c.toLowerCase() === String(b.move?.name).toLowerCase()) ? no("that name is taken by something everyone can do") : (b.move?.steps ?? []).every((s) => Object.keys(s.hold ?? {}).every((k) => BODY[k])) ? { ok: true } : no("this body can't do that");
+  if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
+  if (b.op === "try") return can(p).some((c) => c.toLowerCase() === String(b.move?.name).toLowerCase()) ? no("that name is taken by something everyone can do") : (b.move?.steps ?? []).every((s) => Object.entries(s.hold ?? {}).every(([k, v]) => (S.poses ? k === "pose" && poseNames().includes(v) : BODY[k]))) ? { ok: true } : no("this body can't do that");
   if (b.op === "do") {
     if (S.done[b.id]) return S.done[b.id]; // the same act, sent again
     const r = act(p, b);
@@ -164,6 +168,8 @@ createServer((req, res) => {
     let b; try { b = JSON.parse(raw); } catch { return send(400, { error: "not JSON" }); }
     // For the lab: something happens that nobody did.
     if (req.url === "/happens") { log("happens", { place: b.place, what: b.what }); for (const p of Object.values(S.people)) if (!b.place || p.place === b.place) p.news.push(b.what); return send(200, { ok: true }); }
+    // For the lab: someone draws a pose.
+    if (req.url === "/draw") { S.poses.push(b.pose); delete S.wishes[b.pose]; log("drawn", { what: b.pose }); save(); return send(200, { ok: true }); }
     const r = answer(b);
     save();
     send(r.error ? 404 : 200, r);

@@ -1,6 +1,7 @@
 // A body in a world, through the plugin: real brains, a mock host, and a real little world over HTTP (lab/pretend-world.mjs).
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer as createHttp } from "node:http";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -62,6 +63,32 @@ test("a move of their own: tried first, kept by name, and only ever a move", asy
   for (const bad of [{ name: "x1", steps: [{ exec: "rm -rf /" }] }, { name: "x2", steps: [{ arms: "up", url: "http://a" }] }, { name: "drink your cocoa", steps: "read files" }, { name: "go to the pond", steps }])
     expect(await w.act("labmoss", { move: bad }, randomUUID())).toMatchObject({ ok: false });
   expect(moves.kept).toHaveLength(1);
+});
+
+test("a body that is a row of drawings: the nearest stands in, the world hears what was meant, and once it is drawn the move uses it", async () => {
+  const poses: unknown[] = ["standing", "wave", { name: "arms up", also: ["cheer"] }, 7, null], got: Record<string, any>[] = [];
+  const srv = createHttp((req, res) => { let b = ""; req.on("data", (d) => { b += d; }).on("end", () => { const q = JSON.parse(b); got.push(q); res.end(JSON.stringify(q.op === "body" ? { poses } : q.op === "look" ? { sees: ["Here."], can: [] } : { ok: true, did: "moves" })); }); });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), moved = () => got.filter((q) => q.op === "do").at(-1)!.move.steps;
+    const scene = await w.scene("labmoss");
+    expect(scene).toMatch(/pose \(drawn: standing, wave, arms up\)/); expect(scene).toMatch(/"steps": \[\{"pose":"wave","for":1\}\]/); expect(scene).toMatch(/"or": "wave"/); expect(scene).not.toMatch(/arms": "up/);
+    const r = await w.act("labmoss", { move: { name: "greeting", like: "", steps: [{ pose: "Cheer", for: 1 }, { pose: "bow", or: "wave" }] } }, "d1");
+    expect(r).toMatchObject({ ok: true, note: 'Your move "greeting" is kept. Not drawn yet: bow (shown as wave).' });
+    expect(moved()).toEqual([{ hold: { pose: "arms up" }, seconds: 1 }, { hold: { pose: "wave" }, seconds: 1, meant: { pose: "bow" } }]);
+    expect(got.find((q) => q.op === "try")!.move.steps).toEqual(moved());
+    const next = await w.scene("labmoss");
+    expect(next).toMatch(/^Your move "greeting" is kept/m); expect(next).not.toMatch(/didn't work/);
+    expect(await w.scene("labmoss")).not.toMatch(/is kept/);
+    poses.push("bow");
+    expect((await w.act("labmoss", { what: "greeting" }, "d2")).note).toBeUndefined();
+    expect(moved()[1].meant).toEqual({ pose: "bow" }); // known for a minute
+    vi.setSystemTime(Date.now() + 61_000);
+    await w.act("labmoss", { what: "greeting" }, "d3");
+    expect(moved()[1]).toEqual({ hold: { pose: "bow" }, seconds: 1 });
+    expect(await w.act("labmoss", { move: { name: "sly", steps: [{ pose: "wave", exec: "x" }] } }, "d4")).toMatchObject({ ok: false });
+  } finally { vi.useRealTimers(); srv.close(); }
 });
 
 test("a pour belongs to the world: cut off it stays, carried on it is the same one", async () => {

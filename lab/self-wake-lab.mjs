@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--only wants|contact|phone|own|together|world|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -65,6 +65,8 @@ const oc = (...a) => [OPENCLAW, "--profile", "xanimalab", ...a];
 // --claude <path>: turns run through Claude Code, as they do for an agent signed in with a Claude plan.
 // It is still the pretend model: a wrapper on this lab's PATH points Claude Code at it, with a made-up key.
 const CLAUDE = flag("--claude");
+/** In the part "world" the bodies are a row of drawings, and one pose is only drawn after someone asked for it. */
+const DRAWN = process.argv.includes("--drawn") ? { DRAWN: "1" } : {};
 if (CLAUDE) {
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", "claude"), `#!/bin/sh\nexport ANTHROPIC_BASE_URL=http://127.0.0.1:${mp} ANTHROPIC_API_KEY=pretend CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec "${CLAUDE}" "$@"\n`, { mode: 0o755 });
@@ -378,10 +380,10 @@ try {
   await stop(model);
   for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   const worldLog = join(root, "world.log"), happened = () => (existsSync(worldLog) ? readFileSync(worldLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []), a0 = asked().length;
-  const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), TOKEN: "lab-world", LOG: worldLog, STATE: join(root, "world.json"), POUR: "9000" });
+  const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), TOKEN: "lab-world", LOG: worldLog, STATE: join(root, "world.json"), POUR: "9000", ...DRAWN });
   const post = (path, body) => fetch(town + path, { method: "POST", headers: { authorization: "Bearer lab-world" }, body: JSON.stringify(body) }).then((r) => r.json());
   await until("the world", 10, () => post("/state", {}).catch(() => null));
-  const evening = (extra = {}) => start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-citizens.mjs"), THINK: "900", ...extra });
+  const evening = (extra = {}) => start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-citizens.mjs"), THINK: "900", ...DRAWN, ...extra });
   const cfg = { enabled: true, unlimited: AGENTS, sameWantHours: 0.003, restMinutes: 0.1, world: { url: town, tokenEnv: "LAB_WORLD" } }, key = { LAB_WORLD: "lab-world" }, lonely = { social: FAST, fun: 0, inspiration: 0, autonomy: 0, competence: 0, relatedness: 0 };
   let from = Date.now();
   const log = (kind, who) => happened().filter((e) => e.at > from && (!kind || e.kind === kind) && (!who || e.who === who)), out = (a) => wakes(a).filter((x) => x.at > from && /^together(-open)?:/.test(x.key));
@@ -419,6 +421,11 @@ try {
   const made = await until("a move", 60, () => log("move", "labmoss")[0]);
   const kept = sql("labmoss", "SELECT name, like_words, uses FROM inner_moves");
   check("one makes up a move nobody gave them, and has it from then on", made?.name === "lamp cheer" && kept.length === 1 && kept[0].uses === 1, `${kept[0]?.name}: ${kept[0]?.like_words}`);
+  if (DRAWN.DRAWN) {
+    const wishes = (await post("/state", {})).wishes;
+    check("a pose nobody has drawn is shown as the nearest, and is on the list of what to draw", made?.steps[0].hold.pose === "arms up" && !made.steps[0].meant && made.steps[1].hold.pose === "wave" && wishes["little bow"]?.by[0] === "labmoss", `${made?.steps.map((s) => (s.meant ? `${s.hold.pose} for "${s.meant.pose}"` : s.hold.pose)).join(", ")}. To draw: ${Object.keys(wishes).join(", ")}`);
+    check("they are told so", !!await until("the note", 30, () => asked().slice(a0).find((c) => c.who === "labmoss" && /Not drawn yet: little bow \(shown as wave\)/.test(c.prompt ?? ""))));
+  }
   check("the other sees it", !!await until("a reaction", 30, () => said("labfern", /What was THAT/)));
   await until("the end", 90, over);
   check("they end it themselves", over() && !!said("labfern", /heading home/));
@@ -429,6 +436,7 @@ try {
   await stop(g); await stop(m);
   cpSync(worldLog, join(root, "evening-1.log"));
 
+  if (DRAWN.DRAWN) await post("/draw", { pose: "little bow" });
   // The next evening: nothing is left but the brains and the world. Then the gateway is killed mid-pour.
   await post("/state", {}); from = Date.now();
   m = evening();
@@ -440,6 +448,7 @@ try {
   await happens("A shooting star goes over.");
   const again = await until("the move again", 60, () => log("move", "labmoss")[0]);
   check("another evening, another run of everything: the move is still theirs, by its name alone", again?.name === "lamp cheer" && sql("labmoss", "SELECT uses FROM inner_moves")[0]?.uses === 2 && !!said("labmoss", /DO: lamp cheer/), said("labmoss", /DO: lamp cheer/)?.answer.replace("\n", " / "));
+  if (DRAWN.DRAWN) check("the pose was drawn since: the same move has it now, and nobody changed the move", again?.steps[1].hold.pose === "little bow" && !again.steps[1].meant && !(await post("/state", {})).wishes["little bow"], again?.steps.map((s) => s.hold.pose).join(", "));
   const pot1 = (await post("/state", {})).pot.poured;
   await until("halfway", 90, async () => { const a = await pouring(); return a?.verb === "pour" && a.done > 0.2; });
   const gone = new Promise((r) => g.on("exit", r)); g.kill("SIGKILL"); await gone;
