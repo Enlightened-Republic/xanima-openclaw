@@ -317,6 +317,33 @@ describe("their own words and moves", () => {
     expect(await w.act("labmoss", { what: "make up a move: tail up" }, "own-3")).toMatchObject({ ok: false, why: expect.stringMatching(/nothing in this body does/) });
     expect(await w.act("labmoss", { what: "forget my rain dance" }, "own-4")).toMatchObject({ ok: true }); expect(moves.kept).toHaveLength(0);
   });
+  test("free wording the world made steps of can be kept by name, and only what this body can do", async () => {
+    const good = [{ hold: { legs: "crouched" }, seconds: 0.5 }, { hold: { legs: "straight", "left arm": { lift: 90 } }, seconds: 1 }], got: Record<string, any>[] = []; let steps: unknown = good;
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); got.push(j); r.end(JSON.stringify(j.op === "body" ? { body: { legs: { poses: ["straight", "crouched"] }, "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } } : j.op === "do" ? { ok: true, did: "moves", ...(j.what?.startsWith("go") ? {} : { move: { steps } }) } : { ok: true })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, moves } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      await w.act("labmoss", { what: "crouch low, reach out" }, "f1"); await w.act("labmoss", { what: "go home" }, "f2"); expect(moves.kept).toHaveLength(0);
+      expect(await w.act("labmoss", { what: "call that storm dance" }, "f3")).toMatchObject({ ok: true });
+      expect(moves.kept[0]).toMatchObject({ name: "storm dance", like: "crouch low, reach out", steps: good });
+      await w.act("labmoss", { what: "do my storm dance" }, "f4"); expect(got.filter((q) => q.op === "do").at(-1)!.move).toEqual({ name: "storm dance", steps: good });
+      for (const bad of [[{ hold: { exec: "rm" }, seconds: 1 }], [{ hold: { legs: "crouched" } }, null], "x", null]) {
+        await w.act("labmoss", { what: "make up a move: left arm up" }, randomUUID()); steps = bad;
+        expect(await w.act("labmoss", { what: "wiggle" }, randomUUID())).toMatchObject({ ok: true });
+        await w.act("labmoss", { what: "call that oops" }, randomUUID()); expect(moves.kept.map((m) => m.name)).toEqual(["storm dance"]);
+      }
+    } finally { srv.close(); }
+  });
+  test("the same on a body of drawings: what was meant is kept, for when it is drawn", async () => {
+    const step = { hold: { pose: "wave" }, seconds: 1, meant: { pose: "deep bow" } };
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); r.end(JSON.stringify(j.op === "body" ? { poses: ["standing", "wave"] } : { ok: true, did: "moves", ...(j.op === "do" ? { move: { steps: [step] } } : {}) })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, moves } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      await w.act("labmoss", { what: "bow very low" }, "g1"); await w.act("labmoss", { what: "call that my thanks" }, "g2");
+      expect(moves.kept[0]).toMatchObject({ name: "thanks", steps: [step] });
+    } finally { srv.close(); }
+  });
   test("just moving, and a name afterwards", async () => {
     const { w, moves } = world();
     expect(await w.act("labmoss", { what: "make up a move: left arm up for 0.2 seconds" }, "own-5")).toMatchObject({ ok: true, note: expect.stringMatching(/call that/) }); expect(moves.kept).toHaveLength(0);

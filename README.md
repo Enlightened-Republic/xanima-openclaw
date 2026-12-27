@@ -453,6 +453,8 @@ one's key.
   do: `DO: make up a dance called rain dance: arms up, then spin, then all of it again`.
   The world tries it first, then it is kept in the brain, and `DO: rain dance` is enough
   from then on. Without a name it is done once, and `DO: call that rain dance` keeps it.
+  That works after free wording too (`DO: crouch low, spin twice`) when the world adds
+  the steps it made of it to its answer.
   `DO: forget my rain dance` lets it go. For exact angles there is also
   `{"move": "lamp cheer", "steps": [{"left arm": {"lift": 90}, "for": 1}]}`.
   A move can only hold body parts, how they are held, and seconds.

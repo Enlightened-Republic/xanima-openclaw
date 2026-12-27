@@ -36,6 +36,8 @@
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn? }      the same id again is the same act, never a second one
+//                                                When the world made steps out of free wording ("crouch low, spin twice"), it
+//                                                may add `move: { steps }`, so "call that storm dance" can keep them.
 //   try    { agent, move: { name, steps } }      -> { ok, why? }                      nothing moves
 //   turn   { agent, turn, state }                -> anything                          "on" (still running), "ended", "cut"
 //
@@ -173,7 +175,7 @@ export class World {
   private readonly bodies = new Map<string, { body: core.Body; at: number }>();
   /** What they should know about the last thing they tried, for the next time they look. */
   private readonly notes = new Map<string, string>();
-  /** A move they did without a name, until they name it or do another. Gone after a restart. */
+  /** A move they did without a name, in steps of their own or in the world's, until they name it or do another. Gone after a restart. */
   private readonly nameless = new Map<string, { like: string; steps: core.MoveStep[] }>();
   private down = false;
   constructor(private readonly o: WorldOptions) {}
@@ -362,7 +364,7 @@ export class World {
       const r = await this.send(agentId, { move: { name: c.name, steps: c.steps } }, id, because, turn);
       if (!r.ok) return fail(r.why);
       if (nameless) this.nameless.set(agentId, { like: c.like, steps: c.steps });
-      else { await this.learn(agentId, { id, what: c.name, ok: true }); await this.o.moves.used(agentId, c.name); }
+      else { this.nameless.delete(agentId); await this.learn(agentId, { id, what: c.name, ok: true }); await this.o.moves.used(agentId, c.name); }
       await this.o.intent.keep(agentId, null);
       held(r);
       if (note && !session) this.notes.set(agentId, note);
@@ -426,15 +428,31 @@ export class World {
   /** One thing in the world: a move of theirs by its name, or whatever the world makes of the words. */
   private async one(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
     const own = ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(what.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, "")));
-    if (!own) return this.send(agentId, { what: line(what, core.MAX_ACT) }, id, because, turn);
+    if (!own) {
+      const r = await this.send(agentId, { what: line(what, core.MAX_ACT) }, id, because, turn);
+      if (r.ok && r.steps !== undefined) await this.sawSteps(agentId, what, r.steps);
+      return r;
+    }
     const body = await this.body(agentId), steps = body ? core.fitMove(own.steps, body) : own.steps;
     const r = await this.send(agentId, { move: { name: own.name, steps } }, id, because, turn);
-    if (r.ok) await this.o.moves.used(agentId, own.name);
+    if (r.ok) { this.nameless.delete(agentId); await this.o.moves.used(agentId, own.name); }
     return { ...r, ms: steps.reduce((n, s) => n + s.seconds * 1000, 0) };
+  }
+  /** The world says which steps it made of their words. Checked like any move. What can't be kept is not kept, and then "that" is nothing older either. */
+  private async sawSteps(agentId: string, what: string, raw: unknown): Promise<void> {
+    this.nameless.delete(agentId);
+    const body = await this.body(agentId);
+    if (!body || !Array.isArray(raw)) return;
+    const steps = raw.map((s: { hold?: unknown; seconds?: unknown; meant?: unknown } | null) => {
+      const hold = s?.hold && typeof s.hold === "object" ? s.hold : {}, meant = s?.meant && typeof s.meant === "object" ? Object.values(s.meant)[0] : undefined, shown = Object.values(hold)[0];
+      return { ...hold, ...(typeof meant === "string" ? { [Object.keys(hold)[0]!]: meant, or: shown } : {}), for: s?.seconds };
+    });
+    const c = core.checkMove({ name: "something new", like: what, steps }, body);
+    if (c.ok) this.nameless.set(agentId, { like: c.like, steps: c.steps });
   }
   private async send(agentId: string, what: object, id: string, because?: string, turn?: string): Promise<Did> {
     const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"];
-    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], 300), why: line(r?.["why"], 300) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}) };
+    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], 300), why: line(r?.["why"], 300) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string): void {
@@ -460,7 +478,7 @@ export class World {
 /** Two things this body can do, as an example in its own words. */
 const wordsFor = (body: core.Body): string => Object.entries(body).flatMap(([part, p]) => (p.poses?.length ? [`${part} ${p.poses[0]}`] : [])).slice(0, 2).join(", then ") || "...";
 /** What the world made of one step. `silent`: it did not answer at all. `ms`: how long a move takes. */
-type Did = { ok: boolean; silent: boolean; did: string; why: string; readyIn?: number; ms?: number };
+type Did = { ok: boolean; silent: boolean; did: string; why: string; readyIn?: number; ms?: number; /** The steps it made of free wording, unchecked. */ steps?: unknown };
 /** The plan without what was only about the step it is at. */
 const rest = ({ id, acts, at, because, tell }: core.Intent): core.Intent => ({ id, acts, at, ...(because ? { because } : {}), ...(tell ? { tell } : {}) });
 const next = (it: core.Intent): core.Intent => (it.at < it.acts.length - 1 ? { ...rest(it), at: it.at + 1 } : { ...rest(it), end: { id: core.intentStep(it), ok: true } });
