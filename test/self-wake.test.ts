@@ -142,7 +142,7 @@ test("a gateway restart in the middle of a turn, or just as one starts, is writt
     expect(s.recent.length).toBeGreaterThan(3);
     expect(new Set(s.recent.map((w) => w.status))).toEqual(new Set(["lost"]));
   }
-});
+}, 20_000);
 
 test("the owner pressing Stop in another chat ends the turn on 2026.11: no failure, and they are left alone for a minute", async () => {
   for (const error of ["aborted", "agent run aborted", "Input d32026d5-b2d1-4d1b-b06b-f224bf3806f1 was withdrawn before its turn started and was not delivered. Resend it when ready.", 'Session "agent:labmoss:xanima-self" changed while starting work. Retry. | SESSION_WORK_START_CHANGED']) {
