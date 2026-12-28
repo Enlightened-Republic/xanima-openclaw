@@ -12,6 +12,8 @@ export interface Resident {
   who: string;
   /** What they can do there, in the world's own words, for what it doesn't list every time: "bake a loaf for <name>". */
   ways?: string[];
+  /** What they know by heart, and what would be odd to have to look up: when they open, what their cat is called. Read at every start. */
+  knows?: string[];
 }
 export interface ResidentsConfig {
   /** A folder of its own, with one brain for each resident. */
@@ -25,6 +27,7 @@ export interface ResidentsConfig {
     keyEnv?: string;
     /** Or a file with nothing but the key in it. Read at every question, so a new key needs no restart. */
     keyFile?: string;
+    /** For one answer, with what the model thinks before it. Too few, and they stop in the middle of a sentence. */
     maxTokens: number;
     /** The most times a day one resident may ask the model, and all of them together. What is asked while they sleep counts too. */
     perResidentPerDay: number;
@@ -63,8 +66,8 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
   const residents = (Array.isArray(c["residents"]) ? c["residents"] : []).map((x: unknown, i): Resident => {
     const r = obj(x), id = need(r["id"], `residents[${i}].id`);
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error(`residents[${i}].id can only have small letters, digits, "-" and "_"`);
-    const ways = (Array.isArray(r["ways"]) ? r["ways"] : []).map(str).filter(Boolean).slice(0, 40);
-    return { id, name: str(r["name"]) || id, who: need(r["who"], `residents[${i}].who`), ...(ways.length ? { ways } : {}) };
+    const lines = (v: unknown) => (Array.isArray(v) ? v : []).map(str).filter(Boolean).slice(0, 40), ways = lines(r["ways"]), knows = lines(r["knows"]);
+    return { id, name: str(r["name"]) || id, who: need(r["who"], `residents[${i}].who`), ...(ways.length ? { ways } : {}), ...(knows.length ? { knows } : {}) };
   });
   if (!residents.length) throw new Error("residents is empty");
   if (new Set(residents.map((r) => r.id)).size < residents.length) throw new Error("two residents have the same id");
@@ -76,7 +79,7 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
     world: { url: link(w["url"], "world.url"), ...(tokenFile ? { tokenFile: path(tokenFile) } : {}), ...(tokenEnv ? { tokenEnv } : {}) },
     model: {
       url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}), ...(str(m["keyFile"]) ? { keyFile: path(str(m["keyFile"])) } : {}),
-      maxTokens: count(m["maxTokens"], 500, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
+      maxTokens: count(m["maxTokens"], 1200, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
     },
     residents, ...(str(c["owner"]) ? { owner: str(c["owner"]).slice(0, 40) } : {}),
     pulseSeconds: Math.max(1, count(c["pulseSeconds"], 3, "pulseSeconds")),

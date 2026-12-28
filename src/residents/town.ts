@@ -82,9 +82,10 @@ export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, stra
   const mine = (o: Obj) => strangers || o["visitor"] !== true;
   const heard = sorted(where, me).filter((x) => x.to !== "no").map((x) => known(plain(x.h["id"], 80) && idOf !== key ? { ...x.h, id: idOf(x.h).slice(-100) } : x.h)).filter(mine), all = wants(where), senses = obj(where["senses"]);
   const waits = all.map((w) => known({ ...whose(where, w), id: `waiting-${idOf(w)}`.slice(-100), says: isOffer(w) ? `(without a word: ${wish(w)})` : `${wish(w)}, please` })).filter(mine);
+  const near = withNames(where);
   // What is held out is told by `signs`, with what to do about it: once is enough.
-  const rest = all.some(isOffer) ? { senses: { ...senses, waiting: list(senses["waiting"]).filter((w) => !all.includes(w) || !isOffer(w)) } } : {};
-  return heard.length || waits.length || where["heard"] ? { ...where, ...rest, heard: [...waits, ...heard] } : where;
+  const rest = near || all.some(isOffer) ? { senses: { ...senses, ...(near ? { near } : {}), ...(!all.some(isOffer) ? {} : { waiting: list(senses["waiting"]).filter((w) => !all.includes(w) || !isOffer(w)) }) } } : {};
+  return heard.length || waits.length || near || where["heard"] ? { ...where, ...rest, ...(heard.length || waits.length || where["heard"] ? { heard: [...waits, ...heard] } : {}) } : where;
 }
 
 /** Somebody holds something out to them: how to take it, and how not to. */
@@ -94,6 +95,27 @@ export function offers(where: Obj | null): Array<{ from: string; what: string; t
 /** "say no to Ann" is only words, and the hand stays out. "refuse Ann" is what they mean. */
 export function refusing(said: string, held: ReadonlyArray<{ from: string }>): string {
   return said.replace(/^([ \t>*_`]*DO:)(.*)$/gim, (_l, d: string, act: string) => d + held.reduce((a, o) => a.replace(new RegExp(`(^|[\\s,])say no to ${o.from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s*(?:$|[.,;*]))`, "gi"), (_m, p: string) => `${p}refuse ${o.from}`), act));
+}
+
+const called = (o: Obj) => { const n = plain(o["from"], 40); return n && o["visitor"] === true && o["owner"] !== true ? `${n}, a visitor` : n; };
+/** A visitor stands there without a name, and has just spoken with one. Left like that, they would be two: the one who speaks, and somebody nobody knows. */
+function withNames(where: Obj): Obj[] | null {
+  const near = obj(where["senses"])["near"];
+  if (!Array.isArray(near)) return null;
+  const all = near.slice(0, 20).map(obj), there = new Set(all.map((p) => letters(plain(p["name"], 40)))), spoke = [...list(where["heard"]), ...wants(where).map((w) => whose(where, w))].filter((o) => o["visitor"] === true && plain(o["from"], 40) && !there.has(letters(plain(o["from"], 40))));
+  const names = [...new Set(spoke.reverse().map(called))], blank = all.filter((p) => p["visitor"] === true && !plain(p["name"], 40)), sure = blank.length === 1 && names.length === 1;
+  return all.map((p) => { const name = blank.includes(p) ? names.shift() : undefined; return name ? { ...(sure ? p : { visitor: true }), name } : p; });
+}
+
+/** Who said what, for as long as it can still turn up in what they see. */
+export type Said = Array<{ says: string; who: string }>;
+export function whoSaid(where: Obj | null, before: Said = []): Said {
+  const now = list(where?.["heard"]).filter((h) => h["visitor"] === true && plain(h["from"], 40)).map((h) => ({ says: letters(plain(h["says"], 2000)), who: called(h) })).filter((x) => x.says);
+  return [...before.filter((b) => !now.some((n) => n.says === b.says)), ...now].slice(-30);
+}
+/** "a visitor's words" in what they see are somebody's they have just heard: said with the name, it is one person and not two. */
+export function withVoices(text: string, said: Said): string {
+  return text.replace(/\ba visitor's words "([^"\n]*)"/g, (all, w: string) => { const k = letters(w), one = k ? said.findLast((x) => x.says === k || (k.length > 20 && x.says.startsWith(k))) : undefined; return one ? `the words of ${one.who}: "${w}"` : all; });
 }
 
 /** What the town had them say to the last thing that was said to them, when they took too long. */

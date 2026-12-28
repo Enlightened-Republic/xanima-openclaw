@@ -721,6 +721,8 @@ file and a key of their own. They have no shell, files, browser or messages.
 model, and `innerLife` takes the settings under "Self-waking".
 
 - `who` is read once, on their first day. After that they are who they have become.
+- `knows` is a list of short sentences they know by heart: when they open, what their cat is called. `ways` is what they can do there, in the
+  world's words. Both are read at every start, so they can change.
 - What someone says to them face to face wakes them at once, when the world sends `heard` (top of `src/world.ts`).
 - Every question to the model is counted before it is asked, in `model-today.json` in `dataDir`, so a restart doesn't start the day over.
   When the share is used up or the model can't be reached, they rest and go on later.

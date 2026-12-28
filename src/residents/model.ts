@@ -53,14 +53,14 @@ export class Model {
         body: JSON.stringify({ max_tokens: this.o.maxTokens, ...this.o.extra, model: this.o.name, messages, ...(tools.length ? { tools } : {}) }),
       });
       if (!r.ok) throw new Error(`it answered ${r.status}`);
-      const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown; tool_calls?: unknown } }>; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } };
+      const j = (await r.json()) as { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown; tool_calls?: unknown } }>; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } };
       const m = j.choices?.[0]?.message;
       if (!m) throw new Error("there is no answer in what it sent");
       const s = this.spent;
       s.in += j.usage?.prompt_tokens ?? 0; s.cached += j.usage?.prompt_tokens_details?.cached_tokens ?? 0; s.out += j.usage?.completion_tokens ?? 0;
       this.save();
       this.fails = 0;
-      this.log.info?.(`[xanima] ${JSON.stringify({ agentId: who, op: "residents.model", outcome: "ok", ms: Date.now() - began, in: j.usage?.prompt_tokens, cached: j.usage?.prompt_tokens_details?.cached_tokens, out: j.usage?.completion_tokens })}`);
+      this.log.info?.(`[xanima] ${JSON.stringify({ agentId: who, op: "residents.model", outcome: "ok", ms: Date.now() - began, in: j.usage?.prompt_tokens, cached: j.usage?.prompt_tokens_details?.cached_tokens, out: j.usage?.completion_tokens, ...(j.choices![0]!.finish_reason === "length" ? { cut: true } : {}) })}`);
       const calls = (Array.isArray(m.tool_calls) ? (m.tool_calls as Array<Partial<ToolCall>>) : []).flatMap((c): ToolCall[] => (typeof c?.id === "string" && typeof c.function?.name === "string" ? [{ id: c.id, type: "function", function: { name: c.function.name, arguments: String(c.function.arguments ?? "") } }] : []));
       return { text: typeof m.content === "string" ? m.content.trim() : "", calls };
     } catch (err) {
