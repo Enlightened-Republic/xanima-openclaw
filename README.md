@@ -586,6 +586,7 @@ start with, and what they cost.
   aren't there. A world can say who can be in view (`who`) and who lives there (`names`). Then
   only somebody the model recognised by name counts. A world without names over heads says how
   many `strangers` can be in view, 0 too. Then a friend is recognised when it can be nobody else.
+  With `people`, whose face is where in the picture, a friend is recognised in a group too.
   Words such as "pixelated" are left out.
 - **Another model** is only settings: `url` (chat completions), `model`, `extra`, and `tokenEnv`,
   the name of the variable with the key. When it fails or refuses, that

@@ -36,7 +36,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import * as core from "xanima-core";
-import { PROMPT, plain, says, things as listed } from "./glance-words.js";
+import { type Company, PROMPT, plain, says, things as listed } from "./glance-words.js";
 import type { World } from "./world.js";
 
 type Awaitable<T> = T | Promise<T>;
@@ -257,7 +257,7 @@ export class Eyes {
   }
   private warn(e: Eye, agentId: string, err: unknown): void { if (e.failed++ % 100 === 0) this.o.log.warn(`[xanima] ${JSON.stringify({ agentId, op: "self_wake.eyes", outcome: "error", error: String(err instanceof Error ? err.message : err).slice(0, 120) })}`); }
 
-  private async look(agentId: string, e: Eye, frames: string[], s: { id: string; place?: string; who?: string[]; names?: string[]; strangers?: number }, g: core.Glimpse, f: Front): Promise<void> {
+  private async look(agentId: string, e: Eye, frames: string[], s: { id: string; place?: string } & Company, g: core.Glimpse, f: Front): Promise<void> {
     const m = this.glance();
     if (!m) return;
     try {

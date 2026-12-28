@@ -209,13 +209,15 @@ try {
   /** Without the ones a change of settings cut off: those come again a minute later. */
   const called = (a) => wakes(a).filter((x) => x.at > from && x.status !== "lost"), done = (a) => called(a).filter((x) => x.status !== "started"), mark = async () => { await until("quiet", 20, () => AGENTS.every((a) => wakes(a).every((x) => x.status !== "started"))); from = Date.now(); };
   const opened = async (who, chat) => (await tell("/seen")).seen.filter((s) => s.who === who && s.chat === chat).length;
+  /** The service reads its settings when it starts, so a change means a new one. The gateway takes them as it runs. */
+  const change = async (c) => { if (SERVICE) await serve(c.plugins.entries.xanima.config.innerLife); await settle(g, c); };
   g = await gateway(contact(false), { LAB_PHONE: "lab-phone", TOWN: town }, null);
   await mark();
   await tell("/send", { chat: "c1", members: AGENTS, from: "labfern" });
   await sleep(4000);
   check("contact off: a text wakes nobody, and the phones are never asked", AGENTS.every((a) => !called(a).length) && (await tell("/seen")).asked === 0);
 
-  await settle(g, config(contact(true), null));
+  await change(config(contact(true), null));
   const got = await until("the text", 100, async () => done("labmoss").length && await opened("labmoss", "c1"));
   await sleep(4000);
   check("one citizen texts the other, who wakes with no heartbeat and opens it themselves, once", !!got && called("labmoss").length === 1 && !called("labfern").length, `woke for: ${called("labmoss").map((x) => `${x.reason} (${x.status}${x.error ? `: ${x.error}` : ""})`).join(", ")}`);
@@ -245,7 +247,7 @@ try {
   await sleep(4000);
   check("twenty @s from a visitor wake them three times and no more", called("labfern").length === 3 && !called("labmoss").length, `${called("labfern").length} wakes`);
 
-  await settle(g, config(contact(true, { dailyMax: 1000 }), null));
+  await change(config(contact(true, { dailyMax: 1000 }), null));
   await mark();
   await tell("/chatty", { on: true });
   await tell("/send", { chat: "c2", members: AGENTS, from: "labfern" });
@@ -253,7 +255,7 @@ try {
   for (let same = 0; same < 6;) { await sleep(2000); const now = (await tell("/seen")).chats.c2; same = now === size ? same + 1 : 0; size = now; }
   check("two who are not unlimited and always write back: the chat takes a breather", size >= LIMIT * 2 - 1 && size <= LIMIT * 2 + 1, `${size} texts, then quiet (each may get ${LIMIT} an hour in this lab)`);
 
-  await settle(g, config(contact(true), null));
+  await change(config(contact(true), null));
   await tell("/send", { chat: "c4", members: AGENTS, from: "labfern" });
   const long = async () => (await tell("/seen")).chats.c4;
   await until("a long talk", 60, async () => await long() > LIMIT * 4);
