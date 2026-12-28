@@ -93,12 +93,12 @@ export class Minds implements SubagentRuntime {
   private async think(who: Resident, session: string, message: string): Promise<string> {
     const cfg = this.o.configFor(who.id), cut = message.indexOf(SCENE), woke = (cut < 0 ? message : message.slice(0, cut)).trim();
     const to = [...woke.matchAll(/^(?:A visitor called )?(.{1,40}) says to you: "/gm)].at(-1)?.[1];
-    const past = this.recent.get(session) ?? [], [world, seen] = await Promise.all([this.o.where(who.id), this.o.asSaid(who.id)]), before = to ? answeredFor(seen, woke) : "";
+    const past = this.recent.get(session) ?? [], [world, seen] = await Promise.all([this.o.where(who.id), this.o.asSaid(who.id)]), before = to ? answeredFor(seen, woke, who.name) : "";
     // In the order of the plugin: what they just know, then what this brings to mind.
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });
     outsideWords().front(session, known);
     const about = signs(seen, who.name, this.o.owner);
-    if (/^(?:You overhear|Waiting for you)/m.test(about)) outsideWords().note(session, about);
+    if (/^(?:You overhear|Waiting for you|Right in front of you)/m.test(about)) outsideWords().note(session, about);
     // Who they are stands at the top already, without the note about an owner: they have none.
     const header = (await core.buildSelfModelHeader(who.id, { ...cfg, injectionCategories: { ...cfg.injectionCategories, identity: false } } as core.BrainConfig, this.o.log)).split("\n").filter((l) => !/^\[(?:Xanima|neuro)\]/.test(l)).join("\n").trim();
     const recall = await core.buildRecallContext(who.id, message.slice(0, 1500), session, cfg);
@@ -118,7 +118,7 @@ export class Minds implements SubagentRuntime {
     }
     if (to) said = outLoud(said, to);
     // They took so long that the world had their body say something. Two answers would be odd, so they go on from the first.
-    const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke) : "";
+    const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke, who.name) : "";
     if (meanwhile) try { said = outLoud((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `Nobody heard that. ${alreadySaid(to!, meanwhile)}` }])).text, to!); } catch { said = splitAct(said).words; } // better nothing than twice
     // Not the owner's words, whoever spoke: nobody owns what happens to them.
     core.appendEpisode(who.id, session, "user", woke.slice(0, 2000), undefined, { owner: false });

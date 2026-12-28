@@ -38,13 +38,13 @@ export class Residents {
     this.cfg = { ...core.DEFAULT_CONFIG, innerLife: { ...o.innerLife, selfWake: { ...(o.innerLife["selfWake"] as object), world: o.world } } } as core.BrainConfig;
     const configFor = () => this.cfg, store = localWakeStore(configFor), ids = o.residents.map((r) => r.id);
     this.model = new Model(o.model, o.dataDir, log);
-    this.world = new World({ live: () => o.world, fit: (w, a) => { this.shop(a, shopOf(w)); return fitted(w); }, forgets: true, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
+    this.world = new World({ live: () => o.world, fit: (w, a) => { this.shop(a, shopOf(w)); return fitted(w, this.nameOf(a)); }, forgets: true, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
     this.minds = new Minds({
       residents: o.residents, ...(o.owner ? { owner: o.owner } : {}), configFor, model: this.model, log, where: (a) => this.world.where(a), asSaid: (a) => this.world.asSaid(a), thinking: (a) => this.world.thinking(a),
       started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),
     });
     this.waker = new SelfWaker({
-      agents: () => ids, nameOf: (a) => o.residents.find((r) => r.id === a)?.name, isOn: (a) => !this.stopped && Date.now() >= (this.away.get(a) ?? 0) && this.model.ready(a), log, world: this.world, runtime: () => this.minds,
+      agents: () => ids, nameOf: (a) => this.nameOf(a), isOn: (a) => !this.stopped && Date.now() >= (this.away.get(a) ?? 0) && this.model.ready(a), log, world: this.world, runtime: () => this.minds,
       host: { id: `residents:${o.dataDir}`.slice(0, 200), run: randomUUID() }, pulseMs: o.pulseSeconds * 1000,
       // Without a body in the world there is nothing to wake up to. Whoever runs it may have switched them off: look again in a moment.
       store: { ...store, claim: (a, busy, where) => { if (where.world) return store.claim(a, busy, where); this.away.set(a, Date.now() + AWAY_MS); return null; } },
@@ -64,6 +64,7 @@ export class Residents {
       .then((n) => this.log.info(`[xanima] ${JSON.stringify({ agentId: id, op: "residents.shop", outcome: n ? "ok" : "refused" })}`))
       .catch((err: unknown) => this.log.warn(`[xanima] ${JSON.stringify({ agentId: id, op: "residents.shop", outcome: "error", error: String(err).slice(0, 200) })}`));
   }
+  private nameOf(id: string): string | undefined { return this.o.residents.find((r) => r.id === id)?.name; }
   private readonly shops = new Map<string, string>();
 
   /** First day for whoever is new. Throws when a brain in that folder is somebody else's. */

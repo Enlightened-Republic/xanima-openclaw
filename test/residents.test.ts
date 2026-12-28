@@ -240,6 +240,42 @@ test("what is only overheard wakes nobody, and is there when they are up", async
   expect(last(asked[0]!)).not.toContain('Ann says to you');
 });
 
+describe("a greeting the town didn't count as theirs", () => {
+  const hi = { id: "h1", says: "hi", from: "Rose", fromId: "visitor", visitor: true, toYou: false }, two = [{ name: "Rose", visitor: true }, { name: "Ann" }];
+  const woken = (h: object, near: object[] | undefined = two) => (fitted({ heard: [h].flat(), senses: near ? { near } : {} }, "Pip")["heard"] as Array<{ id: string }>).map((x) => x.id);
+  it.each<[string, object, object[] | undefined, string[]]>([
+    ["from the owner", { ...hi, owner: true }, two, ["h1"]],
+    ["with their name in it", { ...hi, says: "oh hi pip!" }, two, ["h1"]],
+    ["from a neighbour who says their name", { ...hi, visitor: false, says: "That's Pip's oven." }, two, ["h1"]],
+    ["from a visitor, with nobody else there", hi, two.slice(0, 1), ["h1"]],
+    ["from a visitor nobody lists", hi, [], ["h1"]],
+    ["from a stranger among others", hi, two, []],
+    ["with a name that only starts like theirs", { ...hi, says: "nice pipes" }, two, []],
+    ["from a neighbour talking to themselves", { ...hi, visitor: false }, two.slice(0, 1), []],
+    ["where the town doesn't say who is there", hi, undefined, []],
+    ["of their own", { ...hi, from: "Pip", visitor: false, says: "I'm Pip" }, two, []],
+    ["that goes on from one to them", [{ ...hi, id: "h0", says: "hey Pip" }, hi], two, ["h0", "h1"]] as never,
+  ])("%s", (_n, h, near, ids) => { expect(woken(h, near)).toEqual(ids); });
+});
+
+test("the owner says a plain hi, and holds out a hand: both wake them, and an answer comes", async () => {
+  answer = (_w, b) => (last(b).includes("handshake") ? "DO: go to the bench" : 'DO: say to Zed: "Hi yourself."');
+  await live({ ...quietLife, owner: "Olive" });
+  const owner = { from: "Rose", fromId: "visitor", visitor: true, owner: true };
+  await townSays({ heard: [{ id: "h1", says: "hi", ...owner, toYou: false }], senses: { near: [{ name: "Rose", visitor: true }, { name: "Ann" }] } });
+  await until(() => asked.length === 1, 3000);
+  expect(last(asked[0]!)).toContain('Rose says to you: "hi"');
+  expect(last(asked[0]!)).toContain("What Rose said last may be for you or for somebody else.");
+  await townSays({ senses: { waiting: [{ id: "s1", what: "handshake", ...owner }, { id: "t1", what: "text", n: 2, from: "Ann" }] } });
+  await until(() => asked.length === 2, 3000);
+  expect(last(asked[1]!)).toContain('Rose says to you: "(without a word: handshake)"');
+  expect(last(asked[1]!)).toContain('Right in front of you, waiting for what you do: Rose, "handshake".');
+  expect(last(asked[1]!)).not.toContain("Ann says to you");
+  await until(() => log().some((l) => l.kind === "starts"));
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(asked).toHaveLength(2);
+}, 15_000);
+
 test("a customer wakes them once, and what they do about it reaches the world", async () => {
   answer = () => "Coming up.\nDO: go to the bench";
   await live({ ...quietLife, residents: [{ id: "pip", name: "Pip", who: "A baker.", ways: ["bake a loaf for <name>"] }] });
