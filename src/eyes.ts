@@ -157,7 +157,7 @@ export function enlarge(png: Buffer): { data: Buffer; w: number; h: number; time
 }
 
 type Told = { at: number; what: string; grey: number[]; who: string };
-type Front = { at: number; view: string | null; grey: number[]; who: string };
+type Front = { at: number; view: string | null; grey: number[]; /** Who can be in view, and how many they don't know. */ who: string; strangers: number };
 const words = (t: string) => new Set(t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3));
 /** Two ways to say much the same. */
 export const alike = (a: string, b: string): boolean => { const x = words(a), y = words(b), n = [...x].filter((w) => y.has(w)).length; return n >= 0.6 * Math.min(x.size, y.size); };
@@ -167,7 +167,7 @@ export function differs(a: number[], b: number[]): number {
   return a.filter((v, i) => Math.abs(v - b[i]! - d) > 14).length / a.length;
 }
 
-type Eye = { busy: boolean; /** How many people they don't know could be in view a moment ago. */ strangers?: number; ticking?: Promise<void>; /** The world gave no picture in time when they last opened. */ slow?: boolean; glancing: boolean; closedUntil: number; /** Awake at least until then: they were in a turn. */ up?: number; frames: string[]; glances: number[]; /** Those of them that a turn asked for. */ turns: number[]; /** What may be spent on looking about, and since when it counts. */ left?: number; leftAt: number; /** Until when a turn wants fresh words. */ owed: number; /** When each view was last put into words, and how it looked then. */ told: Map<string, Told>; /** The last picture. */ front?: Front; /** What they saw lately, oldest first. */ seen: Told[]; /** Turns going on, by session. */ inTurn: Map<string, { last: number; n: number; since: number; /** Seen, but there was no way to say it yet. */ held?: { text: string; at: number; knew: number } }>; /** For each session, up to when it was told what they saw. */ knows: Map<string, number>; /** When each one near them was last there. */ met: Map<string, number>; news: boolean; looking?: Promise<void>; again?: { view: string; at: number }; saw?: { id: string; what: string; picture?: string; at: number }; lastId?: string; failed: number };
+type Eye = { busy: boolean; ticking?: Promise<void>; /** The world gave no picture in time when they last opened. */ slow?: boolean; glancing: boolean; closedUntil: number; /** Awake at least until then: they were in a turn. */ up?: number; frames: string[]; glances: number[]; /** Those of them that a turn asked for. */ turns: number[]; /** What may be spent on looking about, and since when it counts. */ left?: number; leftAt: number; /** Until when a turn wants fresh words. */ owed: number; /** When each view was last put into words, and how it looked then. */ told: Map<string, Told>; /** The last picture. */ front?: Front; /** What they saw lately, oldest first. */ seen: Told[]; /** Turns going on, by session. */ inTurn: Map<string, { last: number; n: number; since: number; /** Seen, but there was no way to say it yet. */ held?: { text: string; at: number; knew: number } }>; /** For each session, up to when it was told what they saw. */ knows: Map<string, number>; /** When each one near them was last there. */ met: Map<string, number>; news: boolean; looking?: Promise<void>; again?: { view: string; at: number }; saw?: { id: string; what: string; picture?: string; at: number }; lastId?: string; failed: number };
 const EYES = Symbol.for("xanima.eyes");
 /** One pair of eyes for each agent in the whole process, however often the plugin is registered. */
 const shared = (): { of: Map<string, Eye>; timer: NodeJS.Timeout | null; owner: unknown } => { const g = globalThis as unknown as Record<symbol, ReturnType<typeof shared> | undefined>; return (g[EYES] ??= { of: new Map(), timer: null, owner: null }); };
@@ -233,12 +233,11 @@ export class Eyes {
       e.frames = [...e.frames, s.jpeg].slice(-3); e.lastId = s.id;
       for (const k of ["glances", "turns"] as const) e[k] = e[k].filter((t) => this.now() - t < DAY_MS);
       for (const n of s.who ?? []) { if (this.now() - (e.met.get(n) ?? -Infinity) > AGAIN_SPARSE_MS) e.news = true; e.met.set(n, this.now()); }
-      if ((s.strangers ?? 0) > (e.strangers ?? 0)) e.news = true; // one more than a moment ago
-      e.strangers = s.strangers ?? 0;
+      if ((s.strangers ?? 0) > (e.front?.strangers ?? 0)) e.news = true; // one more than a moment ago
       const owed = this.now() < e.owed, every = Math.min(owed ? 3 : Infinity, Math.max(0, this.config()?.everySeconds ?? 5)), day = Math.max(0, this.config()?.perDay ?? Infinity), last = e.glances.at(-1), no = e.glancing || e.glances.filter((t) => this.now() - t < 3600_000).length >= Math.max(0, this.config()?.perHour ?? 240) || e.glances.length >= day || (last !== undefined && this.now() - last < every * 1000), { left, most } = this.room(e, day), wait = no || (!owed && left < 1);
       // While they can't glance, what they see stays new to them.
       const g = await this.store.see(agentId, { grey, ...(s.place ? { place: s.place } : {}), moving: s.moving, blocked: s.blocked }, { lookEvery: wait ? 1e9 : every });
-      if (g) e.front = { at: this.now(), view: g.view, grey, who: [...(s.who ?? [])].sort().join() };
+      if (g) e.front = { at: this.now(), view: g.view, grey, who: [...(s.who ?? []), ...(s.strangers ? [`+${s.strangers}`] : [])].sort().join(), strangers: s.strangers ?? 0 };
       if (!g || no) return;
       const again = !!e.again && e.again.view === g.view && this.now() >= e.again.at, ago = this.now() - ((g.view && e.told.get(g.view)?.at) || -Infinity), holds = !!this.holds(e); // a glance that failed is tried again, while they are still there
       const turn = owed && !!g.view && !holds, known = g.view ? e.told.get(g.view) : undefined, busy = !!g.view && !s.moving && !e.again && (known ? this.other(known, e.front!) && (e.inTurn.size > 0 || (left >= most / 2 && ago >= LATELY_MS)) : e.inTurn.size > 0); // whatever is different counts: at once in a turn, and between turns while there are plenty

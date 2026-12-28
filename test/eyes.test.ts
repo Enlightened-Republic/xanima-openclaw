@@ -77,7 +77,7 @@ describe("someone who thinks is awake", () => {
   it("a first picture that takes seconds is still what the turn starts with", async () => {
     answer = () => seen(1, "A gate stands open at the end of a lane."); let n = 0;
     const grey = Buffer.alloc(768, 90).toString("base64"), store = { see: () => ({ look: true, view: "v1" }), inFront: () => null, keep: async () => ({ id: "s1" }) };
-    const world = { on: true, has: () => true, see: async () => { await wait(n++ ? 50 : 2800); return { id: `p${n}`, jpeg: "eA==", grey, moving: false, blocked: false }; } };
+    const world = { has: () => true, see: async () => { await wait(n++ ? 50 : 2800); return { id: `p${n}`, jpeg: "eA==", grey, moving: false, blocked: false }; } };
     const e = new Eyes({ live: () => ({ glance: { url: glanceUrl, model: "m" } }), agents: () => ["lane"], isOn: () => true, world, store, log: { warn() {}, info() {} }, nudge() {} } as never);
     void e.tick("lane"); await wait(200); // it was already being drawn when the turn came
     expect(await e.before("lane")).toMatch(/before your eyes right now[^]*A gate stands open/);

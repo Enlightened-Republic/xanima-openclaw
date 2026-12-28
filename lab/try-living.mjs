@@ -108,7 +108,7 @@ const mind = await listen(async (q, r) => {
   // Counted before it is sent too: about three characters a token at the least.
   if (model.calls >= MAX_CALLS || (MODEL && model.in + model.open + most > MAX_IN)) { model.refused++; return void r.writeHead(400, { "content-type": "application/json" }).end('{"error":{"message":"the trial is over","type":"invalid_request_error"}}'); }
   model.calls++;
-  if (b.messages.some((m) => m.role === "user" && words(m).includes("with your own eyes"))) eyes.told++; // not in the tools: brain_look says it too
+  if (b.messages.some((m) => m.role === "user" && /with your own eyes|before your eyes|your eyes are open/i.test(words(m)))) eyes.told++; // not in the tools: brain_look says it too
   sizes.push({ all: plain.length, base: JSON.stringify(b.tools ?? []).length + b.messages.filter((m) => m.role === "system").reduce((n, m) => n + words(m).length, 0) });
   if (!MODEL) {
     r.writeHead(200, { "content-type": "text/event-stream" });

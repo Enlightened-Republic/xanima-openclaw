@@ -22,7 +22,7 @@ createServer((req, res) => {
   let raw = "", claude = null, shown = 0, read = "";
   if (req.url.startsWith("/hang")) { const q = new URL(req.url, "http://x").searchParams; hang[q.get("who")] = Number(q.get("secs")); return res.end("ok"); }
   req.on("data", (d) => { raw += d; }).on("end", async () => {
-    const whole = raw; // as it was sent, before it is put in one shape below
+    const wire = raw; // as it was sent, before it is put in one shape below
     const sent = raw; // Claude Code can put what OpenClaw adds to a turn somewhere else than in the message
     // The same few lines through Claude Code: `claude` with ANTHROPIC_BASE_URL set to this server.
     if (req.url.includes("/v1/messages") && !req.url.includes("count_tokens")) {
@@ -41,11 +41,11 @@ createServer((req, res) => {
     const body = JSON.parse(raw), all = body.messages.map(text).join("\n"), asked = body.messages.filter((m) => m.role === "user").map(text).filter((t) => !t.startsWith("OpenClaw runtime context")); // that part can quote an older, interrupted wake
     const now = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant" && !m.tool_calls?.length) + 1).filter((m) => m.role === "user").map(text); // this turn only
     const who = /ws[\\/]+(labmoss|labfern)/.exec(all)?.[1] ?? "labmoss"; // whose workspace: both names can come up in a talk
-    const away = all.includes("You are on a visit. It is a place apart"), spied = !!process.env.SPY && whole.includes(process.env.SPY);
-    if (away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "visitor", tools: (body.tools ?? []).map((t) => t.function.name), all: whole }) + "\n");
+    const away = all.includes("You are on a visit. It is a place apart"), spied = !!process.env.SPY && wire.includes(process.env.SPY);
+    if (away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "visitor", tools: (body.tools ?? []).map((t) => t.function.name), all: wire }) + "\n");
     const aside = !away && claude && !claude.length; // OpenClaw asks for a title or a recap on the side
     if (aside && spied) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "aside", spied }) + "\n");
-    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), ...(/Nobody reads that line/.test(all) ? { hint: true } : {}), ...(/leave it out and use brain_do/.test(sent) ? { web: true } : {}), ...(/After your last answer here you did this/.test(sent) ? { told: true } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(whole)?.[0], front: [...(read || all).matchAll(/\[(?:This is before your eyes right now|Your eyes are open)[^\]]*\]\n[^\n]*(?:\nBefore that you saw:(?:\n- [^\n]*)+)?/g)].at(-1)?.[0], noticed: [...(read || all).matchAll(/Before your eyes now[^\]]*\]/g)].map((x) => x[0]), own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
+    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), ...(/Nobody reads that line/.test(all) ? { hint: true } : {}), ...(/leave it out and use brain_do/.test(sent) ? { web: true } : {}), ...(/After your last answer here you did this/.test(sent) ? { told: true } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(wire)?.[0], front: [...(read || all).matchAll(/\[(?:This is before your eyes right now|Your eyes are open)[^\]]*\]\n[^\n]*(?:\nBefore that you saw:(?:\n- [^\n]*)+)?/g)].at(-1)?.[0], noticed: [...(read || all).matchAll(/Before your eyes now[^\]]*\]/g)].map((x) => x[0]), own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
     if (!aside && process.env.THINK) await new Promise((r) => setTimeout(r, Number(process.env.THINK)));
