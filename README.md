@@ -669,6 +669,12 @@ each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
+**Try a real world with a made-up agent.** Before a real agent goes there, `lab/try-world.mjs` asks the
+world everything this plugin will ask it: `XANIMA_TRY_KEY=... node lab/try-world.mjs --url <address> --agent
+<made-up agent> --other <another agent>`. It says what is missing, whether the key opens only its own agent,
+and whether strangers' words are marked. It needs no OpenClaw, brain or model, and does nothing in the world unless `--act` says
+what. What the world says is kept out of its output unless you add `--show`.
+
 ### Where an agent's memories came from
 
 What an agent saves in a turn in which it read other people's words is marked `source_type: "tool"`
