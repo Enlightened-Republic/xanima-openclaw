@@ -22,6 +22,7 @@
 // `who` (names of everyone who can be in view, better one too many) and `names` (everyone who lives there)
 // may come with it. Small models add people who aren't there; with these, only somebody they recognised by
 // name counts, and nobody remembers a meeting that never was. An agent is never told these names.
+// `strangers` is how many more can be in view whose names they don't know: that many stay in, without a name.
 // `grey` (base64, 32 x 24 bytes, light 0 to 255) saves the gateway from opening each jpeg.
 // `ok: false` means there is nothing to see now, asleep for example. What stands on a sign was
 // written by somebody: it reaches an agent as something they saw, never as an instruction.
@@ -145,7 +146,7 @@ export function enlarge(png: Buffer): { data: Buffer; w: number; h: number; time
   return { data: PNG.sync.write(b), w, h, times };
 }
 
-type Eye = { busy: boolean; glancing: boolean; closedUntil: number; /** Awake at least until then: they were in a turn. */ up?: number; frames: string[]; glances: number[]; /** Those of them that a turn asked for. */ turns: number[]; /** What may be spent on looking about, and since when it counts. */ left?: number; leftAt: number; /** Until when a turn wants fresh words. */ owed: number; /** When each view was last put into words. */ told: Map<string, number>; /** When each one near them was last there. */ met: Map<string, number>; news: boolean; looking?: Promise<void>; again?: { view: string; at: number }; saw?: { id: string; what: string; picture?: string; at: number }; lastId?: string; failed: number };
+type Eye = { busy: boolean; /** How many people they don't know could be in view a moment ago. */ strangers?: number; glancing: boolean; closedUntil: number; /** Awake at least until then: they were in a turn. */ up?: number; frames: string[]; glances: number[]; /** Those of them that a turn asked for. */ turns: number[]; /** What may be spent on looking about, and since when it counts. */ left?: number; leftAt: number; /** Until when a turn wants fresh words. */ owed: number; /** When each view was last put into words. */ told: Map<string, number>; /** When each one near them was last there. */ met: Map<string, number>; news: boolean; looking?: Promise<void>; again?: { view: string; at: number }; saw?: { id: string; what: string; picture?: string; at: number }; lastId?: string; failed: number };
 const EYES = Symbol.for("xanima.eyes");
 /** One pair of eyes for each agent in the whole process, however often the plugin is registered. */
 const shared = (): { of: Map<string, Eye>; timer: NodeJS.Timeout | null; owner: unknown } => { const g = globalThis as unknown as Record<symbol, ReturnType<typeof shared> | undefined>; return (g[EYES] ??= { of: new Map(), timer: null, owner: null }); };
@@ -200,6 +201,8 @@ export class Eyes {
       e.frames = [...e.frames, s.jpeg].slice(-3); e.lastId = s.id;
       for (const k of ["glances", "turns"] as const) e[k] = e[k].filter((t) => this.now() - t < DAY_MS);
       for (const n of s.who ?? []) { if (this.now() - (e.met.get(n) ?? -Infinity) > AGAIN_SPARSE_MS) e.news = true; e.met.set(n, this.now()); }
+      if ((s.strangers ?? 0) > (e.strangers ?? 0)) e.news = true; // one more than a moment ago
+      e.strangers = s.strangers ?? 0;
       const every = Math.max(0, this.config()?.everySeconds ?? 5), day = Math.max(0, this.config()?.perDay ?? Infinity), last = e.glances.at(-1), no = e.glancing || e.glances.filter((t) => this.now() - t < 3600_000).length >= Math.max(0, this.config()?.perHour ?? 240) || e.glances.length >= day || (last !== undefined && this.now() - last < every * 1000), owed = this.now() < e.owed, { left, most } = this.room(e, day), wait = no || (!owed && left < 1);
       // While they can't glance, what they see stays new to them.
       const g = await this.store.see(agentId, { grey, ...(s.place ? { place: s.place } : {}), moving: s.moving, blocked: s.blocked }, { lookEvery: wait ? 1e9 : every });
@@ -219,7 +222,7 @@ export class Eyes {
   }
   private warn(e: Eye, agentId: string, err: unknown): void { if (e.failed++ % 100 === 0) this.o.log.warn(`[xanima] ${JSON.stringify({ agentId, op: "self_wake.eyes", outcome: "error", error: String(err instanceof Error ? err.message : err).slice(0, 120) })}`); }
 
-  private async look(agentId: string, e: Eye, frames: string[], s: { id: string; place?: string; who?: string[]; names?: string[] }, g: core.Glimpse): Promise<void> {
+  private async look(agentId: string, e: Eye, frames: string[], s: { id: string; place?: string; who?: string[]; names?: string[]; strangers?: number }, g: core.Glimpse): Promise<void> {
     const m = this.glance();
     if (!m) return;
     try {

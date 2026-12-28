@@ -276,6 +276,13 @@ describe("what a small model says, as they would have seen it", () => {
     expect(plain("A shop with a red door. Gano is inside.", s)).toBe("A shop with a red door.");
     expect(plain("Mila stands by the door while another figure walks away. A bench.", s)).toBe("A bench. Mila is there."); // Mila was there; the other one wasn't
     expect(plain("A person stands on the stage. A lamp.", { who: [], names: s.names })).toBe("A lamp.");
+    // Strangers: as many as can be there, without a name, and still nobody who isn't.
+    const one = { who: ["Mila"], names: ["Mila", "Gano"], strangers: 1 }, three = { ...one, strangers: 3 };
+    expect(plain("A man in a red coat waits by the door. A lamp.", one)).toBe("A man in a red coat waits by the door. A lamp.");
+    expect(plain("Mila talks to a woman. A lamp.", one)).toBe("Mila talks to a woman. A lamp.");
+    for (const t of ["Two people sit on a bench. A lamp.", "Several people walk by. A lamp.", "People walk by. A lamp.", "A crowd gathers. A lamp.", "Gano talks to a man. A lamp."]) expect(plain(t, one)).toBe("A lamp.");
+    expect(plain("Three people sit on a bench. A lamp.", three)).toBe("Three people sit on a bench. A lamp."); expect(plain("Four tall people sit there. A lamp.", three)).toBe("A lamp.");
+    expect(things([{ what: "a man in a coat", x: 0.2, y: 0.5 }, { what: "Gano", x: 0.7, y: 0.5 }], one).map((x) => x.what)).toEqual(["a man in a coat"]);
     expect(plain("Gano's house has a sign that says 'Tripp'.", s)).toBe("Gano's house has a sign that says 'Tripp'.");
   });
   it("a world that doesn't know who is there changes nothing about people", () => {
