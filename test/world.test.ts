@@ -277,7 +277,7 @@ describe("how to act", () => {
     expect(full(await read("s1"))).toBe(true);
     await w.act("labfern", { move: { name: "hop", steps: [{ arms: "up", for: 0.2 }] } }, randomUUID());
     const after = await read("s1"); expect(full(after)).toBe(true); expect(after).toMatch(/Moves you made up: hop/);
-    expect(await read("s1")).toMatch(/moves you made up are as before: hop\./);
+    expect(await read("s1")).toMatch(/as before\. Moves you made up: hop\./);
   });
 });
 
