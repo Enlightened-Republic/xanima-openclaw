@@ -387,7 +387,7 @@ export class World {
     }
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     for (const [mark, w] of marks) L.push(`${mark} stands for ${quoted(w)}.`);
-    if (brief) L.push(`Your body${names.length ? " and the moves you made up are" : " is"} as before${names.length ? `: ${names.map((m) => m.name).join("; ")}` : ""}.`);
+    if (brief) L.push(`Your body is as before.${names.length ? ` Moves you made up: ${names.map((m) => m.name).join("; ")}.` : ""}`);
     else if (moves.length) L.push(`Moves you made up: ${names.map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
     if (body && !brief) {
       const poses = body["pose"]?.drawn ? body["pose"].poses! : null, one = poses && (poses[1] ?? poses[0]!);
