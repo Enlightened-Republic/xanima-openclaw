@@ -7,11 +7,16 @@ it.each([["plain", base], ["id", { ...base, id: "offer12" }], ["owner", { ...bas
   expect(a["id"]).toBe(b["id"]); expect(a["visitor"]).toBe("owner" in o ? undefined : true);
 });
 it("a new one is new", () => { const w = new Waits(); expect(ids(w, [{ ...base, id: "offer12" }])[0]!["id"]).not.toBe(ids(w, [{ ...base, id: "offer13" }])[0]!["id"]); });
-it("the same words and numbers after a restart of the town are new, a gap of a moment isn't", () => {
-  let t = 1e12; const w = new Waits(() => t), h = { heard: [{ id: "1", says: "hi", from: "Rose", visitor: true, toYou: true }] };
-  const id = () => ids(w, [], h)[0]!["id"]; const a = id(); t += 3000; expect(id()).toBe(a);
-  t += 3000; ids(w, []); t += 3000; expect(id()).toBe(a);
-  t += 200_000; ids(w, []); t += 3000; expect(id()).not.toBe(a);
-  expect(ids(w, [], { heard: [{ ...h.heard[0], says: "bye" }] })[0]!["id"]).not.toBe(id());
+it("after a quick restart the same numbers are new", () => {
+  const w = new Waits(), hi = { id: "h1", says: "hi", from: "Rose", visitor: true, toYou: true }, offer = { ...base, id: "offer1" };
+  const heard = (ago: number) => ids(w, [], { heard: [{ ...hi, ago }] })[0]!["id"], a = heard(2);
+  expect(heard(5)).toBe(a); // the same word, a moment later
+  expect(heard(1)).not.toBe(a); // said after it, with the same number
+  const o = ids(w, [offer])[0]!["id"];
+  w.idOf({ ok: true }); // an answer that says nothing about it
+  expect(ids(w, [offer])[0]!["id"]).toBe(o);
+  expect(ids(w, [{ ...offer, from: "Ann" }])[0]!["id"]).not.toBe(o);
+  ids(w, []); // one look at a town that is back
+  expect(ids(w, [offer])[0]!["id"]).not.toBe(o);
 });
 it("numbers that start over after the town restarts", () => { const a = ids(new Waits(() => 1), [{ ...base, id: "offer1" }])[0]!["id"]; expect(ids(new Waits(), [{ ...base, id: "offer1" }])[0]!["id"]).not.toBe(a); });

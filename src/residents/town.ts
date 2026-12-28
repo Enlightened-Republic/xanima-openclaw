@@ -46,23 +46,24 @@ const BESIDE_M = 2;
 const whose = (where: Obj, w: Obj): Obj => (isOffer(w) && w["owner"] === undefined && list(where["heard"]).some((h) => h["owner"] === true && plain(h["from"], 40) === plain(w["from"], 40)) ? { ...w, owner: true } : w);
 
 /** Gives what is said and wanted an id of our own, one and the same for as long as it's there. A town that starts again may count from
-    one again, and then "offer1" would be something they were told long ago. What has no id is new as soon as it has been away. */
+    one again, and then "offer1" would be something they were told long ago. So what has been away is new, and so is what was said later than before. */
 export class Waits {
-  private there = new Map<string, { id: string; at: number; named: boolean }>();
+  private there = new Map<string, { id: string; ago: number }>();
+  private n = 0;
   constructor(private readonly now: () => number = Date.now) {}
   idOf(where: Obj): (w: Obj) => string {
-    const at = this.now(), waits = where["senses"] ? wants(where) : null, seen = new Set<string>(); // without `senses` it says nothing about who is still there
-    for (const w of [...(waits ?? []), ...list(where["heard"]).filter((h) => plain(h["id"], 80))]) {
-      const k = key(w), was = this.there.get(k);
-      seen.add(k);
-      this.there.set(k, { id: was?.id ?? `${k}-${at.toString(36)}`, at, named: !!plain(w["id"], 80) });
+    if (where["senses"] || where["heard"]) { // an answer without both says nothing about who is still there
+      const there = new Map<string, { id: string; ago: number }>();
+      for (const w of [...wants(where), ...list(where["heard"]).filter((h) => plain(h["id"], 80))]) {
+        const k = key(w), was = this.there.get(k), ago = typeof w["ago"] === "number" ? w["ago"] : 0;
+        there.set(k, { id: was && ago >= was.ago ? was.id : `${k}-${this.now().toString(36)}${(this.n++).toString(36)}`, ago });
+      }
+      this.there = there;
     }
-    for (const [k, t] of this.there) if (!seen.has(k) && (t.named ? at - t.at > GONE_MS : waits)) this.there.delete(k);
     return (w) => this.there.get(key(w))?.id ?? key(w);
   }
 }
-const GONE_MS = 20_000;
-const key = (w: Obj) => (plain(w["id"], 80) ? `${plain(w["what"] ?? w["says"], 60)}-${plain(w["id"], 80)}` : "") || `${plain(w["what"], 40)}-${plain(w["fromId"], 40)}-${plain(w["from"], 40)}`;
+const key = (w: Obj) => [w["what"] ?? w["says"], w["id"], w["fromId"], w["from"]].map((x) => plain(x, 24)).join("-");
 
 /** Everything within earshot: is it for them, maybe, or not? `me` is their name. */
 function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "maybe" | "no" }> {
