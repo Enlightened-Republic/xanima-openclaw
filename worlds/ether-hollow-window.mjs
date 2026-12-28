@@ -40,7 +40,7 @@ const VIEW = 75; // degrees from the left of a picture to the right
 const BACK = 1.4; // how far behind someone it follows
 const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000, UP_MS = 5 * 60_000, REST_MS = 60_000, FRESH_MS = 12 * 3600_000;
 const MISSES = 3, STUCK_MS = 120_000, PAUSES = [0, 1, 2, 5, 10, 20, 30].map((m) => m * 60_000), WELL_MS = 10 * 60_000;
-const CLOSE = 2, APART = 3; // metres: too close to see, and where the eyes go then
+const CLOSE = 2, APART = 4.5; // metres: too close to see, and where the eyes go then. From there the whole of them is in the picture
 const FAR = { x: 590, z: 590 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const round = (n) => Math.round(n * 10) / 10;
@@ -55,14 +55,23 @@ export function bodyOf(state, agent) {
 /** Where the page has to follow someone to, for the eyes to end up at x, z while they look along `facing` (degrees, 0 = north, left is more). */
 export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Math.PI) / 180), z: z - BACK * Math.cos((facing * Math.PI) / 180) });
 /** Where the eyes go for a body at b. The town puts everyone who comes to one place on the same spot, so with
- *  company that close they step back and look at them. */
+ *  company that close they step out to the street (south, the side that has room: behind a body is often a wall)
+ *  and look at them. */
 export function eyesFor(state, agent, b) {
   const by = Object.entries(state?.crew ?? {}).filter(([id, c]) => id !== agent && typeof c?.x === "number" && typeof c?.z === "number" && Math.hypot(c.x - b.x, c.z - b.z) < CLOSE);
   const own = b.yaw + 180; // a body with yaw 0 looks south
   if (!by.length) return { x: b.x, z: b.z, facing: own, by: "" };
-  const x = by.reduce((n, [, c]) => n + c.x, 0) / by.length, z = by.reduce((n, [, c]) => n + c.z, 0) / by.length, dx = x - b.x, dz = z - b.z;
-  const facing = Math.hypot(dx, dz) < 0.7 ? own : (Math.atan2(-dx, -dz) * 180) / Math.PI, a = (facing * Math.PI) / 180;
-  return { x: x + APART * Math.sin(a), z: z + APART * Math.cos(a), facing, by: by.map(([id]) => id).sort().join() };
+  const x = by.reduce((n, [, c]) => n + c.x, 0) / by.length, z = by.reduce((n, [, c]) => n + c.z, 0) / by.length;
+  return { x, z: z + APART, facing: 0, by: by.map(([id]) => id).sort().join() };
+}
+/** Words with which the town's page draws somebody at work, or asleep. It leaves those where they are. */
+const AT_IT = /asleep|sleeping|hammer|sawing|scaffold|construction|on site|roller|rolling paint|framing|laying planks|paint|sketch|mixing|writ|draft|record|cutting|adjusting|laying down|tuning|testing|wiring|mapping|news desk|plotting|staging|fixing|naming|coding|building|editing|mix a|chasing a/i;
+/** The town as this window shows it: without the one whose eyes these are, and with everybody where they really are.
+ *  Every open page sends people who are at nothing special on walks of its own, up to 46 m and for minutes, different
+ *  in each browser. For the page "working" is somebody who stays, and "on the way" keeps it from drawing them at a desk. */
+export function townFor(state, agent) {
+  const crew = Object.entries(state?.crew ?? {}).filter(([id]) => id !== agent).map(([id, c]) => [id, c && !AT_IT.test(c.activity ?? "") ? { ...c, activity: `on the way, working: ${c.activity ?? ""}` } : c]);
+  return state?.crew ? { ...state, crew: Object.fromEntries(crew) } : state;
 }
 /** Who can be in view from x, z along `facing`: a good deal wider than the picture, because the snapshot is late and people walk about. */
 export function whoIn(state, agent, { x, z }, facing) {
@@ -282,7 +291,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       if (req.method !== "GET" && req.method !== "HEAD") return json({});
       if (u.pathname === sounds) return json({ error: "eyes only" }, 404); // the town without its sounds, which are most of its weight
       const r = await fetch(site + u.pathname + u.search, { method: req.method, redirect: "follow" });
-      if (u.pathname === "/live/state.json" && r.ok) { const s = await r.json(); if (s?.crew) delete s.crew[agent]; return json(s); } // nobody sees themselves standing there
+      if (u.pathname === "/live/state.json" && r.ok) return json(townFor(await r.json(), agent)); // nobody sees themselves standing there
       if (u.pathname === "/" && r.ok && req.method === "GET") { const html = await r.text(); const m = /EH_PHONE = \{[^}]*audio: '([\w.]+\.pck)'/.exec(html); sounds = m ? `/${m[1]}` : ""; res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end(html); }
       const head = {};
       for (const k of ["content-type", "cache-control", "etag", "last-modified", "cross-origin-opener-policy", "cross-origin-embedder-policy"]) if (r.headers.get(k)) head[k] = r.headers.get(k);

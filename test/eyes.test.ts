@@ -13,7 +13,7 @@ import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
 import { plain, things } from "../src/glance-words.js";
-import { bodyOf, eyesFor, makeWindow, spotFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
+import { bodyOf, eyesFor, makeWindow, spotFor, townFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -325,13 +325,19 @@ describe("the window on the town as it is now", () => {
       expect(await see()).toMatchObject({ ok: false, why: "waking up" }); expect(opened).toBe(1);
     } finally { await w.stop(); site.close(); }
   });
-  it("company on the same spot is looked at from a step back", () => {
+  it("company on the same spot is looked at from the street", () => {
     const b = { x: 53.2, z: 7.8, yaw: 0 }, at = (crew: object) => eyesFor({ crew: { cade: b, ...crew } }, "cade", b);
     expect(at({ wren: { x: 50, z: 7.8 } })).toEqual({ x: 53.2, z: 7.8, facing: 180, by: "" });
-    const same = at({ wren: { x: 53.2, z: 7.9 } }); // as good as the same spot: the way the body looks, from 3 m
-    expect(same.facing).toBe(180); expect(same.x).toBeCloseTo(53.2); expect(same.z).toBeCloseTo(4.9); expect(same.by).toBe("wren");
-    const left = at({ wren: { x: 52, z: 7.8 } }); expect(left.facing).toBeCloseTo(90); expect(left.x).toBeCloseTo(55); // from the other side of themselves
-    expect(whoIn({ crew: { wren: { x: 53.2, z: 7.9 } } }, "cade", same, 180).who).toEqual(["Wren"]);
+    const same = at({ wren: { x: 53.2, z: 7.9 } }); // as good as the same spot
+    expect(same.facing).toBe(0); expect(same.x).toBeCloseTo(53.2); expect(same.z).toBeCloseTo(12.4); expect(same.by).toBe("wren");
+    const left = at({ wren: { x: 52, z: 7.8 }, moss: { x: 53, z: 7.8 } }); expect(left.facing).toBe(0); expect(left.x).toBeCloseTo(52.5); expect(left.by).toBe("moss,wren");
+    expect(whoIn({ crew: { wren: { x: 53.2, z: 7.9 } } }, "cade", same, 0).who).toEqual(["Wren"]);
+  });
+
+  it("people are shown where they are, not where the page would walk them", () => {
+    const crew = { cade: { x: 1 }, wren: { x: 2, z: 3, activity: "looking around", since: "s" }, moss: { x: 4, activity: "asleep in the loft" }, neva: { x: 5, activity: "Painting a sign" }, gion: { x: 6 } };
+    expect(townFor({ v: 1, crew }, "cade")).toEqual({ v: 1, crew: { wren: { x: 2, z: 3, activity: "on the way, working: looking around", since: "s" }, moss: crew.moss, neva: crew.neva, gion: { x: 6, activity: "on the way, working: " } } });
+    expect(townFor(null, "cade")).toBe(null); expect(crew.wren.activity).toBe("looking around");
   });
 
   /** A page as the town's: it follows, turns, and says where it stands. It can freeze, and turn less than asked. */
