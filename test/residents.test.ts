@@ -96,6 +96,7 @@ test("one speaks, the other hears it at once and answers out loud, each from a b
   expect(again.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
   expect(again.messages[1]!.content).not.toMatch(/Here you can/); // an old view is not what is in front of them now
   expect(last(again)).toContain('Bee says to you: "hello, baker"');
+  expect(last(again)).toContain("Words you say or write go between quotes"); // so how to act is told again
   await new Promise((r) => setTimeout(r, 1500));
   expect(asked).toHaveLength(3); // told once
 });

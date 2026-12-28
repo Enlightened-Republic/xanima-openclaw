@@ -38,7 +38,7 @@ export class Residents {
     this.cfg = { ...core.DEFAULT_CONFIG, innerLife: { ...o.innerLife, selfWake: { ...(o.innerLife["selfWake"] as object), world: o.world } } } as core.BrainConfig;
     const configFor = () => this.cfg, store = localWakeStore(configFor), ids = o.residents.map((r) => r.id);
     this.model = new Model(o.model, o.dataDir, log);
-    this.world = new World({ live: () => o.world, fit: fitted, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
+    this.world = new World({ live: () => o.world, fit: fitted, forgets: true, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
     this.minds = new Minds({
       residents: o.residents, ...(o.owner ? { owner: o.owner } : {}), configFor, model: this.model, log, where: (a) => this.world.where(a), asSaid: (a) => this.world.asSaid(a), thinking: (a) => this.world.thinking(a),
       started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),

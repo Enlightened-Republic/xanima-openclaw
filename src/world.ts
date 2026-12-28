@@ -110,6 +110,8 @@ export interface WorldOptions {
   live: () => unknown;
   /** What `where` says, made to fit before anything reads it. */
   fit?: (where: Record<string, unknown>) => Record<string, unknown>;
+  /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
+  forgets?: true;
   moves: MoveStore;
   intent: IntentStore;
   habits: HabitStore;
@@ -396,7 +398,7 @@ export class World {
       setInHand(agentId, core.toolsInHand(h, Date.now()));
       L.push(...core.describeHabits(core.comesToMind(h, { sees, can }, Date.now())));
     }
-    const names = moves.slice(0, 20), brief = session !== undefined && !this.teach(session, JSON.stringify([body, names.map((m) => m.name)]));
+    const names = moves.slice(0, 20), brief = session !== undefined && !this.o.forgets && !this.teach(session, JSON.stringify([body, names.map((m) => m.name)]));
     if (brief) L.push(`One thing, or up to ${core.MAX_INTENT_STEPS} with ", then", goes on the last line as before: "DO: ${can[0] ?? "something"}, because ...". Or leave it out.`);
     else {
       L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
