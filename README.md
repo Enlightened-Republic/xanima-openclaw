@@ -713,8 +713,12 @@ model, and `innerLife` takes the settings under "Self-waking".
 - Every question to the model is counted before it is asked, in `model-today.json` in `dataDir`, so a restart doesn't start the day over.
   When the share is used up or the model can't be reached, they rest and go on later.
 - While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
+- While they think, the world hears it (`turn`, "on"). When it had their body answer in the meantime (`answered: "town"` in `heard`), they go on from that instead of answering twice.
+- What things cost and whether a shop is open can stand in `senses.prices` and `senses.shop`. They are told not to make up a price they don't see.
 
-Tested with the pretend world and a pretend model only.
+`windows/` puts all of it into one folder for a Windows PC, with a hidden task that is off until you start it.
+
+Tested with the pretend world, and for a few minutes with a real model.
 
 ### Where an agent's memories came from
 

@@ -8,13 +8,13 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { outLoud } from "../src/residents/mind.js";
+import { answeredFor, outLoud, signs } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
 
 type Asked = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }> };
 type Reply = string | { status: number } | { tool: string; args: object };
-let dir = "", worldUrl = "", modelUrl = "", world: ChildProcess, model: Server, asked: Asked[] = [], auth: string | undefined, answer: (who: string, b: Asked) => Reply = () => "Nice day.";
+let dir = "", worldUrl = "", modelUrl = "", world: ChildProcess, model: Server, asked: Asked[] = [], auth: string | undefined, answer: (who: string, b: Asked) => Reply | Promise<Reply> = () => "Nice day.";
 let living: Residents | null = null;
 const port = () => new Promise<number>((ok) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
 const post = (path: string, b: object) => fetch(worldUrl + path, { method: "POST", body: JSON.stringify(b) });
@@ -31,10 +31,10 @@ beforeEach(async () => {
   await until(() => fetch(worldUrl, { method: "POST", body: "{}" }).then(() => true, () => false));
   model = createHttp((q, r) => {
     let raw = "";
-    q.on("data", (d) => { raw += d; }).on("end", () => {
+    q.on("data", (d) => { raw += d; }).on("end", async () => {
       const b = JSON.parse(raw) as Asked, who = /^You are (\w+)\./.exec(b.messages[0]!.content ?? "")?.[1] ?? "";
       asked.push(b); auth = q.headers.authorization;
-      const a = answer(who, b);
+      const a = await answer(who, b);
       if (typeof a === "object" && "status" in a) return void r.writeHead(a.status).end("{}");
       const message = typeof a === "string" ? { content: a } : { content: null, tool_calls: [{ id: "t1", type: "function", function: { name: a.tool, arguments: JSON.stringify(a.args) } }] };
       r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message }], usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 } } }));
@@ -181,6 +181,47 @@ test("a stranger can't write themselves into what is around them, or into somebo
   await new Promise((r) => setTimeout(r, 300));
   expect(log().filter((l) => l.kind === "starts")).toHaveLength(0);
 });
+
+test("who thinks for long is heard to be thinking, and goes on from what the world had them say", async () => {
+  let n = 0;
+  answer = async () => {
+    if (n++) return 'DO: say to Zed: "And the bread is fresh."';
+    await new Promise((r) => setTimeout(r, 4500));
+    await post("/answered", { who: "pip", answer: "Morning! What can I get you?" });
+    return 'DO: say to Zed: "Good morning, what would you like?"';
+  };
+  await live(quietLife);
+  await post("/visitor", { to: "pip", from: "Zed", says: "good morning" });
+  await until(() => log().some((l) => l.kind === "says"), 10_000);
+  expect(log().filter((l) => l.kind === "thinks").length).toBeGreaterThanOrEqual(3); // at once, and every two seconds
+  expect(log().filter((l) => l.kind === "says").map((l) => l.says)).toEqual(["And the bread is fresh."]);
+  expect(asked).toHaveLength(2);
+  expect(last(asked[1]!)).toContain('you already answered Zed without thinking: "Morning! What can I get you?"');
+}, 15_000);
+
+test("when there is no going on from it, the late answer isn't said at all", async () => {
+  let n = 0;
+  answer = async () => { if (n++) return { status: 503 }; await post("/answered", { who: "pip", answer: "Morning!" }); return 'Oh, hi.\nDO: say to Zed: "Good morning"'; };
+  await live(quietLife);
+  await post("/visitor", { to: "pip", from: "Zed", says: "good morning" });
+  await until(() => asked.length === 2);
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(log().filter((l) => l.kind === "says")).toHaveLength(0);
+});
+
+test("only an answer to the same words counts as given", () => {
+  const woke = 'A visitor called Zed says to you: "is it, um, open?"', where = (x: object) => ({ heard: [{ id: "1", says: "is it, um, open?", ...x }] });
+  expect(answeredFor(where({ answered: "town", answer: 'It "is".' }), woke)).toBe("It 'is'.");
+  expect(answeredFor(where({}), woke)).toBe("");
+  expect(answeredFor({ heard: [{ id: "1", says: "something else", answered: "town", answer: "Yes." }] }, woke)).toBe("");
+  expect(answeredFor(null, woke)).toBe("");
+});
+
+it.each<[string, unknown, string]>([
+  ["names with prices", { prices: { bread: "2 RC", rolls: "free" }, shop: "open" }, "What things cost here: bread 2 RC, rolls free.\nYour shop: open."],
+  ["a list, by kind", { prices: { bakery: [{ name: "bread", price: 2 }, "rolls are free"] }, shop: { open: false } }, "What things cost here: bakery: bread 2, bakery: rolls are free.\nYour shop: open: no."],
+  ["neither", { feels: ["warm"] }, ""],
+])("prices as %s", (_n, senses, said) => { expect(signs({ senses })).toBe(said); });
 
 test("while the model refuses, nobody even calls on the world, so it can do without them", async () => {
   answer = () => ({ status: 402 }); // nothing left to pay with

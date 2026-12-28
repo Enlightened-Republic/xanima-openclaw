@@ -39,7 +39,7 @@ export class Residents {
     this.model = new Model(o.model, o.dataDir, log);
     this.world = new World({ live: () => o.world, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
     this.minds = new Minds({
-      residents: o.residents, configFor, model: this.model, log, where: (a) => this.world.where(a),
+      residents: o.residents, configFor, model: this.model, log, where: (a) => this.world.where(a), asSaid: (a) => this.world.asSaid(a), thinking: (a) => this.world.thinking(a),
       started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),
     });
     this.waker = new SelfWaker({

@@ -35,6 +35,9 @@
 //                                                `heard?: [{ id, says, from?, fromId?, visitor? }]`: said to them, face to face. It wakes them at once.
 //                                                Each id is told once, so it may stay here for a while. `fromId` only when the world is sure
 //                                                who it is, `visitor: true` for somebody from outside. What they only overhear goes in `sees`.
+//                                                `answered: "town", answer?` in one of them: they took too long, and the world let their body say
+//                                                `answer`. Residents (src/residents) then don't answer again, but may go on from it.
+//                                                Residents also read `senses.prices` (texts, or names with what each costs) and `senses.shop`.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
@@ -53,7 +56,8 @@
 //                                                When the world made steps out of free wording ("crouch low, spin twice"), it
 //                                                may add `move: { steps }`, so "call that storm dance" can keep them.
 //   try    { agent, move: { name, steps } }      -> { ok, why? }                      nothing moves
-//   turn   { agent, turn, state }                -> anything                          "on" (still running), "ended", "cut"
+//   turn   { agent, turn, state }                -> anything                          "on" (still running), "ended", "cut". A resident who starts to think
+//                                                is "on" from that moment, under an id that no `do` has, and it just stops
 //
 // `{ ok: false, off: true }` to anything: this one has no body there for now. Nothing wakes a resident then, and nothing is logged.
 //
@@ -235,6 +239,15 @@ export class World {
     }
   }
 
+  /** What `where` says, as the world said it: for what the brain has no place for. */
+  asSaid(agentId: string): Promise<Record<string, unknown> | null> { return this.ask("where", agentId); }
+  /** They are thinking, so the world can wait for them. It hears so until the function that comes back is called. */
+  thinking(agentId: string): () => void {
+    const turn = randomUUID(), tell = () => { void this.ask("turn", agentId, { turn, state: "on" }); void this.ask("where", agentId); };
+    tell();
+    const timer = setInterval(tell, HOLD_MS);
+    return () => clearInterval(timer);
+  }
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
   private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean }> {
     const j = await this.ask("where", agentId), f = j?.["finished"] as Record<string, unknown> | null | undefined;
