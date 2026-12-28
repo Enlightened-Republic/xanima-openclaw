@@ -105,7 +105,7 @@ export class Minds implements SubagentRuntime {
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });
     outsideWords().front(session, known);
     const held = offers(seen), hand = to && /says to you: "\(without a word: /.test(woke) ? held.find((h) => h.from === to) : undefined;
-    const order = to && !before ? ordered(seen, woke, to) : null, wanted = order && order !== "unclear" ? order : null;
+    const order = to && !before ? ordered(seen, woke, to) : null, wanted = order && order !== "unclear" && "make" in order ? order : null, cant = order && order !== "unclear" && "cant" in order ? order : null;
     const voices = whoSaid(seen, this.voices.get(who.id)), voiced = (t: string) => withVoices(t, voices);
     this.voices.set(who.id, voices);
     const about = signs(seen, who.name, this.o.owner);
@@ -120,7 +120,7 @@ export class Minds implements SubagentRuntime {
     const messages: Message[] = [
       { role: "system", content: aboutThem(who, core.getSelfModel(who.id)?.identity || who.who, this.o.owner) },
       ...past.flatMap((t): Message[] => [{ role: "user", content: t.woke }, { role: "assistant", content: t.said }]),
-      { role: "user", content: [header, clock(), voiced(known), about, recall, talks, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : wanted ? `${to} ordered: ${wanted.item}${wanted.price ? `, ${wanted.price}` : ""}. Saying yes makes nothing. To make it: DO: say to ${to}: "...", then ${wanted.make}   To turn it down: DO: say to ${to}: "...", then turn ${to} down` : order ? `${to} wants something, and it isn't clear what. Don't choose for them: nothing is made until they name one thing. Ask which one: DO: say to ${to}: "...?"` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
+      { role: "user", content: [header, clock(), voiced(known), about, recall, talks, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : wanted ? `${to} ordered: ${wanted.item}${wanted.price ? `, ${wanted.price}` : ""}. Saying yes makes nothing. To make it: DO: say to ${to}: "...", then ${wanted.make}   To turn it down: DO: say to ${to}: "...", then turn ${to} down` : cant ? `${to} wants this: ${cant.item}. It can't be made: ${cant.cant}, and they know. So don't say yes to it and don't try again. To answer: DO: say to ${to}: "..."` : order ? `${to} wants something, and it isn't clear what. Don't choose for them: nothing is made until they name one thing. Ask which one: DO: say to ${to}: "...?"` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
     ];
     let said = "";
     for (let round = 0; ; round++) {
@@ -220,9 +220,9 @@ export function earlier(all: ReadonlyArray<{ session_id: string; role: string; c
   return out.length ? `What you and ${to} said to each other before:\n${out.slice(-TALKS).join("\n")}` : "";
 }
 const SPEAKS = /^[ \t>*_`]*DO:[^\n]*\b(?:say|tell|answer|reply|whisper|shout)\b/im;
-/** They speak, and do nothing else. `line` ends where their words do: a reason may follow. */
+/** They speak, and do nothing else. `line` ends where their words do: a reason may follow, or "then tell me", which does nothing. */
 function onlyWords(said: string): { line: string; words: string } | null {
-  const acts = [...said.matchAll(/^[ \t>*_`]*DO:.*$/gim)].map((m) => m[0]), one = acts.length === 1 ? /^([ \t>*_`]*DO:[*_`]*[ \t]*(?:say|tell|answer|reply)\b[^":\n]*:?[ \t]*"([^"\n]*)")(?:[ \t.*_`]*|,?[ \t]*(?:because|since|so)\b(?:(?!\bthen\b)[^"\n])*)$/i.exec(acts[0]!) : null;
+  const acts = [...said.matchAll(/^[ \t>*_`]*DO:.*$/gim)].map((m) => m[0]), one = acts.length === 1 ? /^([ \t>*_`]*DO:[*_`]*[ \t]*(?:say|tell|answer|reply)\b[^":\n]*:?[ \t]*"([^"\n]*)")(?:[ \t.*_`]*|,?[ \t]*(?:because|since|so)\b(?:(?!\bthen\b)[^"\n])*)(?:,?[ \t]*then tell me[ \t.*_`]*)?$/i.exec(acts[0]!) : null;
   return one ? { line: one[1]!, words: one[2]! } : null;
 }
 /** The line they speak, when it says they are about to do something and nothing is done. */

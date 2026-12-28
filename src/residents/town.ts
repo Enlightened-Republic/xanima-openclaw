@@ -11,6 +11,7 @@
 //       `far`: metres to who spoke. A visitor who speaks right beside them may well mean them, whoever else is there, and so may one a
 //       few steps away who names something from `senses.prices`.
 //       `order: { item, rc?, say }`: with these words they ordered something. `say` is what makes it, and "turn <name> down" turns it down.
+//       `order: { item, cant: "pay" | "hands" }`: they tried, and it can't be done for now. Whoever ordered has been told.
 //       `order: { unclear: true }`: they want something, and the town can't tell what. Talk alone makes nothing.
 //   senses.near: [{ name?, visitor?, doing? }]     who is there
 //   senses.waiting: [{ id?, what, from?, fromId?, visitor?, owner?, says? }]
@@ -98,11 +99,12 @@ export function offers(where: Obj | null): Array<{ from: string; what: string; t
   return wants(where).filter(isOffer).map((w) => ({ from: plain(w["from"], 40) || "somebody", what: wish(w), take: takes(w) }));
 }
 /** What `from` ordered with the words that woke them. What makes it goes to the town as it is, so it may be one act and nothing more. */
-export function ordered(where: Obj | null, woke: string, from: string): { item: string; price: string; make: string } | "unclear" | null {
+export function ordered(where: Obj | null, woke: string, from: string): { item: string; price: string; make: string } | { item: string; cant: string } | "unclear" | null {
   const told = letters(woke), h = list(where?.["heard"]).filter((x) => x["order"] && plain(x["from"], 40) === from && letters(plain(x["says"], 200)) && told.includes(letters(plain(x["says"], 200)))).at(-1), o = obj(h?.["order"]);
   if (!h) return null;
   const make = plain(o["say"], 120), item = plain(o["item"], 60), rc = o["rc"];
   if (o["unclear"] === true) return "unclear";
+  if (item && o["cant"]) return { item, cant: o["cant"] === "pay" ? "they can't pay for it right now" : o["cant"] === "hands" ? "their hands are full" : "it can't be done right now" };
   return item && make && !/\bthen\b|DO:|[;{}]/i.test(make) ? { item, price: typeof rc === "number" && rc > 0 ? `${rc} RC` : "", make } : null;
 }
 /** "say no to Ann" is only words, and the hand stays out. "refuse Ann" is what they mean. */
