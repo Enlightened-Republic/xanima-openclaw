@@ -34,6 +34,10 @@ export interface ResidentsConfig {
     /** The most times a day one resident may ask the model, and all of them together. What is asked while they sleep counts too. */
     perResidentPerDay: number;
     perDay: number;
+    /** The most money all of them together may use up in a day, in dollars. For a key that somebody else needs too. */
+    usdPerDay?: number;
+    /** What a million tokens cost, for a server that doesn't say what an answer cost. */
+    usdPerMillion?: { in: number; cached: number; out: number };
     /** How many of `perResidentPerDay` strangers can take up together, so they never use up the day of somebody who lives there.
         After that a visitor's words wake nobody, and the world answers them in its own way. */
     strangersPerDay: number;
@@ -61,7 +65,8 @@ const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /** Throws with a sentence that says what is wrong with it. `base` is the folder the file is in. */
 export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig {
-  const c = obj(raw), w = obj(c["world"]), m = obj(c["model"]), inner = obj(c["innerLife"]);
+  const c = obj(raw), w = obj(c["world"]), m = obj(c["model"]), inner = obj(c["innerLife"]), price = obj(m["usdPerMillion"]);
+  const money = (v: unknown, what: string) => { if (typeof v !== "number" || !(v >= 0) || !Number.isFinite(v)) throw new Error(`${what} has to be a number of dollars`); return v; };
   const need = (v: unknown, what: string) => { const s = str(v); if (!s) throw new Error(`${what} is missing`); return s; };
   const path = (p: string) => { const h = p.replace(/^~(?=[\\/]|$)/, homedir()); return isAbsolute(h) ? h : resolve(base, h); };
   const link = (v: unknown, what: string) => { const s = need(v, what); if (!/^https?:\/\//.test(s)) throw new Error(`${what} has to start with http:// or https://`); return s.replace(/\/$/, ""); };
@@ -83,7 +88,10 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
     world: { url: link(w["url"], "world.url"), ...(tokenFile ? { tokenFile: path(tokenFile) } : {}), ...(tokenEnv ? { tokenEnv } : {}) },
     model: {
       url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}), ...(str(m["keyFile"]) ? { keyFile: path(str(m["keyFile"])) } : {}),
-      maxTokens: count(m["maxTokens"], 1200, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), neighborsPerDay: count(m["neighborsPerDay"], Math.floor(each * 0.2), "model.neighborsPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
+      maxTokens: count(m["maxTokens"], 1200, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), neighborsPerDay: count(m["neighborsPerDay"], Math.floor(each * 0.2), "model.neighborsPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"),
+      ...(m["usdPerDay"] === undefined ? {} : { usdPerDay: money(m["usdPerDay"], "model.usdPerDay") }),
+      ...(m["usdPerMillion"] === undefined ? {} : { usdPerMillion: { in: money(price["in"], "model.usdPerMillion.in"), cached: money(price["cached"] ?? price["in"], "model.usdPerMillion.cached"), out: money(price["out"], "model.usdPerMillion.out") } }),
+      extra: obj(m["extra"]),
     },
     residents, ...(str(c["owner"]) ? { owner: str(c["owner"]).slice(0, 40) } : {}),
     pulseSeconds: Math.max(1, count(c["pulseSeconds"], 3, "pulseSeconds")),

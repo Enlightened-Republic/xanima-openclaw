@@ -132,6 +132,12 @@ export class Minds implements SubagentRuntime {
     // They took so long that the world had their body say something. Two answers would be odd, so they go on from the first.
     const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke, who.name) : "";
     if (meanwhile) try { said = outLoud((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `Nobody heard that. ${alreadySaid(to!, meanwhile)}` }], [], stranger)).text, to!); } catch { said = splitAct(said).words; } // better nothing than twice
+    // They said they'd do something, and that was all. A person gets up and does it.
+    const word = to && !hand && !meanwhile ? promised(said) : "";
+    if (word) try {
+      const next = /^[ \t>*_`]*DO:[*_`]*[ \t]*(.+)$/im.exec((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `You say that out loud now. Is there something in it that you do right away? Then do all of it now, in order, in the words of what you can do there: DO: ..., then ... If there isn't: DO: nothing` }], [], stranger)).text)?.[1]?.trim() ?? "";
+      if (next && !/^(?:\{|nothing\b|none\b)/i.test(next) && !SPEAKS.test(`DO: ${next}`)) said = said.replace(word, `${word}, then ${next}`);
+    } catch { /* then it stays a promise */ }
     said = refusing(said, held);
     if (to && DOES.test(said) && !SPEAKS.test(said)) this.owed.set(who.id, { to, at: Date.now() });
     else if (to || left) this.owed.delete(who.id);
@@ -189,6 +195,11 @@ export function wordsFirst(said: string, to: string): string {
   return said.replace(new RegExp(`^([ \\t>*_\`]*DO:[*_\`]*[ \\t]*)([^"\\n]+?),? then ((?:say|tell|answer|reply)\\b[^":\\n]*\\b${who}\\b[^"\\n]*"[^"\\n]*")`, "im"), "$1$3, then $2");
 }
 const SPEAKS = /^[ \t>*_`]*DO:[^\n]*\b(?:say|tell|answer|reply|whisper|shout)\b/im;
+/** The line they speak, when it says they are about to do something and nothing is done. */
+export function promised(said: string): string {
+  const acts = [...said.matchAll(/^[ \t>*_`]*DO:.*$/gim)].map((m) => m[0]), one = acts.length === 1 ? /^[ \t>*_`]*DO:[*_`]*[ \t]*(?:say|tell|answer|reply)\b[^":\n]*:?[ \t]*"([^"\n]*)"[ \t.*_`]*$/i.exec(acts[0]!) : null;
+  return one && /\b(?:I['’]ll|I will|I['’]m (?:going|off|on it|out|down|heading|coming)|going|on (?:it|my way)|coming (?:right )?up|let me|right away|be right back)\b/i.test(one[1]!) ? acts[0]!.trimEnd() : "";
+}
 const alreadySaid = (to: string, answer: string) => `You were slow, and you already answered ${to} without thinking: "${answer}" They heard that. If there is something to add that follows on from it, and doesn't say it again, add it: DO: say to ${to}: "..." Otherwise let it be.`;
 
 /** Spoken to, and the answer starts between quotes: that is them talking, not thinking. */

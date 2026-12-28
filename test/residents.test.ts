@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import Database from "better-sqlite3";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { happened, oneByOne, outLoud, whole, wordsFirst } from "../src/residents/mind.js";
+import { happened, oneByOne, outLoud, promised, whole, wordsFirst } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
 import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
@@ -158,6 +158,21 @@ test("the day's share is counted before it is spent, and a restart doesn't start
   expect(after.ready("bee")).toBe(false); // three for everyone together
   expect(asked).toHaveLength(3);
   expect(after.spent).toMatchObject({ calls: { pip: 2, bee: 1 }, in: 300, cached: 120, out: 30 });
+});
+
+test("all of them together stay within the day's money, also when nobody says what an answer cost", async () => {
+  const hi = [{ role: "user" as const, content: "hi" }], warn = vi.fn(), at = (dataDir: string, more: object) => readConfig(settings({ dataDir: join(dir, dataDir), model: { url: modelUrl, name: "pretend", ...more } }));
+  // 60 new, 40 cached, 10 out: 0.00006 + 0.00001 + 0.00004
+  const o = at("told", { usdPerDay: 0.0002, usdPerMillion: { in: 1, cached: 0.25, out: 4 } }), m = new Model(o.model, o.dataDir, { warn });
+  await m.ask("pip", hi);
+  expect(m.spent.usd).toBeCloseTo(0.00011, 8); expect(m.ready("bee")).toBe(true); expect(warn).not.toHaveBeenCalled();
+  await m.ask("bee", hi);
+  expect(m.ready("pip")).toBe(false); expect(warn.mock.calls.flat().join()).toContain("day_used_up");
+  await expect(new Model(o.model, o.dataDir, { warn }).ask("pip", hi)).rejects.toMatchObject({ code: "UNAVAILABLE" }); // a restart doesn't start it over
+  const q = at("untold", { usdPerDay: 0.012 }), n = new Model(q.model, q.dataDir, { warn });
+  expect((await Promise.allSettled([1, 2, 3, 4].map(() => n.ask("pip", hi)))).filter((r) => r.status === "fulfilled")).toHaveLength(3); // what is on its way counts
+  expect(() => at("x", { usdPerDay: "lots" })).toThrow(/number of dollars/);
+  expect(asked).toHaveLength(5);
 });
 
 test("a key from a file goes along, and one that can't be read is said plainly without the path", async () => {
@@ -403,6 +418,16 @@ test("when it goes wrong for somebody who has heard nothing yet, they are told s
   await townSays({ heard: [{ id: "a", says: "a loaf, please", from: "Rose", fromId: "rose", toYou: true }] });
   await until(() => asked.length === 3, 5000);
   expect(last(asked[2]!)).toContain('Rose is still waiting, and has heard nothing from you. Tell them how it is: DO: say to Rose: "..."');
+}, 15_000);
+
+test("what they say they'll do, they do", async () => {
+  expect(promised('Sure.\nDO: say to Rose: "Fine, I\'ll get some air."')).toBe('DO: say to Rose: "Fine, I\'ll get some air."');
+  for (const as of ['DO: say to Rose: "Nice day."', 'DO: say to Rose: "I\'ll get some air.", then go to the pond', "DO: go to the pond", "I'll think about it."]) expect(promised(as)).toBe("");
+  await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
+  await until(() => asked.length === 1);
+  answer = (_who, b) => (last(b).includes("You say that out loud now") ? "DO: go to the bench" : last(b).includes("take a break") ? 'DO: say to Bee: "I\'ll go and sit down."' : "Fine.");
+  await townSays({ heard: [{ id: "a", says: "take a break", from: "Bee", fromId: "bee", toYou: true }] });
+  await until(() => log().some((l) => l["kind"] === "arrived" && l["place"] === "the bench"), 5000);
 }, 15_000);
 
 test("who speaks and who stands there are one person", () => {

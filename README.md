@@ -729,6 +729,10 @@ model, and `innerLife` takes the settings under "Self-waking".
   When the share is used up or the model can't be reached, they rest and go on later.
 - `strangersPerDay` (40% of `perResidentPerDay` when you leave it out) is what everybody with `visitor: true` can take up together. After that
   their words wake nobody, so the world can answer them in its own way, and the rest of the day stays for those who live there.
+- `usdPerDay` is the most money all of them together may use up in a day, in dollars. Set it when something else lives on the same key. It counts
+  what the server says each answer cost (`usage.cost`, as OpenRouter does). For a server that doesn't say, give it the prices:
+  `"usdPerMillion": { "in": 0.1, "cached": 0.02, "out": 0.4 }`. Without either, an answer counts as half a cent. When it's used up they rest until
+  the next day, like with `perDay`. An answer that is on its way counts as half a cent too, so it can only go over by the last few answers.
 - While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
 - While they think, the world hears it (`turn`, "on"). When it had their body answer in the meantime (`answered: "town"` in `heard`), they go on from that instead of answering twice.
 - What things cost and whether a shop is open can stand in `senses.prices` and `senses.shop`. They are told not to make up a price they don't see.

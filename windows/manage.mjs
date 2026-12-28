@@ -97,7 +97,7 @@ const todo = {
     const p = running(), t = tasks("/query", "/tn", TASK, "/fo", "csv", "/nh");
     say(p ? `It runs: process ${p}.` : "It doesn't run.");
     say(t.status === 0 ? `Task: ${t.stdout.trim()}` : "There is no task.");
-    try { const d = JSON.parse(read(at("brains", "model-today.json"))); say(`Questions to the model on ${d.day}: ${Object.values(d.calls).reduce((a, b) => a + b, 0)} (tokens in ${d.in}, of those cached ${d.cached}, out ${d.out}).`); } catch { say("No questions to the model yet."); }
+    try { const d = JSON.parse(read(at("brains", "model-today.json"))); say(`Questions to the model on ${d.day}: ${Object.values(d.calls).reduce((a, b) => a + b, 0)} (tokens in ${d.in}, of those cached ${d.cached}, out ${d.out}${d.usd ? `, $${d.usd.toFixed(3)}` : ""}).`); } catch { say("No questions to the model yet."); }
     if (existsSync(at("run.log"))) say(`Log: ${statSync(at("run.log")).size} bytes in run.log.`);
   },
   /** Takes the task away. The folder stays, with what they remember, until somebody deletes it. */
