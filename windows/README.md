@@ -18,3 +18,7 @@ From that folder:
 `node manage.mjs stop` lets it finish, stops it and keeps it off, also after a sign-in. `node manage.mjs remove` takes the task away too. The folder stays, with what everyone remembers. Delete the key in Vercel afterwards.
 
 Every program of the same Windows account can read this folder. The log names nobody and no place, and the settings are packed so a text search doesn't find them, but that hides nothing from someone who looks.
+
+## Something that never happened
+
+What was said in a test stays in their memory like everything else. `node app/memory.mjs look <id> <from> <to>` copies the brain into `copies` and lists what was kept between two times. After `node manage.mjs stop`, `node app/memory.mjs out <id> <copy> <table:row> ...` takes out the rows you name and nothing else. The copy is the way back.

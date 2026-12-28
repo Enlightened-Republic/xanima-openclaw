@@ -719,7 +719,8 @@ file and a key of their own. They have no shell, files, browser or messages.
   "model": {
     "url": "https://ai-gateway.vercel.sh/v1", "name": "anthropic/claude-haiku-5.5",
     "keyEnv": "RESIDENTS_MODEL_KEY",              // the name of the variable, not the key. Or "keyFile", a file with only the key
-    "perResidentPerDay": 150, "perDay": 1000      // the most it is asked, whatever happens
+    "perResidentPerDay": 150, "perDay": 1000,     // the most it is asked, whatever happens
+    "strangersPerDay": 60                         // of those 150, what visitors can take up together
   },
   "residents": [
     { "id": "pip", "name": "Pip", "who": "A baker who hums. Up before everyone else. Traits: warm, curious." }
@@ -732,13 +733,22 @@ file and a key of their own. They have no shell, files, browser or messages.
 model, and `innerLife` takes the settings under "Self-waking".
 
 - `who` is read once, on their first day. After that they are who they have become.
+- `settled: true` is for somebody who has lived there for years. Without it, the first thing they know is that this is their first day.
+- `knows` is a list of short sentences they know by heart: when they open, what their cat is called. `ways` is what they can do there, in the
+  world's words. Both are read at every start, so they can change.
 - What someone says to them face to face wakes them at once, when the world sends `heard` (top of `src/world.ts`).
 - Every question to the model is counted before it is asked, in `model-today.json` in `dataDir`, so a restart doesn't start the day over.
   When the share is used up or the model can't be reached, they rest and go on later.
+- `strangersPerDay` (40% of `perResidentPerDay` when you leave it out) is what everybody with `visitor: true` can take up together. After that
+  their words wake nobody, so the world can answer them in its own way, and the rest of the day stays for those who live there.
+- `usdPerDay` is the most money all of them together may use up in a day, in dollars. Set it when something else lives on the same key. It counts
+  what the server says each answer cost (`usage.cost`, as OpenRouter does). For a server that doesn't say, give it the prices:
+  `"usdPerMillion": { "in": 0.1, "cached": 0.02, "out": 0.4 }`. Without either, an answer counts as half a cent. When it's used up they rest until
+  the next day, like with `perDay`. An answer that is on its way counts as half a cent too, so it can only go over by the last few answers.
 - While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
 - While they think, the world hears it (`turn`, "on"). When it had their body answer in the meantime (`answered: "town"` in `heard`), they go on from that instead of answering twice.
 - What things cost and whether a shop is open can stand in `senses.prices` and `senses.shop`. They are told not to make up a price they don't see.
-- Somebody who works there is woken by customers too, and not by what they only overhear. `owner` in the settings is the name of the person the world belongs to: it counts only when the world itself says so. `ways` of a resident lists what they can do, in the world's words. The shapes are at the top of `src/residents/town.ts`.
+- Somebody who works there is woken by customers too, and not by what they only overhear. `owner` in the settings is the name of the person the world belongs to: it counts only when the world itself says so. `ways` of a resident lists what they can do, in the world's words. When `senses.shop` changes, such as from closed to open, they are up at once and decide what to do about it. The shapes are at the top of `src/residents/town.ts`.
 
 `windows/` puts all of it into one folder for a Windows PC, with a hidden task that is off until you start it.
 

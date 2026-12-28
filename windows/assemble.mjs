@@ -33,7 +33,8 @@ for (const f of ["package.json", "LICENSE", "lib", "build/Release/better_sqlite3
 writeFileSync(join(app, "package.json"), '{"private":true,"type":"module"}\n');
 cpSync(join(here, "..", "dist", "residents.js"), join(app, "residents.js"));
 cpSync(join(here, "run.mjs"), join(app, "run.mjs"));
+cpSync(join(here, "memory.mjs"), join(app, "memory.mjs"));
 for (const f of ["manage.mjs", "README.md"]) cpSync(join(here, f), join(out, f));
 
-for (const f of [...Object.keys(SUMS).map((f) => `app/node_modules/${f}`), "app/residents.js", "app/run.mjs", "manage.mjs"]) console.log(`${sum(join(out, f))}  ${f}`);
+for (const f of [...Object.keys(SUMS).map((f) => `app/node_modules/${f}`), "app/residents.js", "app/run.mjs", "app/memory.mjs", "manage.mjs"]) console.log(`${sum(join(out, f))}  ${f}`);
 console.log(`It still needs settings.json.gz, beside manage.mjs. What npm fetched is in ${tmp}.`);
