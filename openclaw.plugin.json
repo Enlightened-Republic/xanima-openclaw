@@ -926,6 +926,11 @@
                         "type": "boolean",
                         "description": "Agents can make plans together: everyone who says yes is woken at the time, and they spend it together until they are done. Default: on with selfWake."
                       },
+                      "talksPerHour": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Wakes in an hour because someone spoke to them face to face in a world (default 40). They don't count toward dailyMax. What comes after that waits."
+                      },
                       "hangoutTurns": {
                         "type": "number",
                         "minimum": 1,

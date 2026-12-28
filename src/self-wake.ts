@@ -67,6 +67,8 @@ export interface WakeStore {
   intent: IntentStore;
   habits: HabitStore;
   say: Say;
+  /** What somebody said to them in their world while a turn of theirs runs, that they haven't been told yet. They have then. */
+  hear(agentId: string, world: core.Whereabouts): Awaitable<string | null>;
   stop(agentId: string, reason: string): Awaitable<unknown>;
   start(agentId: string): Awaitable<unknown>;
   status(agentId: string): Awaitable<core.WakeStatus | null>;
@@ -151,6 +153,8 @@ type Shared = {
 const turnKey = (agentId: string, sessionKey: string | undefined): string => `${agentId}\n${sessionKey ?? ""}`;
 const shared = (): Shared => { const g = globalThis as unknown as Record<symbol, Shared | undefined>; return (g[PULSE] ??= { timer: null, owner: null, inTurn: new Map() }); };
 
+/** A sentence ends with one full stop, also when the world ended it already. */
+const full = (s = "") => (/[.!?…]["'”)]?$/.test(s.trim()) ? s.trim() : `${s.trim()}.`);
 export class SelfWaker {
   private next = 0;
   private busy = false;
@@ -379,10 +383,12 @@ export class SelfWaker {
     const busy = r?.ok ? await world.busy(agentId) : null;
     const { text: scene, heard: around } = await world.read(agentId, "", sessionKey);
     await world.told(agentId);
-    const heard: Heard = { text: [r?.did, r?.why, around?.text].filter(Boolean).join("\n"), others: r?.others === true || around?.others === true };
+    // Somebody may be talking to them meanwhile. Waiting for the turn to end would make them answer late, or not know they were answered.
+    const w = await world.where(agentId), words = w?.heard?.length ? ((await Promise.resolve(this.o.store.hear(agentId, w)).catch(() => null)) ?? "") : "";
+    const heard: Heard = { text: [r?.did, r?.why, words, around?.text].filter(Boolean).join("\n"), others: r?.others === true || around?.others === true || !!words };
     // Said as plain done, they would take themselves to be there already, find they aren't, and set off again and again.
-    const did = r?.ok ? (busy ? `You're at it: ${r.did || what}. What takes time goes on by itself, also after this turn${busy.ms ? `, for about ${Math.ceil(busy.ms / 1000)} seconds more` : ""}. No need to do it again.` : `Done: ${r.did || what}.`) : "";
-    return { heard, text: `${r ? (r.ok ? `${did}${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
+    const did = r?.ok ? (busy ? `You're at it: ${full(r.did || what)} What takes time goes on by itself, also after this turn${busy.ms ? `, for about ${Math.ceil(busy.ms / 1000)} seconds more` : ""}. No need to do it again.` : `Done: ${full(r.did || what)}`) : "";
+    return { heard, text: `${r ? (r.ok ? `${did}${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}${words ? `\n${words}` : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
   }
 
   /** The "DO:" line of a turn somebody else started, once that turn is over. */
@@ -453,6 +459,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     intent: { get: (a) => core.intentOf(a, configFor(a)), keep: (a, it) => core.keepIntent(a, configFor(a), it) },
     habits: { get: (a) => core.habitsOf(a, configFor(a)), practise: (a, p) => core.practiseAct(a, configFor(a), p), tool: (a, n) => core.practiseTool(a, configFor(a), n) },
     say: (a, t) => core.sayVerb(a, configFor(a), t),
+    hear: (a, w) => core.hearMeanwhile(a, configFor(a), w),
     stop: (a, reason) => core.pauseWakes(a, reason),
     start: (a) => core.resumeWakes(a),
     status: (a) => core.wakeStatus(a, configFor(a)),
@@ -503,6 +510,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
       tool: (a, name) => json(a, { action: "tool_used", name }),
     },
     say: async (a, text) => (await json<{ said?: { ok: boolean; did?: string; why?: string } | null }>(a, { action: "say", text }))?.said ?? null,
+    hear: async (a, world) => (await json<{ heard?: string }>(a, { action: "hear", world }))?.heard ?? null,
     stop: (a, reason) => json(a, { action: "stop", reason }),
     start: (a) => json(a, { action: "start" }),
     status: (a) => json(a, { action: "status" }),
