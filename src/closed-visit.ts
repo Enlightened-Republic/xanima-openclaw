@@ -26,12 +26,14 @@
 // Every request is a POST with JSON and the pass as bearer token:
 //
 //   { op: "open" }                       -> { visit, minutes?, menu: [{ name, does, needs: [{ name, what, optional? }] }], shows? }
-//   { op: "do", visit, pick, with }      -> { ok, shows? }
+//   { op: "do", visit, pick, with }      -> { ok, maybe_sent, shows? }
 //   { op: "close", visit }               -> { did? }
 //
-// 401, 410 and 423 end a visit, and so does any refusal to open. After 400, 404 and 429 the agent
-// reads what `shows` says and goes on. An answer that never came ends it as well: what was asked may
-// have been done, and asking again could do it twice.
+// `maybe_sent` is true or false in every answer to `do`. True: it was passed on, and nobody can say
+// whether it happened. That ends the visit, because asking again could do it twice. An answer that
+// never came, or that leaves `maybe_sent` out, counts as true.
+// When it is false, 401, 410 and 423 end a visit, and after 400, 404 and 429 the agent reads what
+// `shows` says and goes on. Any refusal to open ends it too.
 //
 // The address and the pass are in a file of their own, not in OpenClaw's config, which agents can
 // often read. That keeps them out of sight. It is no lock: an agent that can run commands under the
@@ -209,10 +211,11 @@ export async function visit(p: Place, o: { name?: string; think: Think; signal: 
     unclear = 0;
     if (now() >= until) { out.why = "time"; break; }
     const pick = (said as { pick: string }).pick, r = await ask(p, { op: "do", visit: id, pick, with: ok.with }, o.signal);
-    if (r && [401, 410, 423].includes(r.status)) return { ...out, why: "over" };
-    const good = r?.status === 200 && typeof r.body?.["ok"] === "boolean";
-    // No answer, or one that doesn't say: it may have been done. Never a second time.
-    if (!r || (!good && ![400, 404, 429].includes(r.status))) { out.why = o.signal.aborted ? "stopped" : "lost"; break; }
+    // No answer, or one that doesn't say no: it may have been done. Never a second time.
+    const sure = r?.body?.["maybe_sent"] === false;
+    if (sure && [401, 410, 423].includes(r!.status)) return { ...out, why: "over" };
+    const good = sure && r!.status === 200 && typeof r!.body!["ok"] === "boolean";
+    if (!r || !sure || (!good && ![400, 404, 429].includes(r.status))) { out.why = o.signal.aborted ? "stopped" : "lost"; break; }
     const well = good && r.body!["ok"] === true;
     if (!well) failed.add(key);
     log.push({ did: `You picked: ${JSON.stringify({ name: pick, with: ok.with })}${well ? "" : " It didn't work."}`, shows: page(r.body?.["shows"], MAX_SHOWS) });
@@ -247,7 +250,7 @@ export function registerClosedVisit(api: HostApi, o: {
     // Neither who nor where: a log is read by more than the owner.
     o.log.info(`[xanima] ${JSON.stringify({ op: "closed_visit", outcome: v.opened ? "ended" : "not_opened", why: v.why, steps: v.steps })}`);
     if (v.why === "stopped") return;
-    const back = out().back, say = !v.opened ? "It was closed to you just now, so you didn't go in." : v.did || "You were there for a while. What you did there wasn't passed on.";
+    const back = out().back, say = !v.opened ? "It was closed to you just now, so you didn't go in." : [v.did || "You were there for a while. What you did there wasn't passed on.", v.why === "lost" ? "The last thing you did may or may not have gone through, so you left it at that." : ""].filter(Boolean).join(" ");
     back.set(a, [...(back.get(a) ?? []), say].slice(-3));
     if (v.did) try { await o.remember(a, v.did); } catch { o.log.warn(`[xanima] ${JSON.stringify({ op: "closed_visit.remember", outcome: "error" })}`); }
   };

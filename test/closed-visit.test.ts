@@ -24,7 +24,7 @@ beforeEach(async () => {
   srv = createServer((req, res) => {
     let b = ""; req.on("data", (d) => { b += d; }).on("end", () => {
       const q = JSON.parse(b) as Got; got.push({ ...q, auth: req.headers.authorization });
-      const r = on[q.op]?.(q) ?? { body: q.op === "open" ? { visit: "v1", minutes: 15, menu: MENU, shows: "1. Ada: “hello there”" } : q.op === "do" ? { ok: true, shows: "You did it." } : { did: "You waved at 1 person." } };
+      const r = on[q.op]?.(q) ?? { body: q.op === "open" ? { visit: "v1", minutes: 15, menu: MENU, shows: "1. Ada: “hello there”" } : q.op === "do" ? { ok: true, maybe_sent: false, shows: "You did it." } : { did: "You waved at 1 person." } };
       if (r.hang) { req.socket.destroy(); return; }
       res.writeHead(r.status ?? 200, { "content-type": "application/json", ...r.headers }); res.end(r.raw ?? JSON.stringify(r.body ?? {}));
     });
@@ -73,7 +73,7 @@ test("words from there can't pretend to be the edge of the page", async () => {
 });
 
 test("an answer that never came, or doesn't say, ends the visit and is never sent twice", async () => {
-  for (const r of [{ hang: true }, { status: 500 }, { status: 502, raw: "<html>" }, { raw: "not json" }, { body: { fine: 1 } }, { raw: `{"ok":true,"shows":"${"x".repeat(300_000)}"}` }] as Reply[]) {
+  for (const r of [{ hang: true }, { status: 500 }, { status: 502, raw: "<html>" }, { raw: "not json" }, { body: { fine: 1 } }, { body: { ok: true, shows: "x" } }, { body: { ok: false, maybe_sent: "false" } }, { body: { ok: false, maybe_sent: true } }, { body: { ok: true, maybe_sent: true } }, { status: 401 }, { status: 404, body: { ok: false } }, { status: 429, body: { ok: false, maybe_sent: true } }, { status: 500, body: { ok: false, maybe_sent: false } }, { raw: `{"ok":true,"shows":"${"x".repeat(300_000)}"}` }] as Reply[]) {
     got = []; on["do"] = () => r;
     const again = PICK("sign", { words: "hi" }), v = await go(mind(again, again, again));
     expect(v.why).toBe("lost"); expect(does()).toHaveLength(1); expect(got.at(-1)!.op).toBe("close");
@@ -89,11 +89,11 @@ test("a redirect is not followed", async () => {
 
 test("the pass is no good, it is over, or it is shut: they stop. A plain no: they read why and go on", async () => {
   for (const status of [401, 410, 423]) {
-    got = []; on["do"] = () => ({ status, body: { shows: "no" } });
+    got = []; on["do"] = () => ({ status, body: { ok: false, maybe_sent: false, shows: "no" } });
     expect(await go(mind(PICK("wave", { who: 1 }), PICK("wave", { who: 2 })))).toMatchObject({ why: "over", did: "" }); expect(got.map((q) => q.op)).toEqual(["open", "do"]);
   }
   for (const status of [400, 404, 429]) {
-    got = []; on["do"] = (q) => (q.with!["who"] === 1 ? { status, body: { ok: false, shows: "There is no number 1." } } : { body: { ok: true, shows: "ok" } });
+    got = []; on["do"] = (q) => (q.with!["who"] === 1 ? { status, body: { ok: false, maybe_sent: false, shows: "There is no number 1." } } : { body: { ok: true, maybe_sent: false, shows: "ok" } });
     const m = mind(PICK("wave", { who: 1 }), PICK("wave", { who: 1 }), PICK("wave", { who: 2 }));
     expect((await go(m)).why).toBe("done"); expect(does().map((q) => q.with!["who"])).toEqual([1, 2]); expect(m.heard[1]!.message).toMatch(/It didn't work\.[^]*There is no number 1/);
   }
@@ -159,6 +159,14 @@ test("nothing from there reaches the log or memory, and it is told once, only wh
   expect(h.next("agent:moss:telegram:group:1")).toBeUndefined(); expect(h.next("agent:fern:main")).toBeUndefined();
   expect(h.next("agent:moss:main").prependContext).toBe("[Back from your visit] You waved at 1 person."); expect(h.next("agent:moss:main")).toBeUndefined();
   expect(h.logs.join("")).not.toMatch(new RegExp(`${SECRET}|${PASS}|127\\.0|moss`, "i")); expect(h.run).not.toHaveBeenCalled();
+});
+
+test("home again they hear that the last thing may have gone through", async () => {
+  on["do"] = () => ({ status: 502, body: { ok: false, maybe_sent: true, shows: `“${SECRET}”` } }); on["close"] = () => ({ body: { did: "" } });
+  const h = host(async () => ({ text: PICK("wave", { who: 1 }) }));
+  await h.tool("moss").execute("c"); await until(() => h.logs.length);
+  const said = h.next("agent:moss:main").prependContext; expect(said).toMatch(/may or may not have gone through/); expect(said).not.toMatch(SECRET);
+  expect(does()).toHaveLength(1); expect(got.at(-1)!.op).toBe("close"); expect(h.kept).toEqual([]);
 });
 
 test("no way to think without tools: they don't go, and never the ordinary way instead", async () => {

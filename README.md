@@ -635,8 +635,9 @@ agent answers in plain text what it picks, and the plugin sends that on.
 - **No tools.** Its answers come from OpenClaw's completion without tools (`subagent.complete`), also
   for agents that think through Claude Code. If that can't be had, it doesn't go.
 - **None of its files, memories or conversations.** It gets the few lines you wrote about it, and that is all.
-- **One address.** Only picks from the menu are sent, only there, and never along a redirect. An
-  answer that got lost is not asked for again, because it may have been done.
+- **One address.** Only picks from the menu are sent, only there, and never along a redirect. When an
+  answer got lost, or the place says that it can't tell whether something happened, the visit ends.
+  It is not asked for again, because it may have been done.
 - **What it read stays there.** It isn't in its memory, its conversations or a log. It only hears the place's own
   closing line ("You signed the guest book."), and not when that holds a quote or a link.
 
