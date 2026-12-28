@@ -107,6 +107,15 @@ const STOPPED = /^(?:agent run )?aborted$|was withdrawn before its turn started|
 const STOPS_IN_A_ROW = 3;
 /** After a Stop, leave that agent alone this long. What it was woken for still waits. */
 const STOP_REST_MS = 60_000;
+/**
+ * The model provider no longer knows us: a sign-in that ran out, or could not be renewed. Every turn fails until
+ * someone signs in again, which says nothing about the agent, so it never counts towards stopping them for good.
+ * They are left alone longer each time instead, because a try still counts for the day, and any turn of theirs
+ * that works ends that at once.
+ */
+const SIGNED_OUT = /not logged in\b.*\/login|failed to authenticate: oauth|oauth token refresh failed/i;
+const SIGNED_OUT_REST_MS = 15 * 60_000;
+const SIGNED_OUT_REST_MAX_MS = 2 * 60 * 60_000;
 /** Agents that one pulse may wake because someone reached out or is with them. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
 /** A turn that never reported its end stops counting as running after this. */
@@ -143,6 +152,8 @@ export class SelfWaker {
   private wokeCount = 0;
   /** Stopped by the owner, or by a restart: how often in a row, and when they may be woken again. */
   private readonly halted = new Map<string, { n: number; until: number }>();
+  /** Signed out of their model: how often in a row, and when to try again. */
+  private readonly signedOut = new Map<string, { n: number; until: number }>();
   /** Group chats and hangouts being answered now. The others in them wait, so each one reads what was said before it. */
   private readonly busyChats = new Map<string, number>();
   constructor(private readonly o: SelfWakerOptions) {}
@@ -289,7 +300,13 @@ export class SelfWaker {
     }
     const halts = !r.ok && !r.interrupted && STOPPED.test(r.error ?? "") ? (this.halted.get(agentId)?.n ?? 0) + 1 : 0;
     if (!halts) this.halted.delete(agentId); else this.halted.set(agentId, { n: halts, until: Date.now() + STOP_REST_MS });
-    if (halts && halts < STOPS_IN_A_ROW) r.interrupted = true;
+    const outs = !r.ok && !r.interrupted && SIGNED_OUT.test(r.error ?? "") ? (this.signedOut.get(agentId)?.n ?? 0) + 1 : 0;
+    if (outs) {
+      const rest = Math.min(SIGNED_OUT_REST_MS * 2 ** (outs - 1), SIGNED_OUT_REST_MAX_MS);
+      this.signedOut.set(agentId, { n: outs, until: Date.now() + rest });
+      if (outs === 1) this.o.log.warn(fields({ agentId, op: "self_wake.signed_out", outcome: "resting", note: "the model provider needs a new sign-in; self-waking tries again by itself" }));
+    } else if (r.ok) this.signedOut.delete(agentId);
+    if (outs || (halts && halts < STOPS_IN_A_ROW)) r.interrupted = true;
     else if (r.interrupted) this.holdUntil = Date.now() + (BRIEF.test(r.error ?? "") ? BRIEF_HOLD_MS : HOLD_MS);
     // What they were woken for is waiting again: ask them first when they are next allowed.
     if (!r.ok && wake.kind === "contact") this.called.add(agentId);
@@ -318,8 +335,8 @@ export class SelfWaker {
     return { ok: false, interrupted: true, error: "still running after 30 minutes; left to finish by itself" };
   }
 
-  /** In a turn, or stopped a moment ago. */
-  private isBusy(agentId: string): boolean { return [...shared().inTurn].some(([k, at]) => k.startsWith(`${agentId}\n`) && Date.now() - at < TURN_STALE_MS) || Date.now() < (this.halted.get(agentId)?.until ?? 0); }
+  /** In a turn, stopped a moment ago, or signed out. */
+  private isBusy(agentId: string): boolean { return [...shared().inTurn].some(([k, at]) => k.startsWith(`${agentId}\n`) && Date.now() - at < TURN_STALE_MS) || Date.now() < Math.max(this.halted.get(agentId)?.until ?? 0, this.signedOut.get(agentId)?.until ?? 0); }
 
   /** before_prompt_build: a turn of any kind is starting. */
   turnStarted(agentId: string, sessionKey: string | undefined): void {
@@ -343,6 +360,7 @@ export class SelfWaker {
   async noteTurn(agentId: string, ctx: { sessionKey?: string; trigger?: string } | undefined, well = true): Promise<void> {
     shared().inTurn.delete(turnKey(agentId, ctx?.sessionKey));
     void this.o.world?.turnOver(agentId, ctx?.sessionKey, well);
+    if (well) this.signedOut.delete(agentId); // a heartbeat's turn proves it as well
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
     const now = Date.now(), last = this.lastTurn.get(agentId);
     this.lastTurn.set(agentId, now);
@@ -365,7 +383,7 @@ export class SelfWaker {
     const them = who ? all.filter((a) => a.toLowerCase() === who) : all;
     if (!them.length) return "No agent is set to wake itself.";
     if (verb === "stop") { for (const a of them) await this.o.store.stop(a, "stopped by the owner"); return `Stopped: ${them.join(", ")}. A turn that is already running will finish.`; }
-    if (verb === "start") { for (const a of them) await this.o.store.start(a); return `Started: ${them.join(", ")}.`; }
+    if (verb === "start") { for (const a of them) { this.signedOut.delete(a); await this.o.store.start(a); } return `Started: ${them.join(", ")}.`; }
     const lines: string[] = [];
     for (const a of them) {
       const s = await this.o.store.status(a);

@@ -289,7 +289,9 @@ until you say so:
   or `["*"]` lifts that cap.
 - For everyone: 30 minutes of rest after a wake, six quiet hours for the same want
   (twelve after "let it pass"), never in the middle of a conversation, and a stop
-  after three failed turns in a row. All settings: `docs/INNER-LIFE.md` in the
+  after three failed turns in a row. A model sign-in that ran out is not such a
+  failure: they rest (15 minutes, then longer, up to two hours) and try again by
+  themselves. All settings: `docs/INNER-LIFE.md` in the
   xanima repo.
 - `/selfwake status`, `/selfwake stop`, `/selfwake start`, each with an agent's id
   after it for just one. Stop means no new wakes from that moment; a turn that is
