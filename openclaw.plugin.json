@@ -949,6 +949,41 @@
                           "tokenFile": {
                             "type": "string",
                             "description": "Instead of tokenEnv, a file with each agent's own bearer token: {agentId} in the path is the agent, ~ is your home folder. An agent without one stays out of the world."
+                          },
+                          "agents": {
+                            "type": "object",
+                            "description": "Agents who live in another world than the one above, each with its own address and key, or false for none. Their eyes go with them.",
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean",
+                                  "enum": [
+                                    false
+                                  ]
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "url"
+                                  ],
+                                  "properties": {
+                                    "url": {
+                                      "type": "string",
+                                      "description": "Where that world answers."
+                                    },
+                                    "tokenEnv": {
+                                      "type": "string",
+                                      "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                                    },
+                                    "tokenFile": {
+                                      "type": "string",
+                                      "description": "Instead of tokenEnv, a file with the bearer token; {agentId} in the path is the agent."
+                                    }
+                                  }
+                                }
+                              ]
+                            }
                           }
                         },
                         "description": "A world these agents have a body in: they sense it on every wake, act in it with their answer, and make up moves of their own. Off unless set."

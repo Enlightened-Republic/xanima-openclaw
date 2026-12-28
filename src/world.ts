@@ -95,7 +95,7 @@ export interface HabitStore {
 /** Small verbs in plain words (xanima-core's inner-verbs). null: it is none of those, so the words are for the world. */
 export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; did?: string; why?: string } | null>;
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
-export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true }
+export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
 export interface Seen { id: string; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[] }
 export interface WorldOptions {
@@ -112,6 +112,7 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
+const TEACH_EVERY = 8, TEACH_MS = 3 * 60 * 60_000;
 const TIMEOUT_MS = 3000, PICTURE_MS = 8000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
 export const HOLD_MS = 2000;
@@ -201,15 +202,25 @@ export class World {
   private readonly marks = new Map<string, Map<string, string>>();
   /** A move they did without a name, in steps of their own or in the world's, until they name it or do another. Gone after a restart. */
   private readonly nameless = new Map<string, { like: string; steps: core.MoveStep[] }>();
-  private down = false;
+  /** The worlds that don't answer now, by their address. */
+  private readonly down = new Set<string>();
   constructor(private readonly o: WorldOptions) {}
 
-  private source(): core.WorldConfig | null { const c = this.o.live() as Partial<core.WorldConfig> | null | undefined; return c && typeof c === "object" && typeof c.url === "string" && /^https?:\/\//.test(c.url) ? (c as core.WorldConfig) : null; }
-  get on(): boolean { return this.source() !== null; }
+  private worlds(): { all: core.WorldConfig | null; own: Record<string, unknown> } {
+    const good = (c: unknown): c is core.WorldConfig => !!c && typeof c === "object" && typeof (c as { url?: unknown }).url === "string" && /^https?:\/\//.test((c as { url: string }).url);
+    const c = this.o.live() as { agents?: unknown } | null | undefined, own = c && typeof c === "object" ? c.agents : undefined;
+    return { all: good(c) ? c : null, own: own && typeof own === "object" ? Object.fromEntries(Object.entries(own).map(([a, v]) => [a, good(v) ? v : null])) : {} };
+  }
+  /** The world this one lives in: their own (`agents`), or else everybody's. Whoever has one that can't be read is in none, never in the wrong one. */
+  private source(agent: string): core.WorldConfig | null { const { all, own } = this.worlds(); return Object.hasOwn(own, agent) ? (own[agent] as core.WorldConfig | null) : all; }
+  /** Is there a world for anybody? */
+  get on(): boolean { const { all, own } = this.worlds(); return all !== null || Object.values(own).some(Boolean); }
+  /** Is there one for this agent? */
+  has(agent: string): boolean { return this.source(agent) !== null; }
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
   private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES, ms = TIMEOUT_MS): Promise<Record<string, unknown> | null> {
-    const s = this.source();
+    const s = this.source(agent);
     if (!s) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
@@ -219,23 +230,26 @@ export class World {
       if (text.length > max) throw new Error("its answer is too long");
       const j = JSON.parse(text) as unknown;
       if (!j || typeof j !== "object") throw new Error("its answer is not an object");
-      this.down = false;
+      this.down.delete(s.url);
       return opened(j as Record<string, unknown>);
     } catch (err) {
       // The address and the token stay out of the log.
-      if (!this.down) this.o.log.warn(`[xanima] ${JSON.stringify({ op: "self_wake.world", outcome: "unreachable", asked: op, error: String(err instanceof Error ? err.message : err).slice(0, 100).replaceAll(s.url, "<world>") })}`);
-      this.down = true;
+      if (!this.down.has(s.url)) this.o.log.warn(`[xanima] ${JSON.stringify({ op: "self_wake.world", outcome: "unreachable", asked: op, error: String(err instanceof Error ? err.message : err).slice(0, 100).replaceAll(s.url, "<world>") })}`);
+      this.down.add(s.url);
       return null;
     }
   }
 
+  /** Is something of theirs taking its time right now? With how many milliseconds more, when the world says. */
+  async busy(agentId: string): Promise<{ ms?: number } | null> { const { runs, ms } = await this.now(agentId); return runs ? { ...(ms ? { ms } : {}) } : null; }
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
-  private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean }> {
+  private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean; ms?: number }> {
     const j = await this.ask("where", agentId), f = j?.["finished"] as Record<string, unknown> | null | undefined;
     if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
     const w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
-    return { ...(w ? { w } : {}), runs: w?.moving === true || (typeof j?.["readyIn"] === "number" && j["readyIn"] > 0) };
+    const ms = typeof j?.["readyIn"] === "number" && j["readyIn"] > 0 ? j["readyIn"] : undefined;
+    return { ...(w ? { w } : {}), runs: w?.moving === true || ms !== undefined, ...(ms ? { ms } : {}) };
   }
 
   // ─── what they set out to do ───────────────────────────────────────────────
@@ -330,8 +344,19 @@ export class World {
 
   /** What goes under a wake: what is around them, what they can do, and how. "" when the world can't be asked. */
   async scene(agentId: string, prompt = ""): Promise<string> { return (await this.read(agentId, prompt)).text; }
-  /** The same, with what in it the world said. */
-  async read(agentId: string, prompt = ""): Promise<{ text: string; heard?: Heard }> {
+  /** How they act was told in this conversation, and they still have it: every turn reads the whole conversation again, so saying it each time adds up. */
+  private readonly taught = new Map<string, { sig: string; at: number; n: number }>();
+  /** Is it time to tell all of it? The first time, every eighth time, after some hours (the conversation may be a new one), and when their body or moves changed. */
+  private teach(session: string, sig: string): boolean {
+    const t = this.taught.get(session);
+    if (t && t.sig === sig && t.n < TEACH_EVERY - 1 && Date.now() - t.at < TEACH_MS) { t.n++; return false; }
+    this.taught.delete(session);
+    this.taught.set(session, { sig, at: Date.now(), n: 0 });
+    if (this.taught.size > 500) this.taught.delete(this.taught.keys().next().value!);
+    return true;
+  }
+  /** The same, with what in it the world said. With `session`, how to act is told in full only now and then. */
+  async read(agentId: string, prompt = "", session?: string): Promise<{ text: string; heard?: Heard }> {
     const fin = (await this.now(agentId)).w?.finished, j = await this.ask("look", agentId), was = this.shown.get(agentId);
     if (!j) return { text: "" };
     const over = fin && !(was?.told && was.id === fin.id) ? fin.what : undefined;
@@ -352,14 +377,19 @@ export class World {
       setInHand(agentId, core.toolsInHand(h, Date.now()));
       L.push(...core.describeHabits(core.comesToMind(h, { sees, can }, Date.now())));
     }
-    L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
-    L.push(`Up to ${core.MAX_INTENT_STEPS} things in a row are fine too: "DO: ${can[0] ?? "this"}, then ${can[1] ?? "that"}". They happen by themselves, and you're only asked again when something goes differently. Add "then tell me" to hear when it's all done.`);
-    if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
-    L.push('Words you say or write go between quotes, and arrive exactly like that: DO: say to Wren: "morning!"');
+    const names = moves.slice(0, 20), brief = session !== undefined && !this.teach(session, JSON.stringify([body, names.map((m) => m.name)]));
+    if (brief) L.push(`One thing, or up to ${core.MAX_INTENT_STEPS} with ", then", goes on the last line as before: "DO: ${can[0] ?? "something"}, because ...". Or leave it out.`);
+    else {
+      L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
+      L.push(`Up to ${core.MAX_INTENT_STEPS} things in a row are fine too: "DO: ${can[0] ?? "this"}, then ${can[1] ?? "that"}". They happen by themselves, and you're only asked again when something goes differently. Add "then tell me" to hear when it's all done.`);
+      if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
+      L.push('Words you say or write go between quotes, and arrive exactly like that: DO: say to Wren: "morning!"');
+    }
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     for (const [mark, w] of marks) L.push(`${mark} stands for ${quoted(w)}.`);
-    if (moves.length) L.push(`Moves you made up: ${moves.slice(0, 20).map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
-    if (body) {
+    if (brief) L.push(`Your body${names.length ? " and the moves you made up are" : " is"} as before${names.length ? `: ${names.map((m) => m.name).join("; ")}` : ""}.`);
+    else if (moves.length) L.push(`Moves you made up: ${names.map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
+    if (body && !brief) {
       const poses = body["pose"]?.drawn ? body["pose"].poses! : null, one = poses && (poses[1] ?? poses[0]!);
       L.push(`Your body is free. Make up any move or dance and it's yours by name from then on: "DO: make up a dance called rain dance: ${core.moveKey(one ?? "") ? `${one}, then ${poses!.at(-1)}` : wordsFor(body)}, then all of it again". Leave the name out to just try it, and "DO: call that ..." keeps it. Your body: ${core.describeBody(body)}.`);
       if (one) L.push("A pose that isn't drawn is fine too. The nearest drawing stands in for it for as long as yours isn't drawn, so let your words tell the rest.");
