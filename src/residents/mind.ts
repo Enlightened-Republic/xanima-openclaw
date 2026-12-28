@@ -11,7 +11,7 @@ import { outsideWords } from "../outside-words.js";
 import { localWakeStore, type SubagentRuntime } from "../self-wake.js";
 import { splitAct } from "../world.js";
 import type { Resident } from "./config.js";
-import { answeredFor, offers, refusing, signs, whoSaid, withVoices, type Said } from "./town.js";
+import { answeredFor, offers, ordered, refusing, signs, whoSaid, withVoices, type Said } from "./town.js";
 import type { Message, Model, ToolCall, ToolDef } from "./model.js";
 
 /** Turns still in their head as they were. What is older is in their memory. When it's too many, half of them go
@@ -105,6 +105,7 @@ export class Minds implements SubagentRuntime {
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });
     outsideWords().front(session, known);
     const held = offers(seen), hand = to && /says to you: "\(without a word: /.test(woke) ? held.find((h) => h.from === to) : undefined;
+    const order = to && !before ? ordered(seen, woke, to) : null, wanted = order && order !== "unclear" ? order : null;
     const voices = whoSaid(seen, this.voices.get(who.id)), voiced = (t: string) => withVoices(t, voices);
     this.voices.set(who.id, voices);
     const about = signs(seen, who.name, this.o.owner);
@@ -116,7 +117,7 @@ export class Minds implements SubagentRuntime {
     const messages: Message[] = [
       { role: "system", content: aboutThem(who, core.getSelfModel(who.id)?.identity || who.who, this.o.owner) },
       ...past.flatMap((t): Message[] => [{ role: "user", content: t.woke }, { role: "assistant", content: t.said }]),
-      { role: "user", content: [header, clock(), voiced(known), about, recall, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
+      { role: "user", content: [header, clock(), voiced(known), about, recall, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : wanted ? `${to} ordered: ${wanted.item}${wanted.price ? `, ${wanted.price}` : ""}. Saying yes makes nothing. To make it: DO: say to ${to}: "...", then ${wanted.make}   To turn it down: DO: say to ${to}: "...", then turn ${to} down` : order ? `${to} wants something, and it isn't clear what. Ask them: DO: say to ${to}: "..."` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
     ];
     let said = "";
     for (let round = 0; ; round++) {
@@ -133,9 +134,9 @@ export class Minds implements SubagentRuntime {
     const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke, who.name) : "";
     if (meanwhile) try { said = outLoud((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `Nobody heard that. ${alreadySaid(to!, meanwhile)}` }], [], stranger)).text, to!); } catch { said = splitAct(said).words; } // better nothing than twice
     // They said they'd do something, and that was all. A person gets up and does it.
-    const word = to && !hand && !meanwhile ? promised(said) : "";
+    const word = to && !hand && !meanwhile ? (wanted ? onlyWords(said)?.line : promised(said)) ?? "" : "";
     if (word) try {
-      const next = /^[ \t>*_`]*DO:[*_`]*[ \t]*(.+)$/im.exec((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `You say that out loud now. Is there something in it that you do right away? Then do all of it now, in order, in the words of what you can do there: DO: ..., then ... If there isn't: DO: nothing` }], [], stranger)).text)?.[1]?.trim() ?? "";
+      const next = /^[ \t>*_`]*DO:[*_`]*[ \t]*(.+)$/im.exec((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: wanted ? `You say that out loud now. That alone makes nothing, and ${to} waits. If it was a yes: DO: ${wanted.make}   If it was a no: DO: turn ${to} down   If you asked them something first: DO: nothing` : `You say that out loud now. Is there something in it that you do right away? Then do all of it now, in order, in the words of what you can do there: DO: ..., then ... If there isn't: DO: nothing` }], [], stranger)).text)?.[1]?.trim() ?? "";
       if (next && !/^(?:\{|nothing\b|none\b)/i.test(next) && !SPEAKS.test(`DO: ${next}`)) said = said.replace(word, `${word}, then ${next}`);
     } catch { /* then it stays a promise */ }
     said = refusing(said, held);
@@ -197,10 +198,15 @@ export function wordsFirst(said: string, to: string): string {
   return said.replace(new RegExp(`^([ \\t>*_\`]*DO:[*_\`]*[ \\t]*)([^"\\n]+?),? then ((?:say|tell|answer|reply)\\b[^":\\n]*\\b${who}\\b[^"\\n]*"[^"\\n]*")`, "im"), "$1$3, then $2");
 }
 const SPEAKS = /^[ \t>*_`]*DO:[^\n]*\b(?:say|tell|answer|reply|whisper|shout)\b/im;
+/** They speak, and do nothing else. */
+function onlyWords(said: string): { line: string; words: string } | null {
+  const acts = [...said.matchAll(/^[ \t>*_`]*DO:.*$/gim)].map((m) => m[0]), one = acts.length === 1 ? /^[ \t>*_`]*DO:[*_`]*[ \t]*(?:say|tell|answer|reply)\b[^":\n]*:?[ \t]*"([^"\n]*)"[ \t.*_`]*$/i.exec(acts[0]!) : null;
+  return one ? { line: acts[0]!.trimEnd(), words: one[1]! } : null;
+}
 /** The line they speak, when it says they are about to do something and nothing is done. */
 export function promised(said: string): string {
-  const acts = [...said.matchAll(/^[ \t>*_`]*DO:.*$/gim)].map((m) => m[0]), one = acts.length === 1 ? /^[ \t>*_`]*DO:[*_`]*[ \t]*(?:say|tell|answer|reply)\b[^":\n]*:?[ \t]*"([^"\n]*)"[ \t.*_`]*$/i.exec(acts[0]!) : null;
-  return one && /\b(?:I['’]ll|I will|I['’]m (?:going|off|on it|out|down|heading|coming)|going|on (?:it|my way)|coming (?:right )?up|let me|right away|be right back)\b/i.test(one[1]!) ? acts[0]!.trimEnd() : "";
+  const one = onlyWords(said);
+  return one && /\b(?:I['’]ll|I will|I['’]m (?:going|off|on it|out|down|heading|coming)|going|on (?:it|my way)|coming (?:right )?up|let me|right away|be right back)\b/i.test(one.words) ? one.line : "";
 }
 const alreadySaid = (to: string, answer: string) => `You were slow, and you already answered ${to} without thinking: "${answer}" They heard that. If there is something to add that follows on from it, and doesn't say it again, add it: DO: say to ${to}: "..." Otherwise let it be.`;
 

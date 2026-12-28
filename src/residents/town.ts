@@ -10,6 +10,8 @@
 //       `answered: "town"`: they took too long, and the town had their body say `answer`.
 //       `far`: metres to who spoke. A visitor who speaks right beside them may well mean them, whoever else is there, and so may one a
 //       few steps away who names something from `senses.prices`.
+//       `order: { item, rc?, say }`: with these words they ordered something. `say` is what makes it, and "turn <name> down" turns it down.
+//       `order: { unclear: true }`: they want something, and the town can't tell what. Talk alone makes nothing.
 //   senses.near: [{ name?, visitor?, doing? }]     who is there
 //   senses.waiting: [{ id?, what, from?, fromId?, visitor?, owner?, says? }]
 //       What somebody wants of them right now wakes them like a word: a "customer", where `says` is what they want ("a loaf"), or
@@ -73,7 +75,7 @@ function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "may
   const near = obj(where?.["senses"])["near"], out: Array<{ h: Obj; to: "yes" | "maybe" | "no" }> = [];
   for (const h of list(where?.["heard"])) {
     const mine = !!me && letters(plain(h["from"], 40)) === letters(me), alone = Array.isArray(near) && near.map(obj).filter((p) => letters(plain(p["name"], 40)) !== letters(me)).length <= 1;
-    const to = mine ? "no" : h["toYou"] !== false || named(h["says"], me) ? "yes" : h["owner"] === true || (h["visitor"] === true && (alone || (typeof h["far"] === "number" && (h["far"] <= BESIDE_M || (h["far"] <= COUNTER_M && orders(h["says"], where)))))) || out.some((x) => x.to !== "no" && same(x.h, h)) ? "maybe" : "no";
+    const to = mine ? "no" : h["toYou"] !== false || h["order"] || named(h["says"], me) ? "yes" : h["owner"] === true || (h["visitor"] === true && (alone || (typeof h["far"] === "number" && (h["far"] <= BESIDE_M || (h["far"] <= COUNTER_M && orders(h["says"], where)))))) || out.some((x) => x.to !== "no" && same(x.h, h)) ? "maybe" : "no";
     out.push({ h, to });
   }
   return out;
@@ -94,6 +96,14 @@ export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, stra
 /** Somebody holds something out to them: how to take it, and how not to. */
 export function offers(where: Obj | null): Array<{ from: string; what: string; take: string }> {
   return wants(where).filter(isOffer).map((w) => ({ from: plain(w["from"], 40) || "somebody", what: wish(w), take: takes(w) }));
+}
+/** What `from` ordered with the words that woke them. What makes it goes to the town as it is, so it may be one act and nothing more. */
+export function ordered(where: Obj | null, woke: string, from: string): { item: string; price: string; make: string } | "unclear" | null {
+  const told = letters(woke), h = list(where?.["heard"]).filter((x) => x["order"] && plain(x["from"], 40) === from && letters(plain(x["says"], 200)) && told.includes(letters(plain(x["says"], 200)))).at(-1), o = obj(h?.["order"]);
+  if (!h) return null;
+  const make = plain(o["say"], 120), item = plain(o["item"], 60), rc = o["rc"];
+  if (o["unclear"] === true) return "unclear";
+  return item && make && !/\bthen\b|DO:|[;{}]/i.test(make) ? { item, price: typeof rc === "number" && rc > 0 ? `${rc} RC` : "", make } : null;
 }
 /** "say no to Ann" is only words, and the hand stays out. "refuse Ann" is what they mean. */
 export function refusing(said: string, held: ReadonlyArray<{ from: string }>): string {
