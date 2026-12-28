@@ -165,7 +165,7 @@ export function makeWindow({ agent, agents = [agent], hold = 20, site, port, lau
   function stuck() {
     if (!page) return "";
     const now = Date.now();
-    return lost || (misses >= MISSES ? `did not get there ${misses} times` : now - Math.max(heard, opened) > stuckMs ? "the page says nothing any more" : missed && now - missed > stuckMs ? "no new picture" : "");
+    return lost || (misses >= MISSES ? `did not get there ${misses} times` : now - Math.max(heard, opened) > stuckMs ? "the page says nothing any more" : missed && asked - missed > stuckMs ? "no new picture" : "");
   }
   /** Say what is known about it, keep a picture of it, and start again. A new browser, because after lost graphics the old one keeps 3D switched off. */
   async function mend(why) {
