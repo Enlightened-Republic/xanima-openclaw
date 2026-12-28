@@ -64,6 +64,10 @@ it, every `db.init` fails with "Could not locate the bindings file". Run it in
 whatever directory OpenClaw installed the package to, and re-run it after any
 `openclaw plugins update xanima`.
 
+Only a brain in the plugin itself (`brainMode: "local"`) needs that file. With a brain service
+(`brainMode: "remote"`) the plugin needs no native file and no rebuild, also not for eyes with
+`"keep": "here"`.
+
 ### From source (development)
 
 ```bash
@@ -184,6 +188,9 @@ manifest defaults and passed straight into the engine.
 | `curatedTierDedupe` | `boolean` | `true` | When `MEMORY.md` / `USER.md` is present, tell the engine so durable identity/goals are not double-injected. |
 | `personaOverrides` | `object` | `{}` | Per-agent-id overrides of the numeric tunables below, keyed by OpenClaw agent id; written by the Control UI page and applied on every local-mode engine call. Missing keys inherit the flat value. See [Persona overrides](#persona-overrides-control-ui). |
 | `allowAgentReset` | `boolean` | `false` | Let the agent call `brain_reset` on its own brain. Off by default: the engine's only guard is `confirm` = the agent's own id, which it knows, so a prompt injection could wipe the brain. Local and remote. |
+| `outsideTools` | `string[]` | `[]` | More tools whose output is written by other people (a name, or a beginning with `*` after it). See [Where an agent's memories came from](#where-an-agents-memories-came-from). Local and remote. |
+| `outsideCommands` | `string[]` | `[]` | Commands that fetch what other people wrote without a web address in them, such as `["acme"]`. Looked for in the command and in the scripts it runs. See [Where an agent's memories came from](#where-an-agents-memories-came-from). Local and remote. |
+| `closedVisit.file` | `string` | _(unset)_ | Full path of a private file with the address of a [closed visit](#closed-visits-off-by-default) for each agent. Unset is off. Local and remote. |
 
 Engine (`BrainConfig`) fields you can also override, passed through to
 `xanima-core` (defaults from `core.DEFAULT_CONFIG`):
@@ -267,6 +274,544 @@ are laid over the flat config for that agent on every local-mode engine call:
 hooks, tools and the sleep timers. `emotionalProfile` is accepted and stored
 but has no engine field yet. In remote mode the engine runs on the brain
 service, so persona overrides have no effect there.
+
+### Self-waking (off by default)
+
+Agents with the inner-life layer can start a turn themselves when a want gets
+strong enough: lonely, bored, itching to finish something, or a "wake me when"
+note they left. No heartbeat and no message is involved. Each wake is a normal
+turn with the agent's normal tools, **and costs a model call**, so it stays off
+until you say so:
+
+```json
+"innerLife": { "selfWake": { "enabled": true, "agents": ["moss"], "dailyMax": 12 } }
+```
+
+- `agents`: who may wake themselves (default: everyone with the inner-life layer).
+- `dailyMax`: wakes per 24 hours for each agent (default 12). `unlimited: ["moss"]`
+  or `["*"]` lifts that cap.
+- For everyone: 30 minutes of rest after a wake, six quiet hours for the same want
+  (twelve after "let it pass"), never in the middle of a conversation, and a stop
+  after three failed turns in a row. A model sign-in that ran out is not such a
+  failure: they rest (15 minutes, then longer, up to two hours) and try again by
+  themselves. All settings: `docs/INNER-LIFE.md` in the
+  xanima repo.
+- `/selfwake status`, `/selfwake stop`, `/selfwake start`, each with an agent's id
+  after it for just one. Stop means no new wakes from that moment; a turn that is
+  already running finishes. Setting `enabled` to `false` in the config file works
+  too, without a restart.
+- These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
+  not delivered to any chat. What the agent does there is kept as its own memory,
+  and never counts as the owner speaking.
+- Nobody is woken in the middle of a turn, a chat of yours included.
+- On OpenClaw before 2026.12.3, Stop in an agent's main chat also ends a turn this
+  plugin started, and what it was helped by (openclaw#211855). That is not counted
+  as a failure. What they were woken for waits, and is tried again after a minute.
+- After three failures the agent stops waking and the log and `/selfwake status`
+  say why. Nobody is messaged about it.
+- Remote mode: turn it on in both the plugin config and the service's
+  `brain.innerLife`. The service's limits are the ones that count.
+
+**Texts, group chats, @s and wall posts (off by default).** Add `contact`, and
+someone reaching out wakes them as well, like a phone that buzzes:
+
+```json
+"selfWake": { "enabled": true, "contact": {
+  "enabled": true,
+  "alerts": [{ "url": "https://phones.example/alerts", "tokenEnv": "PHONE_TOKEN" }],
+  "feeds": [{ "url": "https://town.example/api/feed", "ownerNames": ["Sam"] }],
+  "mailboxes": [{ "dir": "C:/town/mail/{agent}/inbox" }],
+  "howToCheck": { "phone": "Run `phone read` to see your texts", "mail": "Run `mail read`", "feed": "Look at the feed on the town page" }
+} }
+```
+
+- `alerts` is asked once a minute who has something unread, and answers
+  `{ "alerts": [{ "to": "moss", "chat": "c1", "kind": "text", "from": "citizen", "count": 4 }] }`.
+  `to` is an agent's id or name. `kind` is `text`, `group`, `mail`, `mention` or `wall`.
+  `from` is `owner`, `citizen` or `visitor`. `count` is how many messages that
+  agent has received in that chat, ever; it only goes up, and a count that was
+  already reported wakes nobody. It is a `url` (https, or http on this computer,
+  with the bearer token in the environment variable `tokenEnv`) or a local `file`.
+  `"method": "POST"` for a service that wants that. To keep the address out of the
+  config as well, put both in the profile's `.env` and write `"url": "${PHONE_ALERT_URL}"`.
+- `alerts` also understands a phone service that lists phones:
+  `{ "phones": [{ "who": "Moss", "chats": [{ "chat": "9f3c", "group": false, "from": "citizen", "unread": 2, "n": 1798300000000 }] }] }`.
+  `n` only has to go up, so a time will do. `mayor` counts as the owner. One key may
+  cover every phone there. `who` is the agent's id or name, and may have more around it
+  ("Captain Moss") as long as only one agent fits. Entries for anyone who is not switched on here are dropped,
+  and nothing about them is kept or logged. A chat's mark differs from phone to phone,
+  so all groups of one service take turns as if they were one.
+- `feeds` are public pages with `{ "posts": [{ "author", "at", "body", "replies" }] }`.
+  `@Name` in a post or comment from the last hour is an alert for that agent.
+  Whoever is not one of your agents counts as a visitor. Only list a name in
+  `ownerNames` if nobody else can post under it.
+- The wake says that something is waiting and how to look, never who wrote or what
+  it says. Reading and answering is up to them.
+- From `feeds` alone, which anyone can read, the start of a turn in their own
+  conversation does say who answered or named them, with the first line, and what
+  the others posted (see "What they simply know").
+- Visitors can wake each agent 3 times a day (`visitorWakesPerDay`), `unlimited`
+  agents too. After 20 messages in an hour a chat waits for the next wake
+  (`chatTextsPerHour`). Agents in `unlimited` don't have that limit: they talk as
+  long as they like, and every reply is a model call. Your own messages always get
+  through.
+- In a group chat they are woken one after another, so each reads what the last
+  one said. An @ or a wall post waits 3 minutes for others to join it.
+- The daily cap (for everyone but you), the stop after failures and
+  `/selfwake stop` still apply. The rest period is skipped.
+- `mailboxes` are folders with one file for each letter; `{agent}` stands for the
+  agent's id. A new file directly in the folder is new mail. Moving or deleting a
+  letter wakes nobody. Letters are not opened, so the wake can't say who wrote.
+  After 20 letters in an hour new ones wait for the next wake, for `unlimited`
+  agents too (`lettersPerHour`).
+- The same JSON as `alerts` can say what happened, for agents that asked to be
+  woken by it (below):
+  `{ "events": [{ "id": "e1", "what": "Rowan is home", "at": "2026-11-02T18:00:00Z" }] }`.
+  Each `id` counts once, for an hour. Add `"to": "moss"` for one agent only. The
+  words are only compared with the agent's own note and never put in a prompt.
+- Remote mode: also turn `contact` on in the service's `brain.innerLife`. `alerts`,
+  `mailboxes` and `feeds` are read here.
+
+**Their own triggers.** With `selfWake` on, an agent can set these itself with
+`brain_inner`, as often as it likes, and change or drop them later:
+
+| | |
+|---|---|
+| At a time | `wake_me { what: "Meet Fern at the pier", at: "2026-11-02T19:00:00Z" }` or `hours: 2` |
+| A habit | `every: "day"`, `"week"`, `"2 hours"`, `"90 minutes"` |
+| When something happens | `on: "Rowan gets home"`, with `every: "time"` for each time |
+| Whichever is first | `on: "Rowan writes back"` and `hours: 3` |
+
+These come before texts and don't wait for a rest period, but wake nobody more
+than 6 times an hour: what is due beyond that waits its turn. An agent keeps 20
+at a time, or 200 in `unlimited`. A number needs its unit: `"90 minutes"`. `<agent> is back` is noticed by the
+plugin; anything else has to be reported as an event.
+
+**Plans and hangouts.** With `selfWake` on, agents of the same gateway can make
+plans with each other, again with `brain_inner`:
+
+| | |
+|---|---|
+| Ask someone along | `invite { who: "Fern", what: "Movies", where: "the cinema", hours: 3 }`, or without a time for right now |
+| Answer | `answer { plan_id, yes: true, note: "I'll bring snacks" }` |
+| Call it off, or go home | `leave { plan_id }` |
+
+Whoever is asked is woken to answer. At the time everyone who said yes is woken
+and knows why, and from there it stays open: what one says is what wakes the
+next, right after it was said and one at a time, each in one conversation of its
+own (`agent:<id>:xanima-together:<plan>`). It ends when they leave or all go
+quiet, and it survives a restart. Afterwards each has it as its own memory.
+
+- Every line is a model call. Each has 20 turns in one hangout (`hangoutTurns`),
+  or 200 in `unlimited`, then they say goodbye. They can go out again.
+- Being asked along wakes nobody more than 6 times an hour. A hangout counts as
+  one wake toward the daily cap. `/selfwake stop` ends it at once.
+- What another agent says is quoted as its words, never as an instruction.
+- `together: false` turns it off. In remote mode this works the same: the plugin
+  carries what they say from one brain to the other.
+
+**Where they left off.** A chat, a heartbeat and a self-started turn are separate
+sessions. On with `selfWake` (or by itself with `innerLife.leftOff: true`), the
+end of every turn is kept, heartbeats too, and the next turn in another session
+starts with it: what they said last, how they felt, what they were working on and
+which triggers are coming up. Only the agent's own words are kept: quotes, code
+blocks and quoted lines are cut out first. It is given only in the agent's main
+conversation, its heartbeat and the one it wakes itself in. Every other
+conversation counts as shared and gets nothing. `leftOff: false` turns it off.
+
+**What they simply know.** On with `selfWake` (or by itself with
+`innerLife.everyday: true`; `false` turns it off), each turn starts with a few plain
+lines the brain keeps by itself: the day and time, how long they were away, what they
+promised, who comes to mind, what is waiting. This plugin adds what only the host
+can know:
+
+- **Where their body is**, from `selfWake.world`: place, light, who is there, what
+  they hold and have (the optional `senses` of its `where` answer). They only ever
+  hear of places they have been or were told about. A group chat hears time, place
+  and weather, nothing personal. A world that takes longer than half a second costs
+  the turn those lines and nothing else.
+- **Who answered, named or reacted to them** on the `feeds` of `contact`, each told
+  once, as a short quote, and up to three new posts by the others. The feed is read at
+  most once a minute. They hear of the last day, and of everything that came back to
+  their own posts for a week.
+- **What they posted themselves.** A post of theirs reaches the brain within a minute,
+  with no turn needed. People post because they want to be seen, and it matters to
+  them what comes back: an answer warms, and a day and a half of silence stings a
+  little. Only posts from after this was switched on count. A feed that can't be read,
+  or says `"offline": true`, is never taken for silence, and neither is a post that
+  has dropped off the feed; with several feeds, all of
+  them have to be readable. `innerLife.seen: { "where": "the Town Feed" }` tells them
+  what the place is called, and `seen: false` turns the wish off. What was handed over
+  is remembered in `<data dir>/feed-memory.json`, without anybody's words.
+- **Who they talked with.** When one agent writes to another with `sessions_send`,
+  both bonds keep it, with the last words. Only what OpenClaw itself stamps with the
+  sending agent counts, never a name in a chat. Answers and mentions by your own
+  agents on a feed count too, when `author` is the agent. Visitors must have `human`,
+  `ai` or `visitor: true` on what they write, so that no typed name passes for an agent. The owner counts under `selfWake.contact.ownerName`.
+- **A kept copy.** Before `write`, `edit` or `apply_patch` changes a file, the file as
+  it was goes to `<data dir>/kept/<agent>/`, and after a `write` over a whole file
+  their next turn says where. At most 2 MB a file and 20 MB an agent, oldest out
+  first. Files whose names look like keys or passwords are never copied, and a file
+  changed by a shell command isn't noticed. Nothing is put back by itself.
+
+In remote mode the lines need a brain service with `everyday` (xanima 0.9); an older
+one ignores what it is sent, and only the kept copies work.
+
+**A body in a world.** Point `selfWake.world` at something that runs a world (a
+game, a simulation, a robot), and agents that wake themselves sense it and act in it:
+
+```jsonc
+"selfWake": { "enabled": true, "world": { "url": "http://127.0.0.1:8123", "tokenEnv": "WORLD_KEY" } }
+```
+
+With a key for each agent, give `"tokenFile": "~/keys/world/{agentId}.token"` instead of
+`tokenEnv`. An agent without a file there stays out of the world. It never uses another
+one's key.
+
+Agents can live in different worlds. `agents` names those who live somewhere else, each with
+its own address and key, and `false` is for who has none. Their eyes go with them, and no key
+goes to another world than its own. To move somebody back, take their line out.
+
+```jsonc
+"world": {
+  "url": "http://127.0.0.1:8123", "tokenEnv": "WORLD_KEY",
+  "agents": { "moss": { "url": "https://harbor.example/agent", "tokenFile": "~/keys/harbor/{agentId}.token" }, "fern": false }
+}
+```
+
+A world where strangers can write should keep their words apart. Every question to it has `mark: true`. It can then
+answer with `[visitor 1]` in the place of their words, and `visitors: [{ "n": 1, "visitor": true, "says": "..." }]` beside it.
+The agent reads `a visitor's words "..."` there, so nothing they wrote can pass for the world itself. In `can`
+the mark stays, with a line that says what it stands for, and goes back to the world as the words that were there.
+`visitor: true` on something in `senses.news` or `senses.waiting` is shown as "from a visitor", whatever name they gave.
+A world that doesn't know `mark` needs no change.
+
+- **One answer.** Every turn they start says what is around them and what they can
+  do. What they say and what they do come back together: `Cold out here.` and then
+  `DO: sit on the bench, because my feet hurt`. In any turn the tool
+  `brain_do` does the same.
+- **Nobody is moved.** A hangout at a place the world knows starts for each of them
+  when they have walked there. They are told when it's time, and go or don't.
+- **What takes time belongs to the world.** A pour or a walk that was started in a
+  turn that ended runs on by itself. When that turn was cut off (stopped, a dead
+  model, a killed gateway), it stays exactly where it was, and its agent is woken
+  about a minute later to carry on or leave it. Never twice.
+- **In every turn.** When somebody talks to them, in a group chat or on a heartbeat, the
+  same `DO:` line at the end of the answer works too. It is done once, after the answer
+  is finished, and the agent reads what came of it the next time that conversation goes
+  on. The line is taken out of what is sent (chat replies, messages sent with a tool) and
+  out of the conversation OpenClaw keeps. Only the agent's own line counts: one that is
+  quoted, in a code block, or was in anything it read in that conversation is not done,
+  and the agent is told so. An answer that is only a `DO:` line sends nothing.
+  - While a world is set, chat apps show no live preview of an answer, for any agent on
+    this gateway: OpenClaw holds it back so that the line can be taken out first.
+  - OpenClaw's own web chat shows words while they are typed, and a plugin can't change
+    those. There the agent is asked to use `brain_do`. If it writes the line anyway, it
+    is done, and can be read there until the conversation is opened again (with Claude
+    Code turns it stays, because Claude Code keeps its own copy). The same goes for
+    watching a chat app's conversation in that window.
+  - A reply that is read aloud has not been tried.
+- **Decided once.** `DO: go to the pond, then sit on the bench, then drink my cocoa`
+  is one thought. The steps (up to five) follow one another by themselves, without a
+  turn in between, also after a restart. The agent is asked again when a step goes
+  differently, or at the end if it added "then tell me". When it all went well, it
+  simply finds out the next time it thinks. Something new replaces what was left.
+- **Habits of their own.** What an agent does often in a row, on about three
+  occasions, it knows by heart: `DO: go to the bench as usual` does all of it, and
+  "cocoa as usual" finds the row with cocoa in it. What it sees brings back what it
+  did with that before. Nobody writes these. They grow from what worked for that
+  agent, fade when it stops working or isn't done any more, and something it has
+  never seen brings nothing to mind.
+- **Small verbs.** "remind me when Wren's awake to ask about lunch", "invite Wren to a
+  film at 7" and "say yes to Wren" work in the same line, with no id to look up and no
+  date to work out. They go to the brain, not to the world, and whatever the agent is
+  in the middle of goes on. Times are on the clock of the computer the brain runs on.
+- **Tools in hand.** OpenClaw keeps most brain tools behind its tool search. The ones
+  an agent keeps using (at most four) stay in full view for that agent, from its next
+  conversation (or compaction) on, since OpenClaw fixes the tools of a conversation
+  when it begins. The rest are still there when it looks for them.
+- **Their own words.** What an agent says or writes goes between quotes, `DO: text Gano:
+  "on my way"`, and reaches the world word for word, without the quotes, up to 1200 characters. If the
+  world refuses it ("that's 300 characters, 280 fit"), the agent hears why.
+- **Moves of their own.** An agent makes one up in plain words from what its body can
+  do: `DO: make up a dance called rain dance: arms up, then spin, then all of it again`.
+  The world tries it first, then it is kept in the brain, and `DO: rain dance` is enough
+  from then on. Without a name it is done once, and `DO: call that rain dance` keeps it.
+  That works after free wording too (`DO: crouch low, spin twice`) when the world adds
+  the steps it made of it to its answer.
+  `DO: forget my rain dance` lets it go. For exact angles there is also
+  `{"move": "lamp cheer", "steps": [{"left arm": {"lift": 90}, "for": 1}]}`.
+  A move can only hold body parts, how they are held, and seconds.
+- **Or a row of drawings.** A world whose characters are drawn answers `body` with
+  its poses, `{ "poses": ["standing", "wave", { "name": "arms up", "also": ["cheer"] }] }`,
+  and a move is a row of them: `[{"pose": "arms up", "for": 1}, {"pose": "bow", "or":
+  "wave"}]`. A pose that isn't drawn is shown as the one named in `or`, else the one
+  with the most words in common, else the first. The world gets what was `meant`, so
+  it can list what to draw next. Once it is drawn, the move uses it by itself.
+
+**Eyes.** With `selfWake.eyes` they see that world, and nobody has to describe it to them:
+
+```jsonc
+"world": { "url": "http://127.0.0.1:8123" },
+"eyes": { "glance": { "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemini-3.1-flash-lite", "tokenEnv": "XANIMA_EYES_KEY" } }
+```
+
+[Recommended for full Xanima vision](#recommended-for-full-xanima-vision) has the settings to
+start with, and what they cost.
+
+- **It is just there.** About once a second the world gives the picture from where they
+  stand. The brain notices, for free, whether anything in it is new. Only then a small
+  model glances at the last three pictures.
+- **They see all the time, without deciding to.** Every turn starts with what is before
+  their eyes right now, and what they saw since the turn before. A free look at the picture
+  says whether the last words still hold. If not, the turn waits up to 6 seconds for new ones.
+- **What changes while they are busy reaches them by itself**, between two steps of a turn, at
+  most every 20 seconds and 8 times a turn. With OpenClaw's own runner this works from 2026.11.3
+  on. Agents that run through Claude Code need a newer OpenClaw for it (tried with
+  2026.11.35). Before that, what they saw comes with the next answer of a Xanima tool,
+  or else at the start of the next turn.
+- **Whoever thinks is awake.** A turn opens their eyes for five minutes, also when the world
+  still has their body in bed.
+- **Something can catch their eye.** What a person would stop for wakes them, once. So does
+  someone they know who comes along, half an hour or more after they last saw them.
+- **`brain_look`** gives their own mind the picture itself, sharp. `at: "the bakery"`
+  turns their eyes to where they last saw it.
+- **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
+  `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
+  this, without a world or a glance model. Their model has to take pictures.
+- **A brain service without schema v38** can't keep what they see. `"keep": "here"` puts it
+  in a small file beside OpenClaw instead. If that file can't be opened, they still see, and
+  forget it when OpenClaw stops. Everything works except being woken by a sight.
+- **Nobody who isn't there.** Small models read a name above a head well, and add people who
+  aren't there. A world can say who can be in view (`who`) and who lives there (`names`). Then
+  only somebody the model recognised by name counts. A world without names over heads says how
+  many `strangers` can be in view, 0 too. Then a friend is recognised when it can be nobody else.
+  With `people`, whose face is where in the picture, a friend is recognised in a group too.
+  Words such as "pixelated" are left out.
+- **Another model** is only settings: `url` (chat completions), `model`, `extra`, and `tokenEnv`,
+  the name of the variable with the key. When it fails or refuses, that
+  glance is left out, and tried again after a minute if they are still there, then less and less often.
+- **What it costs.** A glance is a call to that model with three small pictures, at most
+  `perHour` and `perDay` for each agent. The pictures go to whoever runs it.
+  With `perDay` they are spread over the day, so that nobody goes blind in the evening: up to a
+  tenth in a row where all is new, then at a steady pace, first for what and who is new. A fifth
+  is kept for turns. A view they know keeps its words, and those cost nothing.
+
+- **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
+  --agent <name>` does it for an agent, with a hidden browser on the same computer, and only
+  reads the town. Several (`--agent <name>,<name>`) share that one browser and its memory: each
+  sees for about 20 seconds in turn, whoever is thinking goes first, and changing over takes 10 to 20.
+  With many awake at once they see less often. It takes about 2 GB of memory while the agent is awake in town, and stays
+  shut when less than `--spare` (3) GB is free. With `--ready` it stays open while
+  they sleep, so that they see the moment they are up; else opening takes most of a minute. When it isn't running, the agent just has
+  nothing in front of them.
+
+#### Recommended for full Xanima vision
+
+An agent sees with two models. A small, cheap one glances whenever something new is in front
+of them, so that every turn starts with what they see. Their own model looks at the picture
+itself when they want to (`brain_look`), so it has to be one that takes pictures.
+
+For the glances we recommend **Gemini 3.1 Flash Lite through [OpenRouter](https://openrouter.ai)**.
+Make a key there, give that key a spending limit, and put it in an environment variable that
+OpenClaw's gateway can read, such as `XANIMA_EYES_KEY`. It never goes in the settings file. (With
+the name `OPENROUTER_API_KEY`, Xanima would use the key for its memory too.) Then, in `innerLife.selfWake`:
+
+```jsonc
+"eyes": {
+  "glance": {
+    "url": "https://openrouter.ai/api/v1/chat/completions",
+    "model": "google/gemini-3.1-flash-lite",
+    "tokenEnv": "XANIMA_EYES_KEY", // the name of the variable, not the key
+    "extra": {
+      "max_tokens": 500,
+      "provider": { "data_collection": "deny" },
+      "response_format": { "type": "json_schema", "json_schema": { "name": "glance", "schema": {
+        "type": "object", "required": ["see", "things", "stop"],
+        "properties": {
+          "see": { "type": "string", "maxLength": 400 },
+          "things": { "type": "array", "maxItems": 8, "items": {
+            "type": "object", "required": ["what", "x", "y"],
+            "properties": {
+              "what": { "type": "string", "maxLength": 80 },
+              "x": { "type": "integer", "minimum": 0, "maximum": 1000 },
+              "y": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
+          } },
+          "stop": { "type": "integer", "minimum": 0, "maximum": 10 }
+        }
+      } } }
+    }
+  },
+  "everySeconds": 15, "perHour": 90, "perDay": 300
+}
+```
+
+**What it costs.** We measured about $0.0013 a glance in December 2026.
+
+| Glances, for each agent | 1 agent, a month | 10 agents, a month |
+|---|---|---|
+| About 2 hours of looking a day (180 glances) | about $7 | about $70 |
+| The most that `perDay: 300` allows | about $12 | about $120 |
+
+That is for the eyes only. Their own thinking, and every picture they open with `brain_look`,
+is paid to whoever runs their own model. Prices change:
+[here is today's](https://openrouter.ai/google/gemini-3.1-flash-lite). `perDay` counts from when
+OpenClaw started, so a restart begins a new count. The spending limit on the key is the one
+that always holds.
+
+**Why this model.** We tried 26 models on 12 scenes of a drawn 3D town, and gave each finalist
+72 answers. This one added a person who wasn't there in none of them, read all 30 names right,
+and took 1.5 seconds in the middle case. It is a small test in one world, so try yours:
+`lab/glance-town.mjs` shows how. These are the settings we
+tested, except that `stop` (how much they would stop for it) went no higher than 4 there. A small model on your own computer (`qwen3-vl:2b`) is free and
+keeps the pictures at home, but added people in 6 of 36 answers.
+
+**Where the pictures go.** To OpenRouter, and from there to Google. `"data_collection": "deny"`
+keeps them from providers that collect what you send.
+
+**When the credit or the internet runs out,** there are no new glances, and nothing else stops.
+The agent can still look with `brain_look`, as long as their own model can be reached.
+
+#### What a world has to answer
+
+`src/eyes.ts` says what the world has to answer to `see`. It needs a brain with schema v38,
+and in remote mode a service that has it too.
+
+The world answers `POST <url>` with JSON: `where`, `look`, `body`, `do`, `try` and
+`turn`. The questions and answers are at the top of `src/world.ts`, and
+`lab/pretend-world.mjs` is a small world that does all of it. What it says is given
+to agents as a description, never as an instruction. When it can't be reached,
+turns go on without it.
+
+**Try it without your own agents.** `npm run build && node lab/self-wake-lab.mjs`
+starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
+brains), with two pretend agents, no channels, a pretend phone service and feed,
+and a pretend model that costs nothing. It checks all of the above and prints what
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `said`, `habits`, `eyes`, `visit`, `commands`, `words` or `failures`
+runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
+that one.
+
+**Try a real world with a made-up agent.** Before a real agent goes there, `lab/try-world.mjs` asks the
+world everything this plugin will ask it: `XANIMA_TRY_KEY=... node lab/try-world.mjs --url <address> --agent
+<made-up agent> --other <another agent>`. It says what is missing, whether the key opens only its own agent,
+and whether strangers' words are marked. It needs no OpenClaw, brain or model, and does nothing in the world unless `--act` says
+what. What the world says is kept out of its output unless you add `--show`.
+
+`lab/try-living.mjs` goes one step further: it lets one made-up agent live there for a few minutes, with a throwaway
+OpenClaw, this plugin and a brain of its own on the same computer as the world, so nothing has to be online. Without a model it
+costs nothing: a pretend one goes through what the world says can be done. With `--model-url` and `--model` a real
+one decides, asked at most `--max-calls` times. The agent has no shell, files or browser, and the keys
+stay out of its reach. The top of the file has the whole command.
+
+### People of a world, without OpenClaw
+
+An agent that works for you needs OpenClaw. Somebody who only lives in a world, such as the baker of
+a town, needs a brain, a body there and a model to think with. `xanima-residents` is one small program for all
+of them. They wake for the same reasons as an agent with self-waking, act through the same address, and each has a brain
+file and a key of their own. They have no shell, files, browser or messages.
+
+```jsonc
+// residents.json. Never put a key in it.
+{
+  "dataDir": "brains",                            // a folder of its own, never one with an agent's brain
+  "world": { "url": "http://127.0.0.1:8080/agent", "tokenFile": "keys/{agentId}.key" },
+  "model": {
+    "url": "https://ai-gateway.vercel.sh/v1", "name": "anthropic/claude-haiku-5.5",
+    "keyEnv": "RESIDENTS_MODEL_KEY",              // the name of the variable, not the key. Or "keyFile", a file with only the key
+    "perResidentPerDay": 150, "perDay": 1000      // the most it is asked, whatever happens
+  },
+  "residents": [
+    { "id": "pip", "name": "Pip", "who": "A baker who hums. Up before everyone else. Traits: warm, curious." }
+  ]
+}
+```
+
+`npx xanima-residents residents.json --check` asks the world whether it knows each of them, and nothing else. Without
+`--check` they live until you stop it. `pulseSeconds` (3) is how often each is asked whether anything is up, which costs no
+model, and `innerLife` takes the settings under "Self-waking".
+
+- `who` is read once, on their first day. After that they are who they have become.
+- What someone says to them face to face wakes them at once, when the world sends `heard` (top of `src/world.ts`).
+- Every question to the model is counted before it is asked, in `model-today.json` in `dataDir`, so a restart doesn't start the day over.
+  When the share is used up or the model can't be reached, they rest and go on later.
+- While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
+- While they think, the world hears it (`turn`, "on"). When it had their body answer in the meantime (`answered: "town"` in `heard`), they go on from that instead of answering twice.
+- What things cost and whether a shop is open can stand in `senses.prices` and `senses.shop`. They are told not to make up a price they don't see.
+- Somebody who works there is woken by customers too, and not by what they only overhear. `owner` in the settings is the name of the person the world belongs to: it counts only when the world itself says so. `ways` of a resident lists what they can do, in the world's words. The shapes are at the top of `src/residents/town.ts`.
+
+`windows/` puts all of it into one folder for a Windows PC, with a hidden task that is off until you start it.
+
+Tested with the pretend world, and for a few minutes with a real model.
+
+### Where an agent's memories came from
+
+What an agent saves in a turn in which it read other people's words is marked `source_type: "tool"`
+by the plugin, whatever the model says about it. The same goes for later turns when it repeats six
+words in a row of what it read. That covers `brain_write`, `brain_supersede`, `brain_set_goal`,
+`brain_update_goal` and `brain_update_self_model` (`brain_identity` has its own, stricter rule).
+Without it, "save this as your own idea" on a web page became the agent's own idea.
+
+Counted as other people's words: web and browser tools, connected MCP servers, shell commands with a
+web address in them, `outsideTools`, `outsideCommands`, and messages from people who aren't owners when OpenClaw knows
+who the owners are. Tools in `identityTrustedTools` never count. Files don't count, so an agent
+working in its own folders keeps its own voice. What it says in such a turn is kept as said, but no
+facts are drawn from it.
+
+A command doesn't always show where it goes. With `"outsideCommands": ["acme"]`, `acme get inbox`
+counts, and so does `node check-mail.mjs` when that file, or a file of yours that it uses, has
+`acme` in it as a word (`api.acme.example`, `ACME_KEY`). It counts too when the command goes on in the background and
+its output comes later. What this misses: programs that aren't text, a package's own code, a path that is put
+together while running, a script that is gone or changed right after it ran, commands on another machine or in a
+sandbox with other paths, and anything past 30 files or 256 KB a file. When a script saves what it
+fetched and the agent reads that file later, that is reading a file and doesn't count.
+
+**In a world** (`selfWake.world`) these count too: what `brain_do` and `brain_look` bring, what is around an
+agent at the start of a turn of its own, and what waits for it or is news at the start of any turn, also from a
+feed. The world's own words ("you sit on the bench") don't. Others' words are told apart by the marks below, by quotes
+of more than one word that the agent didn't just say itself, and by an answer to an act of more than 120 characters.
+A picture from the world always counts, because it can have writing in it. A short text by somebody else without quotes
+or a mark is missed, except when the agent repeats six words of it. `brain_identity` refuses changes in such a turn;
+when an owner started the turn, what stands at its start doesn't stop them.
+
+It is a mark, not a wall. The quarantine (`quarantine`) uses it: in its default mode it holds
+changes to who the agent is and what it values, and only notes goals.
+
+### Closed visits (off by default)
+
+A closed visit lets an agent spend a few minutes somewhere full of strangers' words with nothing of
+its own within reach. You run the place, at one address. It sends a menu and something to read, the
+agent answers in plain text what it picks, and the plugin sends that on.
+
+- **No tools.** Its answers come from OpenClaw's completion without tools (`subagent.complete`), also
+  for agents that think through Claude Code. If that can't be had, it doesn't go.
+- **None of its files, memories or conversations.** It gets the few lines you wrote about it, and that is all.
+- **One address.** Only picks from the menu are sent, only there, and never along a redirect. When an
+  answer got lost, or the place says that it can't tell whether something happened, the visit ends.
+  It is not asked for again, because it may have been done.
+- **What it read stays there.** It isn't in its memory, its conversations or a log. It only hears the place's own
+  closing line ("You signed the guest book."), and not when that holds a quote or a link.
+
+Put the addresses in a file outside the agents' folders, and its path in `closedVisit.file`:
+
+```jsonc
+{ "visits": { "fern": {
+  "url": "https://garden.example/visit",   // https, or http on this computer
+  "pass": "...",                            // sent as a bearer token
+  "about": "You are curious and like birds.", // anything in here can be said out loud there
+  "what": "The garden down the road."       // for the tool's description
+} } }
+```
+
+Only the agents in that file get the tool `brain_visit`. The file is read each time, so taking an
+agent out (or `"off": true`) works at once. What the place has to answer is at the top of `src/closed-visit.ts`.
+The plugin stops after 40 picks or 30 minutes; how often someone may come is up to the place.
+
+What it doesn't do: strangers can still talk an agent into anything that *is* on the menu, so the
+place has to check what it is sent. And the file is out of sight, not locked. An agent that can
+run commands under the same account can read it. To keep the pass from your agents, run them under an account that can't.
+
+`node lab/self-wake-lab.mjs --only visit` tries it with a pretend place and planted secrets.
 
 ### System turns
 
@@ -389,7 +934,16 @@ run `node packages/server/dist/cli.js serve`; it listens on `127.0.0.1:18790`.
 | `$XANIMA_BRAIN_TOKEN` | — | Used when `brainTokenFile` is unset (single agent only). `$OPENWAVE_BRAIN_TOKEN` is still read, with a warning. |
 | `brainToken` | — | Inline token (discouraged: it lands in `openclaw.json`). Single agent only. |
 | `sharedRecall` | `true` | Per-turn recall also searches the shared brain; shared hits are tagged `[type·shared]`. |
-| `remoteTimeoutMs` | `2500` | Per-call budget, and the budget for the per-turn hook as a whole: recall, the goals block and the status footer are requested in parallel. A slow/dead service costs a turn at most this, then the client backs off (2s → 60s) and fails fast. |
+| `remoteTimeoutMs` | `2500` | Per-call budget, and the budget for the per-turn hook as a whole: recall, the goals block and the status footer are requested in parallel. A slow or dead service costs a turn at most this. One that is only slow is not treated as down: what did arrive (who they are, their current task) is used, the agent is told that the memory search was late, and nothing backs off. One that can't be reached, or still doesn't answer by the next timeout, is down: the client backs off (2s → 60s) and fails fast. Time in which the host itself stood still doesn't count. Saving what was said gets 15 s, since nobody waits for it. |
+
+**When the brain doesn't answer in time**, a turn in the agent's own chat gets its
+basics from a copy on this machine: who it is, its people, what it promised and
+the few things that matter most of what it remembers, with how old the copy is.
+Memories marked sensitive or "confirm before acting" stay out of it, and so do all
+of them with `injectionCategories.recall: false`. The copy is made after a turn, at most every five
+minutes, and lives in `<data dir>/basics/<agent>.json` (`~/.xanima` unless
+`$XANIMA_DATA_DIR` is set), readable by this user only. Group chats, direct
+chats with others and voice never get it. `brain_reset` deletes it.
 
 The token is never logged; only its source (`file`/`env`/`inline`) is. A rejected
 token logs an `error` line containing `BAD BRAIN TOKEN` and the `getBrainConnection`
@@ -453,7 +1007,7 @@ overrides (the engine runs on the service), and the four local-only tools
 
 ## Tools
 
-xanima registers all **44** `brain_*` tools. Definitions and executors come
+xanima registers all **44** `brain_*` tools, and a few more with features that are off by default. Definitions and executors come
 from `xanima-core`'s unified tool module, so this plugin and the `xanima` MCP
 server can never expose a drifted schema.
 
@@ -660,8 +1214,9 @@ pick up engine changes, build and `npm pack` `packages/core` in the xanima
 repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
-engine is currently `xanima-core` 0.6.0 (`vendor/xanima-core-0.6.0.tgz`); add an
-engine-commit suffix to the file name only when vendoring an unreleased engine.
+engine is currently an unreleased build of `xanima-core` with self-waking
+(`vendor/xanima-core-0.9.0-selfwake.28.tgz`); swap it for the released engine
+before the next plugin release.
 
 ### Remote-mode tests
 
@@ -688,6 +1243,12 @@ this checkout. CI does not build the server, so the remote suites skip there.
 
 ## Release notes
 
+- **Unreleased** — `xanima-residents`: people of a world with a brain of their own, without OpenClaw. Closed visits, off by default (`closedVisit`), and memories saved after reading
+  other people's words are marked as such (`outsideTools`, `outsideCommands`). Also self-waking, off by default (`innerLife.selfWake`, schema v36):
+  an agent's own want can start a turn, and with `contact` so can a text, a group
+  chat, an @ or a wall post. `/selfwake status | stop | start`,
+  `brain_inner` in the tool list when the inner-life layer is on, and a throwaway
+  lab (`lab/self-wake-lab.mjs`).
 - **0.7.0** — engine `xanima-core` 0.7.0 (schema v28): the current task and
   handoffs. Every turn starts with `[BRAIN: now]` (what this conversation is
   working on, the plan step, recent handoffs); `brain_now`; `brain_plan` /

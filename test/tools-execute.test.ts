@@ -160,7 +160,11 @@ test("an agent openwave does not serve is refused", async () => {
 });
 
 test("every tool name in the manifest is registered (contracts.tools must match registerTool)", async () => {
-  const mock = setup();
+  const dir = mkdtempSync(join(tmpdir(), "ow-visits-")), visits = join(dir, "visits.json"); // brain_visit is only there for who has one
+  dirs.push(dir);
+  writeFileSync(visits, JSON.stringify({ visits: { [A]: { url: "http://127.0.0.1:9", pass: "made-up-pass" } } }));
+  const mock = makeMockApi({ enabled: true, config: { agents: [A], closedVisit: { file: visits }, innerLife: { selfWake: { enabled: true, world: { url: "http://127.0.0.1:9" }, eyes: true } } } }); // brain_inner is registered only with the inner life on, brain_do only with a world, brain_look only with eyes
+  plugin.register(mock.api as never);
   const registered = mock.rec.tools.map((e: unknown) => (typeof e === "function" ? (e as (c: ToolCtx) => { name: string })({ agentId: A }) : (e as { name: string })).name).sort();
   const manifest = (await import("../openclaw.plugin.json", { with: { type: "json" } })).default as { contracts: { tools: string[] } };
 

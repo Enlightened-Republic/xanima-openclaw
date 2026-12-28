@@ -54,7 +54,11 @@
       "brain_unpublish",
       "brain_room_query",
       "brain_subscribe",
-      "brain_identity"
+      "brain_identity",
+      "brain_inner",
+      "brain_do",
+      "brain_look",
+      "brain_visit"
     ]
   },
   "configSchema": {
@@ -628,6 +632,33 @@
         "default": [],
         "description": "Tools whose output does NOT mark a turn as tool-influenced for brain_identity (default none: any non-memory tool output means an identity change in that run is refused)."
       },
+      "outsideTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "More tools whose output is written by other people (a name, or a beginning with * after it). What the agent saves in a turn that read such words is marked as coming from a tool instead of as its own idea. Web and browser tools, connected MCP servers and shell commands with a web address count already; identityTrustedTools never do."
+      },
+      "outsideCommands": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Commands that fetch what other people wrote without a web address in them: a program's name, or an address that is inside a script. Looked for as a whole word in the command and in the script files it runs."
+      },
+      "closedVisit": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Closed visits (brain_visit), off by default: an agent spends a few minutes at one address of the owner's, without tools, files or memories. See the README.",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Full path of a private JSON file with the address and the pass for each agent. Keep it outside the agents' own folders."
+          }
+        }
+      },
       "injectionCategories": {
         "type": "object",
         "additionalProperties": false,
@@ -679,6 +710,403 @@
         "type": "boolean",
         "default": true,
         "description": "0.5.0: rooms (named shared namespaces with members) on the brain service; no room exists until an admin creates one. Local mode has no rooms."
+      },
+      "innerLife": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "selfWake": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean",
+                        "description": "Must be true for any agent to wake itself."
+                      },
+                      "agents": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Only these agents wake themselves. Unset: every served agent."
+                      },
+                      "unlimited": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Agents with no daily cap (\"*\" = all)."
+                      },
+                      "dailyMax": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Wakes per 24 h for every other agent (default 12)."
+                      },
+                      "restMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Rest after any wake (default 30)."
+                      },
+                      "sameWantHours": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Quiet for the want that caused a wake (default 6, doubled after \"let it pass\")."
+                      },
+                      "quietMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "No wake while the last conversation turn is newer than this (default 10)."
+                      },
+                      "maxFailures": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "Failed turns in a row before that agent's self-waking stops (default 3). Applies to unlimited agents too."
+                      },
+                      "pulseSeconds": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "How often to check (default 60). A check is arithmetic only, no model call."
+                      },
+                      "contact": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "enabled": {
+                                "type": "boolean",
+                                "description": "Must be true for a text or an @ to wake anyone."
+                              },
+                              "ownerName": {
+                                "type": "string",
+                                "maxLength": 40,
+                                "description": "How a wake names you (default \"your owner\")."
+                              },
+                              "howToCheck": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "phone": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  "mail": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  "feed": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  }
+                                },
+                                "description": "Added to the wake: how they look at their phone, their mailbox and the feed."
+                              },
+                              "visitorWakesPerDay": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Wakes per 24 h that visitors can cause for each agent, unlimited ones too (default 3)."
+                              },
+                              "chatTextsPerHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Messages an agent receives in one chat in an hour before new ones wait for its next wake (default 20, 0 = no limit). Yours never wait, and unlimited agents have no such limit."
+                              },
+                              "feedDelayMinutes": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "How long an @ or a wall post waits for others to join it (default 3)."
+                              },
+                              "alerts": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "file": {
+                                      "type": "string"
+                                    },
+                                    "method": {
+                                      "type": "string",
+                                      "enum": [
+                                        "GET",
+                                        "POST"
+                                      ],
+                                      "description": "How the url is asked. Default GET."
+                                    },
+                                    "tokenEnv": {
+                                      "type": "string",
+                                      "description": "Name of the environment variable that holds the bearer token."
+                                    }
+                                  }
+                                },
+                                "description": "Where to ask who has something unread, and what has just happened: a url or a local file."
+                              },
+                              "feeds": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "ownerNames": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "description": "Names on that feed that only you can have. Posts under them count as yours."
+                                    }
+                                  },
+                                  "required": [
+                                    "url"
+                                  ]
+                                },
+                                "description": "Public feeds to look for @Name in."
+                              },
+                              "mailboxes": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "dir": {
+                                      "type": "string",
+                                      "description": "The folder new letters arrive in, one file for each. {agent} stands for the agent's id."
+                                    },
+                                    "from": {
+                                      "type": "string",
+                                      "enum": [
+                                        "owner",
+                                        "citizen",
+                                        "visitor"
+                                      ],
+                                      "description": "Who the letters are from, for the limits (default citizen)."
+                                    }
+                                  },
+                                  "required": [
+                                    "dir"
+                                  ]
+                                },
+                                "description": "Mailbox folders to watch for new letters."
+                              },
+                              "lettersPerHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Letters an agent receives in one mailbox in an hour before new ones wait for its next wake. For unlimited agents too. 0 = no limit (default 20)."
+                              }
+                            }
+                          }
+                        ],
+                        "description": "Texts, group chats, @s and wall posts may wake them. Off unless true or enabled: true."
+                      },
+                      "together": {
+                        "type": "boolean",
+                        "description": "Agents can make plans together: everyone who says yes is woken at the time, and they spend it together until they are done. Default: on with selfWake."
+                      },
+                      "idleMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "With a body in a world: minutes of nothing going on before they think of the next thing, by day. 0 is never. Default 90."
+                      },
+                      "talksPerHour": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Wakes in an hour because someone spoke to them face to face in a world (default 40). They don't count toward dailyMax. What comes after that waits."
+                      },
+                      "hangoutTurns": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "Turns each in one hangout for agents not in unlimited (default 20; unlimited ones have 200)."
+                      },
+                      "world": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "description": "Where the world answers. It gets one POST with JSON for each question (see the README)."
+                          },
+                          "tokenEnv": {
+                            "type": "string",
+                            "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                          },
+                          "tokenFile": {
+                            "type": "string",
+                            "description": "Instead of tokenEnv, a file with each agent's own bearer token: {agentId} in the path is the agent, ~ is your home folder. An agent without one stays out of the world."
+                          },
+                          "agents": {
+                            "type": "object",
+                            "description": "Agents who live in another world than the one above, each with its own address and key, or false for none. Their eyes go with them.",
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean",
+                                  "enum": [
+                                    false
+                                  ]
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "url"
+                                  ],
+                                  "properties": {
+                                    "url": {
+                                      "type": "string",
+                                      "description": "Where that world answers."
+                                    },
+                                    "tokenEnv": {
+                                      "type": "string",
+                                      "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                                    },
+                                    "tokenFile": {
+                                      "type": "string",
+                                      "description": "Instead of tokenEnv, a file with the bearer token; {agentId} in the path is the agent."
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "description": "A world these agents have a body in: they sense it on every wake, act in it with their answer, and make up moves of their own. Off unless set."
+                      },
+                      "eyes": {
+                        "description": "Eyes in that world, and for pictures of their own (brain_look). Off unless true or an object. They see by themselves only with glance set.",
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "glance": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "url",
+                                  "model"
+                                ],
+                                "properties": {
+                                  "url": {
+                                    "type": "string",
+                                    "description": "An OpenAI-style chat completions address."
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "description": "A small model that sees pictures."
+                                  },
+                                  "tokenEnv": {
+                                    "type": "string",
+                                    "description": "Name of the environment variable that holds its key. Never the key itself."
+                                  },
+                                  "extra": {
+                                    "type": "object",
+                                    "description": "Sent along with each request, such as { \"reasoning\": { \"enabled\": false } }."
+                                  }
+                                },
+                                "description": "The small model that glances when something is new. It gets the last three pictures, and costs money."
+                              },
+                              "perHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Most glances an hour for each agent (default 240)."
+                              },
+                              "perDay": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Most glances in 24 hours for each agent, counted since OpenClaw started (default: no limit)."
+                              },
+                              "everySeconds": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "The least seconds between two glances (default 5)."
+                              },
+                              "keep": {
+                                "type": "string",
+                                "enum": [
+                                  "brain",
+                                  "here"
+                                ],
+                                "description": "Where what they saw is kept: their brain (default, schema v38), or a small file beside OpenClaw for a brain that does not have it yet. With here, nothing they see wakes them."
+                              },
+                              "folders": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Folders besides their workspace with pictures they may open."
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ],
+                "description": "Wants may start a turn. Off unless true or enabled: true, because each wake is a model turn. Stop at any time with /selfwake stop."
+              },
+              "leftOff": {
+                "type": "boolean",
+                "description": "Keep the end of every turn (heartbeats too) and give it back when the next one starts, in any session. Default: on with selfWake."
+              },
+              "everyday": {
+                "type": "boolean",
+                "description": "Start each turn with what anyone would simply know: the time, how long they were away, where they are, what they promised, what is waiting; and keep a copy of a file before they write over it. Default: on with selfWake."
+              },
+              "seen": {
+                "description": "Wanting to be seen: something good, something that stings or a long quiet makes them want to put something out there, and answers or silence move that. false turns it off. where: what they call the place they post, for example \"the Town Feed\". On the brain service, set it there. Default: on with selfWake.",
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "where": {
+                        "type": "string",
+                        "maxLength": 60
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Inner life (off by default): needs, moods and wants; see docs/INNER-LIFE.md in the xanima repo. true or an object turns it on. On the brain service the same block in its config.json holds the limits."
       },
       "roomRecallMax": {
         "type": "number",

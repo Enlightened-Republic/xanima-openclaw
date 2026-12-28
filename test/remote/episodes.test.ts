@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import plugin, { __remoteRuntimeForTests } from "../../src/index.js";
 import { makeMockApi } from "../mock-api.js";
-import { HAVE_SERVER, LEGACY_SERVER_CLI, SERVER_CLI, startServer, type RunningServer } from "./server-harness.js";
+import { HAVE_SERVER, LEGACY_SERVER_CLI, SERVER_CLI, startServer, startSlowProxy, type RunningServer } from "./server-harness.js";
 
 async function advertised(url: string, token: string): Promise<string[]> {
   const res = await fetch(`${url}/mcp`, {
@@ -60,6 +60,23 @@ for (const [label, cli] of builds) {
       if (label === "legacy" && supported) throw new Error(`legacy build ${cli} unexpectedly advertises brain_episode_append`);
     }, 30_000);
     afterAll(async () => { await svc?.stop(); });
+
+    test("an answer is kept after its question, also when the question takes longer to save", async () => {
+      if (!supported) return;
+      const who = `${agent}-order`, proxy = await startSlowProxy(svc.url), waits = [500, 250, 0, 0]; svc.writeTokenFile(who, svc.mint(who, ["read", "write"]));
+      Object.defineProperty(proxy.delay, "brain_episode_append", { get: () => waits.shift() ?? 0 });
+      const h = setup({ ...svc, url: proxy.url } as RunningServer, who);
+      try {
+        const ctx = { agentId: who, sessionKey: `agent:${who}:telegram:42`, sessionId: "sess-43" };
+        await h.fire("gateway_start", {}, {}); await h.runtime.startupCheck;
+        await h.fire("message_received", { content: "Where does the cassowary sleep these days?" }, ctx);
+        await h.fire("llm_output", { assistantTexts: ["The cassowary sleeps behind the mill."] }, ctx);
+        await h.fire("message_received", { content: "And what does the cassowary eat there?" }, ctx);
+        await h.fire("llm_output", { assistantTexts: ["The cassowary eats plums and figs."] }, ctx);
+        await h.runtime.flushEpisodes();
+        expect(serverEpisodes(svc, who).filter((e) => e.role !== "tool").map((e) => e.content)).toEqual(["Where does the cassowary sleep these days?", "The cassowary sleeps behind the mill.", "And what does the cassowary eat there?", "The cassowary eats plums and figs."]);
+      } finally { await h.runtime.stop(); await proxy.stop(); }
+    });
 
     test("conversation turns, session markers and compaction markers reach the service iff it advertises brain_episode_append", async () => {
       const h = setup(svc, agent);

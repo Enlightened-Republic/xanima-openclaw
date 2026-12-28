@@ -165,6 +165,12 @@ export function isInternalWakeText(raw: string): boolean {
   return false;
 }
 
+/** Session names of turns an agent started itself, alone or in a hangout (self-wake.ts). Real life, not noise: these are never skipped here. */
+export const SELF_WAKE_SESSION = "xanima-self";
+export function isSelfWakeSessionKey(sessionKey: string | undefined): boolean {
+  return !!sessionKey && /^agent:[^:]+:xanima-(?:self|together:[\w-]{1,20})$/.test(sessionKey);
+}
+
 export function isHeartbeatSessionKey(sessionKey: string | undefined): boolean {
   return !!sessionKey && sessionKey.endsWith(":heartbeat");
 }

@@ -45,12 +45,18 @@ import {
   type RemoteConfigFields,
 } from "./remote/settings.js";
 import { NoisePairTracker, classifySystemTurn, isHeartbeatSessionKey, resolveSystemNoiseSettings, type InputProvenanceLike } from "./system-noise.js";
+import { remembered } from "./said-do.js";
+import { inHand } from "./tools-in-hand.js";
+import { localWakeStore, registerSelfWake } from "./self-wake.js";
+import { withNotice } from "./eyes.js";
 import { registerRemoteMode, type RemoteRuntime } from "./remote/register.js";
-import { AgentRoster, isDynamicAgents, type AutoAgentsConfig, type AgentsSpec } from "./remote/agents.js";
+import { AgentRoster, isDynamicAgents, listConfiguredAgents, type AutoAgentsConfig, type AgentsSpec } from "./remote/agents.js";
 import { BRAIN_TOOL_OUTPUT_SCHEMA, brainToolResult } from "./tool-result.js";
 import { RESET_REFUSED_TEXT, RESET_TOOL, agentResetAllowed } from "./reset-guard.js";
 import type { BrainConnectionInfo } from "./settings-contract.js";
 import { AlignmentAckTracker } from "./alignment-ack.js";
+import { outsideWords } from "./outside-words.js";
+import { registerClosedVisit } from "./closed-visit.js";
 import { IDENTITY_TOOL, sharedIdentityTracker, attestIdentityArgs, effectiveToolName, mirrorIdentityToWorkspace, removedFieldOf } from "./identity-provenance.js";
 
 // ─── Config ────────────────────────────────────────────────────────────────────
@@ -74,6 +80,12 @@ type OpenwaveConfig = core.BrainConfig & RemoteConfigFields & Omit<AutoAgentsCon
   identityMirror?: boolean;
   /** brain_identity: tools whose output does not make an identity change "tool_output" (default none). */
   identityTrustedTools?: string[];
+  /** More tools whose output other people wrote (see outside-words.ts). */
+  outsideTools?: string[];
+  /** What to look for in commands and the scripts they run (see outside-commands.ts). */
+  outsideCommands?: string[];
+  /** Closed visits, off without a file (see closed-visit.ts). */
+  closedVisit?: { file?: string };
   /** Let the agent call brain_reset on its own brain (default false: see reset-guard.ts). */
   allowAgentReset?: boolean;
   /** When true (default), omit host-curated durable identity/goals when MEMORY.md/USER.md present (Engram Graft A). */
@@ -201,6 +213,7 @@ export type OpenClawPluginApi = {
   runtime?: {
     cron?: CronService;
     config?: ConfigMutationApi;
+    subagent?: unknown; // read by self-wake.ts
     // docs/plugins/sdk-runtime/agent.md: resolves an agent's OpenClaw workspace dir.
     agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, agentId: string) => string | undefined };
   };
@@ -252,6 +265,8 @@ export type OpenClawPluginApi = {
     }>>;
     get: (params: { lookup: string; fromLine?: number; lineCount?: number; agentSessionKey?: string }) => Promise<unknown>;
   }) => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerCommand?: (command: any) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on: (hookName: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number }) => void;
 };
@@ -770,6 +785,17 @@ export default definePluginEntry({
       return { agentId: candidate };
     };
 
+    // innerLife as the config file has it now, so the self-wake switch works without a restart.
+    // Unreadable or not configured there (older hosts, the legacy entry): what this registration was given.
+    const liveInner = (): unknown => {
+      try {
+        const e = (api.runtime?.config?.current?.() as { plugins?: { entries?: Record<string, { enabled?: boolean; config?: { innerLife?: unknown } }> } } | undefined)?.plugins?.entries?.[PLUGIN_ID];
+        if (e?.enabled === false) return false;
+        return e?.config ? e.config.innerLife : config.innerLife;
+      } catch { return config.innerLife; }
+    };
+    const agentName = (id: string): string | undefined => { try { return listConfiguredAgents(api.runtime?.config?.current?.()).find((a) => a.id === id)?.name; } catch { return undefined; } };
+
     // ─── Remote brain mode ──────────────────────────────────────────────────────
     // brainMode: "remote" → the SharpWave brain service owns storage and sleep.
     // Hand off to src/remote/register.ts and return BEFORE any local wiring, so
@@ -783,6 +809,8 @@ export default definePluginEntry({
         clearSessionAgent,
         contextOptsFor,
         stripControlDirectives,
+        liveInner,
+        agentName,
       });
       remoteRuntime = rt;
       isServed = rt.served;
@@ -807,6 +835,8 @@ export default definePluginEntry({
     // brain_identity provenance (see identity-provenance.ts): attested by the plugin, never by the model.
     const memoryToolNames = new Set<string>([...OPENWAVE_TOOL_NAMES, ...Object.keys(core.ROOM_TOOL_DEFS), "memory_search", "memory_get"]);
     const identityProv = sharedIdentityTracker((n) => memoryToolNames.has(n) || n.startsWith("brain_"), config.identityTrustedTools ?? []);
+    const outside = outsideWords(), outsideRules = { tools: config.outsideTools ?? [], commands: config.outsideCommands ?? [], trusted: config.identityTrustedTools ?? [] };
+    const workspaceOf = (agentId: string) => { try { return (api.runtime as { agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string | undefined } } | undefined)?.agent?.resolveAgentWorkspaceDir?.(api.runtime?.config?.current?.(), agentId); } catch { return undefined; } };
     const provKey = (c: { sessionKey?: string; sessionId?: string } | undefined) => c?.sessionKey ?? c?.sessionId ?? "";
     const mirrorIdentityLocal = async (agentId: string, removed: string[]): Promise<void> => {
       try {
@@ -829,8 +859,9 @@ export default definePluginEntry({
     };
 
     for (const name of OPENWAVE_TOOL_NAMES) {
+      if (name === "brain_inner" && !core.innerLifeEnabled(config)) continue; // it would only answer "off"
       api.registerTool(
-        (toolContext: ToolContextLike) => ({
+        (toolContext: ToolContextLike) => inHand({
           name,
           description: BRAIN_TOOL_DEFS[name]!.description,
           parameters: BRAIN_TOOL_DEFS[name]!.inputSchema,
@@ -839,13 +870,13 @@ export default definePluginEntry({
             const who = resolveToolAgent(toolContext);
             if ("error" in who) return brainToolResult(who.error, { isError: true });
             if (name === RESET_TOOL && !agentResetAllowed(config)) return brainToolResult(RESET_REFUSED_TEXT, { isError: true });
-            const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext)) : (params ?? {});
+            const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext), outside.reading(provKey(toolContext))) : outside.stamp(provKey(toolContext), name, params ?? {});
             // brain_review accept / reject is the owner's decision (held identity proposals, quarantined
             // writes, imported changes). Core refuses it without an admin; in local mode the admin is the
             // owner in the conversation: an attested owner turn, or a clean turn on a box with no owner
             // list. Never a cron / heartbeat run, never a run that read tool / web output.
             if (name === "brain_review" && core.soulToolNeedsAdmin(name, args)) {
-              const origin = identityProv.attest(provKey(toolContext), []).origin;
+              const origin = identityProv.attest(provKey(toolContext), [], { ...outside.reading(provKey(toolContext)), inTurn: false }).origin;
               if (!ownerIsPresent(origin, api.runtime?.config?.current?.())) {
                 return brainToolResult(`brain_review ${String(args["action"])}: only the owner can accept or reject a review item, from a conversation with the agent (this run is ${origin === "reflection" ? "a reflection / cron run" : origin === "tool_output" ? "tainted by tool output" : origin === "untrusted_sender" ? "from a non-owner sender" : origin}). Ask your owner, or use xanima-server soul review on a brain service.`, { isError: true });
               }
@@ -860,9 +891,9 @@ export default definePluginEntry({
             // Mirror only an APPLIED change: a held proposal (owner policy) changes nothing in the brain, and a
             // held `remove` must not drop the field from IDENTITY.md.
             if (!r.isError && name === IDENTITY_TOOL && config.identityMirror === true && /^Identity updated/.test(r.text) && ["add", "change", "remove"].includes(String(args["action"]))) void mirrorIdentityLocal(who.agentId, removedFieldOf(args));
-            return brainToolResult(r.text, { isError: r.isError });
+            return withNotice(brainToolResult(r.text, { isError: r.isError }), toolContext?.sessionKey);
           },
-        }),
+        }, () => { const w = resolveToolAgent(toolContext); return "agentId" in w ? w.agentId : undefined; }),
         { name },
       );
     }
@@ -1569,6 +1600,8 @@ export default definePluginEntry({
         ownerAllowFrom,
       );
       identityProv.newRun(provKey({ sessionKey, sessionId: hookCtx?.sessionId }), ownerAllowFrom.length === 0 ? "unknown" : origin === "owner" ? "owner" : origin === "untrusted" ? "untrusted" : "unknown");
+      outside.turnStarts(provKey({ sessionKey, sessionId: hookCtx?.sessionId }));
+      if (ownerAllowFrom.length && origin === "untrusted") outside.note(provKey({ sessionKey, sessionId: hookCtx?.sessionId }), content);
       if (ownerAllowFrom.length === 0 && !warnedNoOwnerList) {
         warnedNoOwnerList = true;
         log.warn(logFields({ op: "provenance_gate", outcome: "inactive", note: "commands.ownerAllowFrom is empty; inbound importance is not capped by sender" }));
@@ -1626,8 +1659,10 @@ export default definePluginEntry({
       } catch { /* observe only */ }
       return undefined;
     });
+    api.on("before_prompt_build", (event: { prompt?: string } | undefined, hookCtx: { sessionKey?: string; sessionId?: string }) => { outside.turnStarts(provKey(hookCtx)); outside.told(provKey(hookCtx), event?.prompt); return undefined; });
     api.on("after_tool_call", (event: { toolName?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }, hookCtx: { agentId?: string; sessionKey?: string; sessionId?: string }) => {
       try { identityProv.toolResult(provKey(hookCtx), effectiveToolName(event?.toolName, event?.params), event?.result ?? event?.error ?? ""); } catch { /* observe only */ }
+      try { outside.read(provKey(hookCtx), effectiveToolName(event?.toolName, event?.params), event?.params, event?.result ?? event?.error ?? "", outsideRules, () => workspaceOf(resolveAgentId(undefined, hookCtx, config.agents))); } catch { /* observe only */ }
       return undefined;
     });
 
@@ -1641,7 +1676,7 @@ export default definePluginEntry({
       // they are routing instructions for the channel layer, not speech, and
       // storing them lets SWS mint them into recallable nodes that the brain
       // then injects back as live instructions. See stripControlDirectives.
-      const content = stripControlDirectives(texts.join("\n").trim());
+      const content = stripControlDirectives(remembered(agentId, texts.join("\n").trim()));
       if (!content) return;
 
       const sessionKey = hookCtx?.sessionKey ?? hookCtx?.sessionId ?? "";
@@ -1704,7 +1739,8 @@ export default definePluginEntry({
         }
       }
 
-      if (config.llmExtractionEnabled && importance >= config.llmExtractionMinImportance) {
+      // What they said about outside words is kept as said, but no facts are drawn from it.
+      if (!outside.inTurn(provKey(hookCtx)) && config.llmExtractionEnabled && importance >= config.llmExtractionMinImportance) {
         core.queueEpisodeForExtraction(agentId, {
           id: episodeId,
           session_id: sessionId,
@@ -1725,7 +1761,7 @@ export default definePluginEntry({
 
     // agent_end (requires `allowConversationAccess: true` in operator config)
     api.on("agent_end", async (_event: unknown, hookCtx: { agentId?: string; sessionKey?: string; sessionId?: string }) => {
-      try { identityProv.endRun(provKey(hookCtx)); } catch { /* observe only */ }
+      try { identityProv.endRun(provKey(hookCtx)); outside.turnEnded(provKey(hookCtx)); } catch { /* observe only */ }
       const agentId = resolveAgentId(undefined, hookCtx, config.agents);
       if (!config.agents.includes(agentId)) return;
       try {
@@ -1761,6 +1797,26 @@ export default definePluginEntry({
         log.warn(logFields({ agentId, op: "after_compaction.handle", outcome: "error", error: String(err) }));
       }
     });
+
+    // Self-waking (innerLife.selfWake, off by default): see self-wake.ts.
+    try {
+      registerSelfWake(api, {
+        innerLife: config.innerLife, liveInner, agents: () => config.agents, nameOf: agentName, log,
+        store: localWakeStore((agentId) => ({ ...configFor(agentId), innerLife: liveInner() as OpenwaveConfig["innerLife"] })),
+        resolveAgentId: (ctx) => resolveAgentId(undefined, ctx, config.agents),
+      });
+    } catch (err) {
+      log.warn(logFields({ op: "registerSelfWake", outcome: "error", error: String(err) }));
+    }
+
+    try {
+      registerClosedVisit(api, {
+        config: config.closedVisit, agents: () => config.agents, nameOf: agentName, log, resolveAgentId: (ctx) => resolveAgentId(undefined, ctx as never, config.agents),
+        remember: (a, did) => dispatchBrainTool("brain_write", a, { type: "episodic", label: "A visit", content: did, importance: 0.3, source_type: "tool" }, configFor(a), "openwave"),
+      });
+    } catch (err) {
+      log.warn(logFields({ op: "registerClosedVisit", outcome: "error", error: String(err) }));
+    }
 
     try {
       registerPersonaSettingsFeature(api, config, log);

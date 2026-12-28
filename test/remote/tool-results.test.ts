@@ -15,7 +15,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import plugin, { __remoteRuntimeForTests } from "../../src/index.js";
-import { EPISODE_APPEND_TOOL, RECALL_BLOCK_HEADER, REMOTE_TOOL_NAMES, TURN_CONTEXT_TOOL } from "../../src/remote/register.js";
+import { EPISODE_APPEND_TOOL, RECALL_BLOCK_HEADER, REMOTE_TOOL_NAMES, TURN_CONTEXT_TOOL, WAKE_TOOL } from "../../src/remote/register.js";
 import { RESET_REFUSED_TEXT } from "../../src/reset-guard.js";
 import { BRAIN_TOOL_OUTPUT_SCHEMA } from "../../src/tool-result.js";
 import { makeMockApi } from "../mock-api.js";
@@ -34,7 +34,7 @@ const HAILEY = [
 ];
 
 /** Service tools that are deliberately NOT exposed to the model. */
-const INTERNAL_SERVICE_TOOLS = new Set([EPISODE_APPEND_TOOL, "brain_seed", TURN_CONTEXT_TOOL]);
+const INTERNAL_SERVICE_TOOLS = new Set([EPISODE_APPEND_TOOL, "brain_seed", TURN_CONTEXT_TOOL, WAKE_TOOL]);
 
 describe.skipIf(!HAVE_SERVER)("remote tool results returned to OpenClaw (real sharpwave-server)", () => {
   let svc: RunningServer;
@@ -50,10 +50,10 @@ describe.skipIf(!HAVE_SERVER)("remote tool results returned to OpenClaw (real sh
   beforeAll(async () => {
     // the brain service holds agent_turn identity changes by default (identity.changesFrom = owner_turn); this
     // suite exercises the plugin's attestation plumbing, so the service is opted into self-evolution here
-    svc = await startServer(undefined, { brain: { identity: { changesFrom: ["owner_turn", "reflection", "agent_turn"] } } });
+    svc = await startServer(undefined, { brain: { innerLife: true, identity: { changesFrom: ["owner_turn", "reflection", "agent_turn"] } } });
     token = svc.mint(AGENT, ["read", "write"]);
     svc.writeTokenFile(AGENT, token);
-    mock = makeMockApi({ enabled: true, config: { agents: [AGENT], brainMode: "remote", brainUrl: svc.url, brainTokenFile: join(svc.tokenDir, "{agentId}.token") } });
+    mock = makeMockApi({ enabled: true, config: { agents: [AGENT], innerLife: true, brainMode: "remote", brainUrl: svc.url, brainTokenFile: join(svc.tokenDir, "{agentId}.token") } });
     plugin.register(mock.api as never);
     runtime = __remoteRuntimeForTests();
     tools = new Map(mock.rec.tools.map((f: (c: unknown) => Tool) => f(ctx)).map((t: Tool) => [t.name, t]));
@@ -171,6 +171,7 @@ describe.skipIf(!HAVE_SERVER)("remote tool results returned to OpenClaw (real sh
       ["brain_changes", { goal_id: "__GOAL__", days: 1 }, /Changes about goal/],
       ["brain_conflicts", { topic: "Hailey tacos" }, /./],
       ["brain_briefing", { goal_id: "__GOAL__" }, /^Briefing — /],
+      ["brain_inner", { action: "want", what: "learn to bake" }, /^Want added /],
       ["brain_forget_impact", { query: "birthday dinner" }, /dry run — nothing changed/],
       ["brain_retract", { node_id: c, reason: "test retraction" }, /Retracted/],
       ["brain_forget", { node_id: c, force: true }, /./],
@@ -238,7 +239,8 @@ describe.skipIf(!HAVE_SERVER)("remote tool results returned to OpenClaw (real sh
     // 0.7: the all-tools test above created a plan from this session, so the service also returns the
     // session's current task; it sits between the identity header and recall and is checked separately.
     expect(raw).toMatch(/\n\n\[BRAIN: now\]\nWorking on: /);
-    const block = raw.replace(/\[BRAIN: now\][\s\S]*?\n\n/, "");
+    // inner life is on for this service, so its [inner] state lines come too; they have their own tests
+    const block = raw.replace(/\[BRAIN: now\][\s\S]*?\n\n/, "").replace(/^\[inner[^\n]*\n+/gm, "");
     // the brain_identity add in the all-tools test shows in the always-on identity header from the next turn
     // ...with the steering note: identity changes only by the agent's own reflection; learning → brain_write
     expect(block.startsWith(`[BRAIN: identity] - **Vibe:** steady ${IDENTITY_STEERING_NOTE}\n\n` + RECALL_BLOCK_HEADER)).toBe(true);
