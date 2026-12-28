@@ -13,8 +13,9 @@ import { splitAct } from "../world.js";
 import type { Resident } from "./config.js";
 import type { Message, Model, ToolCall, ToolDef } from "./model.js";
 
-/** Turns still in their head as they were. What is older is in their memory. */
-const RECENT = 12;
+/** Turns still in their head as they were. What is older is in their memory. When it's too many, half of them go
+    at once: a list that lost its first line at every turn would never look the same twice, and a provider couldn't keep it. */
+const RECENT = 10;
 /** Times they can look something up or keep something before they have to answer. */
 const ROUNDS = 3;
 const SCENE = "\n\n[Around you.";
@@ -120,7 +121,8 @@ export class Minds implements SubagentRuntime {
       core.appendEpisode(who.id, session, "assistant", said.slice(0, 4000));
       await this.leftOff.save(who.id, { session, text: core.ownWords(said).slice(-4000), done: true });
     }
-    this.recent.set(session, [...past, { woke: woke.slice(0, 1200), said: said || "(You let it pass.)" }].slice(-RECENT));
+    const now = [...past, { woke: woke.slice(0, 1200), said: said || "(You let it pass.)" }];
+    this.recent.set(session, now.length > RECENT ? now.slice(-RECENT / 2) : now);
     if (this.recent.size > 200) this.recent.delete(this.recent.keys().next().value!);
     await core.subconsciousTick(who.id, cfg, { ...this.o.log });
     return said;
