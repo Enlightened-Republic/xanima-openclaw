@@ -29,6 +29,9 @@ export interface ResidentsConfig {
     /** The most times a day one resident may ask the model, and all of them together. What is asked while they sleep counts too. */
     perResidentPerDay: number;
     perDay: number;
+    /** How many of `perResidentPerDay` strangers can take up together, so they never use up the day of somebody who lives there.
+        After that a visitor's words wake nobody, and the world answers them in its own way. */
+    strangersPerDay: number;
     /** Goes along with every question, such as `{ "reasoning_effort": "low" }`. */
     extra: Record<string, unknown>;
   };
@@ -41,8 +44,9 @@ export interface ResidentsConfig {
   innerLife: Record<string, unknown>;
 }
 
-/** People who live somewhere, not agents with a job: they are up more often than an agent's default, and need less quiet first. */
-const INNER = { enabled: true, selfWake: { enabled: true, dailyMax: 60, restMinutes: 12, quietMinutes: 2 } };
+/** People who live somewhere, not agents with a job: they are up more often than an agent's default, and need less quiet first.
+    Being spoken to has the model's own limits. A lower one for each hour would let a few busy strangers shut out everybody else. */
+const INNER = { enabled: true, selfWake: { enabled: true, dailyMax: 60, restMinutes: 12, quietMinutes: 2, talksPerHour: 120 } };
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -66,12 +70,13 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
   if (new Set(residents.map((r) => r.id)).size < residents.length) throw new Error("two residents have the same id");
   const tokenFile = str(w["tokenFile"]), tokenEnv = str(w["tokenEnv"]);
   if (residents.length > 1 && tokenFile && !tokenFile.includes("{agentId}")) throw new Error("world.tokenFile needs {agentId} in it: everyone has a key of their own");
+  const each = count(m["perResidentPerDay"], 150, "model.perResidentPerDay");
   return {
     dataDir: path(need(c["dataDir"], "dataDir")),
     world: { url: link(w["url"], "world.url"), ...(tokenFile ? { tokenFile: path(tokenFile) } : {}), ...(tokenEnv ? { tokenEnv } : {}) },
     model: {
       url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}), ...(str(m["keyFile"]) ? { keyFile: path(str(m["keyFile"])) } : {}),
-      maxTokens: count(m["maxTokens"], 500, "model.maxTokens"), perResidentPerDay: count(m["perResidentPerDay"], 150, "model.perResidentPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
+      maxTokens: count(m["maxTokens"], 500, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
     },
     residents, ...(str(c["owner"]) ? { owner: str(c["owner"]).slice(0, 40) } : {}),
     pulseSeconds: Math.max(1, count(c["pulseSeconds"], 3, "pulseSeconds")),

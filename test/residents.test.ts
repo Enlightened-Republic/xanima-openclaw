@@ -294,6 +294,19 @@ test("saying no to a hand is refusing it, and saying no to a word stays a word",
   expect(fitted({ heard: [{ id: "h", says: "hi", from: "Ann", visitor: true, toYou: false, far: 1.2 }], senses: { near: [{}, {}] } }, "Pip")["heard"]).toHaveLength(1);
 });
 
+test("strangers can only take up their part of the day", async () => {
+  await live({ ...quietLife, owner: "Olive", model: { url: modelUrl, name: "pretend", perResidentPerDay: 10, strangersPerDay: 2 } });
+  const says = (id: string, from: string, x = {}) => townSays({ heard: [{ id, says: `hello ${id}`, from, fromId: "visitor", visitor: true, toYou: true, ...x }] });
+  await says("a", "Zed"); await until(() => asked.length === 1, 3000);
+  await says("b", "Rose"); await until(() => asked.length === 2, 3000);
+  await says("c", "Zed"); await new Promise((r) => setTimeout(r, 1800));
+  expect(asked).toHaveLength(2); // the town answers this one
+  await says("d", "Olive", { owner: true }); await until(() => asked.length === 3, 3000);
+  await says("e", "Ann", { fromId: "ann", visitor: false }); await until(() => asked.length === 4, 3000);
+  expect(last(asked[3]!)).toContain("hello e");
+  expect(readConfig(settings({ model: { url: "http://x", name: "m" } })).model.strangersPerDay).toBe(60);
+}, 20_000);
+
 test("a customer wakes them once, and what they do about it reaches the world", async () => {
   answer = () => "Coming up.\nDO: go to the bench";
   await live({ ...quietLife, residents: [{ id: "pip", name: "Pip", who: "A baker.", ways: ["bake a loaf for <name>"] }] });

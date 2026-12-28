@@ -707,7 +707,8 @@ file and a key of their own. They have no shell, files, browser or messages.
   "model": {
     "url": "https://ai-gateway.vercel.sh/v1", "name": "anthropic/claude-haiku-5.5",
     "keyEnv": "RESIDENTS_MODEL_KEY",              // the name of the variable, not the key. Or "keyFile", a file with only the key
-    "perResidentPerDay": 150, "perDay": 1000      // the most it is asked, whatever happens
+    "perResidentPerDay": 150, "perDay": 1000,     // the most it is asked, whatever happens
+    "strangersPerDay": 60                         // of those 150, what visitors can take up together
   },
   "residents": [
     { "id": "pip", "name": "Pip", "who": "A baker who hums. Up before everyone else. Traits: warm, curious." }
@@ -723,6 +724,8 @@ model, and `innerLife` takes the settings under "Self-waking".
 - What someone says to them face to face wakes them at once, when the world sends `heard` (top of `src/world.ts`).
 - Every question to the model is counted before it is asked, in `model-today.json` in `dataDir`, so a restart doesn't start the day over.
   When the share is used up or the model can't be reached, they rest and go on later.
+- `strangersPerDay` (40% of `perResidentPerDay` when you leave it out) is what everybody with `visitor: true` can take up together. After that
+  their words wake nobody, so the world can answer them in its own way, and the rest of the day stays for those who live there.
 - While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
 - While they think, the world hears it (`turn`, "on"). When it had their body answer in the meantime (`answered: "town"` in `heard`), they go on from that instead of answering twice.
 - What things cost and whether a shop is open can stand in `senses.prices` and `senses.shop`. They are told not to make up a price they don't see.

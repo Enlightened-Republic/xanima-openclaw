@@ -11,7 +11,7 @@ import type { ResidentsConfig } from "./config.js";
 export interface ToolCall { id: string; type: "function"; function: { name: string; arguments: string } }
 export type Message = { role: "system" | "user"; content: string } | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] } | { role: "tool"; tool_call_id: string; content: string };
 export interface ToolDef { type: "function"; function: { name: string; description: string; parameters: object } }
-interface Spent { day: string; calls: Record<string, number>; in: number; cached: number; out: number }
+interface Spent { day: string; calls: Record<string, number>; strangers: Record<string, number>; in: number; cached: number; out: number }
 
 const TIMEOUT_MS = 60_000, REST_MS = 60_000, REST_MAX_MS = 30 * 60_000;
 const today = (now = new Date()) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -36,9 +36,14 @@ export class Model {
   /** Can this resident think right now? */
   ready(who: string): boolean { return Date.now() >= this.restUntil && this.left(who); }
 
-  async ask(who: string, messages: Message[], tools: ToolDef[] = []): Promise<{ text: string; calls: ToolCall[] }> {
+  /** Is there anything left for people from outside today? */
+  forStrangers(who: string): boolean { return (this.spent.strangers[who] ?? 0) < this.o.strangersPerDay; }
+
+  /** `stranger`: somebody from outside is the reason for this question. */
+  async ask(who: string, messages: Message[], tools: ToolDef[] = [], stranger = false): Promise<{ text: string; calls: ToolCall[] }> {
     if (!this.left(who)) throw new NotNow("today's share of the model is used up");
     this.spent.calls[who] = (this.spent.calls[who] ?? 0) + 1;
+    if (stranger) this.spent.strangers[who] = (this.spent.strangers[who] ?? 0) + 1;
     this.save();
     const began = Date.now();
     try {
@@ -76,4 +81,4 @@ export class Model {
   }
   private save(): void { writeFileSync(`${this.file}.new`, JSON.stringify(this.kept)); renameSync(`${this.file}.new`, this.file); }
 }
-const fresh = (): Spent => ({ day: today(), calls: {}, in: 0, cached: 0, out: 0 });
+const fresh = (): Spent => ({ day: today(), calls: {}, strangers: {}, in: 0, cached: 0, out: 0 });
