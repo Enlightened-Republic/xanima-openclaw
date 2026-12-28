@@ -14,7 +14,7 @@ import * as zlib from "node:zlib";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
 import { plain, things } from "../src/glance-words.js";
-import { bodyOf, eyesFor, makeWindow, quietPack, spotFor, townFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
+import { bodyOf, eyesFor, makeWindow, nextOf, quietPack, spotFor, townFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -234,6 +234,16 @@ describe("what can go wrong", () => {
     grey = 200; answer = () => ({ status: 500, text: "" }); w.on(60_000);
     const old = await w.e.before("now", "s"); expect(old).not.toMatch(/right now/); expect(old).toMatch(/A view you know; about 5 minutes ago you saw here: An empty bench\./);
   });
+  it("a picture that isn't from just now is never said to be", async () => {
+    let age = 50_000; answer = () => seen(1, "Wren sits by the pond."); const w = make();
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), age }) as never);
+    w.store.see.mockReturnValue({ look: false, why: "familiar", novelty: 0, change: 0, view: "v" } as core.Glimpse);
+    const said = await w.e.before("shared", "s"); expect(said).toMatch(/^\[Your eyes are open[^]*\nLess than a minute ago you saw here: Wren sits/); expect(said).not.toMatch(/right now/);
+    age = 100_000; w.on(5000); expect(await w.e.before("shared", "s")).toMatch(/\nabout 2 minutes ago you saw here: Wren sits/i);
+    age = 0; w.on(5000); expect(await w.e.before("shared", "s")).toMatch(/right now[^]*In front of you: Wren sits/); expect(glances).toHaveLength(1);
+    age = 40_000; setTimeout(() => { age = 0; }, 700); w.on(5000);
+    expect((await w.e.lookTool("shared", "s", "c", {}, undefined)).text).toBe("This is what you see."); // it waits until it is their turn
+  });
   it("in a turn, what changes reaches them once, not too often, and nothing does when nothing changes", async () => {
     let who = ["Wren"], what = "Wren sits by the pond."; answer = () => seen(1, what);
     const w = make({}, { everySeconds: 0 }), id = "during";
@@ -395,6 +405,16 @@ describe("the window on the town as it is now", () => {
     expect(townFor(null, "cade")).toBe(null); expect(crew.wren.activity).toBe("looking around");
   });
 
+  it("goes round among those who share it, and first to who is thinking", () => {
+    const a = (id: string, had: number, waits = true, thinks = false) => ({ id, had, waits, thinks });
+    expect(nextOf([a("x", 0)], "x", 99, 20)).toBeNull();
+    expect(nextOf([a("x", 0), a("y", 5), a("z", 3)], "x", 10, 20)).toBeNull(); // not yet
+    expect(nextOf([a("x", 0), a("y", 5), a("z", 3)], "x", null, 20)).toBeNull(); // still on the way
+    expect(nextOf([a("x", 0), a("y", 5), a("z", 3)], "x", 21, 20)).toBe("z");
+    expect(nextOf([a("x", 0), a("y", 5, true, true), a("z", 3)], "x", 21, 20)).toBe("y");
+    expect(nextOf([a("x", 0), a("y", 5, true, true), a("z", 3)], "x", 7, 20)).toBe("y"); expect(nextOf([a("x", 0, true, true), a("y", 5, true, true)], "x", 7, 20)).toBeNull();
+    expect(nextOf([a("x", 0, false), a("y", 5), a("z", 3, false)], "x", 1, 20)).toBe("y"); // nobody holds it who doesn't look
+  });
   it("words that nobody said are taken from over people's heads", () => {
     const num = (n: number) => { const b = Buffer.alloc(8); b.writeDoubleLE(n); return b; }, script = (...n: number[]) => Buffer.concat([Buffer.alloc(3000, "say "), ...n.map(num), Buffer.from("end")]);
     const packed = (name: string, body: Buffer) => {

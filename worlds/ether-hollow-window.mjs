@@ -1,12 +1,17 @@
 // Eyes for agents who live in Ether Hollow as it is now (the Godot town), until a town answers for itself.
 //
-//   node ether-hollow-window.mjs --agent cade [--port 8130] [--site https://etherhollow.enlightenedrepublic.online]
+//   node ether-hollow-window.mjs --agent cade[,wren,...] [--port 8130] [--site https://etherhollow.enlightenedrepublic.online]
 //        [--playwright <folder with playwright-core>] [--chrome <path>] [--every 3] [--fps 1] [--near 80]
-//        [--spare 3] [--ready] [--with-parent] [--trouble <folder>]
+//        [--spare 3] [--ready] [--hold 20] [--with-parent] [--trouble <folder>]
 //
 // It opens the town's own web page in a browser nobody sees, stands where the agent's body stands
 // (the crew snapshot the page shows everyone), and answers the world questions of src/world.ts and
-// `see` of src/eyes.ts for that one agent.
+// `see` of src/eyes.ts for those agents.
+//
+// Several agents share the one page, and so its 2 GB. Whoever is up and asks gets it in turn, for --hold (20)
+// seconds or longer when nobody else waits; someone in the middle of a thought goes first, after 6. Changing over takes
+// ten to twenty seconds. Until it is their turn again they keep the last picture from where they still are, and `age` says how old it is.
+// Someone who isn't in the list has no eyes here, and may ask all the same.
 //
 // It only ever reads the town. Everything the page asks for goes through here, and only GET goes on
 // to the site. Whatever the page would send (a visit, a passport, where a visitor walks) stops here,
@@ -39,6 +44,7 @@ const W = 960, H = 720, CLIP = { x: 120, y: 55, width: 700, height: 490 }; // th
 const TURN = (0.004 * 180) / Math.PI; // degrees for each pixel of dragging
 const VIEW = 75; // degrees from the left of a picture to the right
 const BACK = 1.4; // how far behind someone it follows
+const LAST_MS = 2 * 60_000, ASKS_MS = 15_000; // a last picture is good for this long, and who asked this lately still wants to see
 const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000, UP_MS = 5 * 60_000, REST_MS = 60_000, FRESH_MS = 12 * 3600_000;
 const MISSES = 3, STUCK_MS = 120_000, PAUSES = [0, 1, 2, 5, 10, 20, 30].map((m) => m * 60_000), WELL_MS = 10 * 60_000;
 const CLOSE = 2, APART = 4.5; // metres: too close to see, and where the eyes go then. From there the whole of them is in the picture
@@ -115,24 +121,42 @@ export function whoIn(state, agent, { x, z }, facing) {
 /** The short way round, -180 to 180. */
 export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
 
-export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3, ready = false, trouble = join(tmpdir(), "xanima-eyes-trouble"), stuckMs = STUCK_MS, pauses = PAUSES }) {
-  let spot = FAR, seenAt = null, body = null, town = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, up = 0, opened = 0, resting = false, still = 0, shot = 0, line = Promise.resolve();
-  let misses = 0, heard = 0, asked = 0, since = 0, tries = 0, notBefore = 0, lost = "", goal = null, was = null, said = 0, plain = "", mending = false, errors = [];
-  const shots = new Map(), here = `http://127.0.0.1:${port}`;
+/** Whose turn it is, or null to leave it as it is. `all`: { id, waits, thinks, had } with `had` when they last had the page. */
+export function nextOf(all, now, since, hold) {
+  const cur = all.find((a) => a.id === now), rest = all.filter((a) => a.id !== now && a.waits);
+  if (!rest.length || (cur?.waits && (since === null || since < (!cur.thinks && rest.some((a) => a.thinks) ? Math.min(hold, 6) : hold)))) return null; // since: how long they have stood there, null on the way
+  return rest.sort((a, b) => Number(b.thinks) - Number(a.thinks) || a.had - b.had)[0].id;
+}
+
+export function makeWindow({ agent, agents = [agent], hold = 20, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3, ready = false, trouble = join(tmpdir(), "xanima-eyes-trouble"), stuckMs = STUCK_MS, pauses = PAUSES }) {
+  agent = agents[0]; // whose eyes the page is now
+  const all = new Map(agents.map((id) => [id, { id, body: null, up: 0, used: 0, had: 0, turn: null, shots: new Map() }])); // turn: where they want to look, once it is their turn
+  let spot = FAR, seenAt = null, hidden = agent, since = null, town = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, opened = 0, resting = false, still = 0, shot = 0, line = Promise.resolve();
+  let misses = 0, heard = 0, asked = 0, missed = 0, tries = 0, notBefore = 0, lost = "", goal = null, was = null, said = 0, plain = "", mending = false, errors = [];
+  const here = `http://127.0.0.1:${port}`;
   const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
 
-  async function look() {
-    if (Date.now() - stateAt < STATE_MS) return body;
+  async function look(id = agent) {
+    if (Date.now() - stateAt < STATE_MS) return all.get(id).body;
     stateAt = Date.now();
-    try { const r = await fetch(`${site}/live/state.json`, { signal: AbortSignal.timeout(5000) }); if (r.ok) { town = await r.json(); body = bodyOf(town, agent) ?? body; } } catch { /* the last one stands */ }
-    return body;
+    try { const r = await fetch(`${site}/live/state.json`, { signal: AbortSignal.timeout(5000) }); if (r.ok) { town = await r.json(); for (const a of all.values()) a.body = bodyOf(town, a.id) ?? a.body; } } catch { /* the last one stands */ }
+    return all.get(id).body;
   }
   /** How many frames a second the page may draw. */
   const pace = (n) => page?.evaluate((ms) => { window.__frameMs = ms; }, 1000 / n).catch(() => {});
-  const asleep = (me) => !!me?.asleep && Date.now() - up > UP_MS;
+  const asleep = (id) => !!all.get(id).body?.asleep && Date.now() - all.get(id).up > UP_MS;
+  const waits = (a) => !!a.body && !asleep(a.id) && Date.now() - a.used < ASKS_MS;
+  /** The page to whoever's turn it is. */
+  function pass() {
+    if (!page || walking || turning || taking) return;
+    const to = nextOf([...all.values()].map((a) => ({ id: a.id, waits: waits(a), thinks: !!a.turn || Date.now() - a.up < 60_000, had: a.had })), agent, since === null ? null : (Date.now() - since) / 1000, hold);
+    if (!to) return;
+    all.get(agent).had = Date.now(); agent = to; stands = goal = since = null;
+    log(`now the eyes of ${to}`);
+  }
   const soon = (p, ms = 10_000) => Promise.race([p, sleep(ms).then(() => { throw new Error("no answer"); })]); // a frozen page never answers
   async function close(why) {
-    const b = browser; browser = page = stands = goal = null; opening = null; shots.clear();
+    const b = browser; browser = page = stands = goal = null; opening = since = null; for (const a of all.values()) a.shots.clear();
     line = Promise.resolve(); turning = walking = taking = false; // what waits for the old page may wait for ever
     if (b) { log(`eyes closed: ${why}`); await soon(b.close()).catch((e) => log(`the browser did not close: ${e.message}`)); }
   }
@@ -142,7 +166,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   function stuck() {
     if (!page) return "";
     const now = Date.now();
-    return lost || (misses >= MISSES ? `did not get there ${misses} times` : now - Math.max(heard, opened) > stuckMs ? "the page says nothing any more" : since && asked - since > stuckMs ? "no new picture" : "");
+    return lost || (misses >= MISSES ? `did not get there ${misses} times` : now - Math.max(heard, opened) > stuckMs ? "the page says nothing any more" : missed && asked - missed > stuckMs ? "no new picture" : "");
   }
   /** Say what is known about it, keep a picture of it, and start again. A new browser, because after lost graphics the old one keeps 3D switched off. */
   async function mend(why) {
@@ -167,7 +191,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
     return (opening ??= (async () => {
       const t = Date.now();
       const b = browser = await launch();
-      lost = ""; errors = []; misses = heard = since = 0; seenAt = null; spot = FAR;
+      lost = ""; errors = []; misses = heard = missed = 0; seenAt = null; spot = FAR;
       b.on("disconnected", () => { if (browser !== b) return; log("the browser ended by itself"); pause(); void close("gone"); });
       const p = await b.newPage({ viewport: { width: W, height: H } });
       await p.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); let last = 0; window.__frameMs = 0; window.requestAnimationFrame = (f) => { const left = window.__frameMs - (performance.now() - last) - 8; const go = () => raf((t) => { last = performance.now(); f(t); }); return left > 4 ? setTimeout(go, left) : go(); }; });
@@ -217,7 +241,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       if (!near({ x, z })) { stands = null; misses++; log(`did not get there, trying again: ${seenAt ? `it stands at ${round(seenAt.x)}, ${round(seenAt.z)}` : "it doesn't say where it is"}, wanted ${round(x)}, ${round(z)}`); return false; }
       await p.keyboard.press("f"); // through their own eyes
       await sleep(1000); same();
-      stands = { x, z }; misses = 0; since = Date.now();
+      stands = { x, z }; misses = 0; missed = Date.now();
       log(`stands at ${round(x)}, ${round(z)}`);
       return true;
     } finally { if (page === p) walking = false; }
@@ -234,71 +258,81 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   }
   /** The eyes where the body is, or a step back from whoever stands right there. */
   async function follow(b) {
-    const g = plain && plain === `${round(b.x)},${round(b.z)}` ? { ...eyesFor(null, agent, b) } : eyesFor(town, agent, b), had = goal;
+    const a = all.get(agent), g = plain && plain === `${round(b.x)},${round(b.z)}` ? eyesFor(null, agent, b) : eyesFor(town, agent, b), had = goal;
     if (stands && had && Math.hypot(had.x - g.x, had.z - g.z) < (g.by && had.by ? 1 : 0.5)) { if (g.by !== had.by && g.by) { goal = { ...g, x: had.x, z: had.z }; await turn(turnBy(facing, g.facing)); } return; }
+    const p = page, fresh = !since;
     goal = g;
-    if (!(await stand(g.x, g.z))) { if (g.by) plain = `${round(b.x)},${round(b.z)}`; return; } // no room behind them: from the body's own place
-    await turn(turnBy(facing, g.facing));
+    if (!(await stand(g.x, g.z))) { since = 0; if (g.by) plain = `${round(b.x)},${round(b.z)}`; return; } // 0: whoever waits need not wait for this. And no room behind them: from the body's own place
+    const to = a.turn ?? g.facing; a.turn = null;
+    await turn(turnBy(facing, to));
+    for (let i = 0; i < 40 && hidden !== agent && page === p; i++) await sleep(500); // the page still draws them until it asks again who is where
+    if (fresh && page === p) since = still = Date.now();
   }
   /** Nobody stares at one spot all day, and with company they look back at them. */
   const glanceAbout = () => turn(goal?.by && Math.abs(turnBy(facing, goal.facing)) > 20 ? turnBy(facing, goal.facing) : 60);
-  const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, who: s.who, names: s.names, jpeg: s.jpeg });
+  const picture = (s) => ({ ok: true, id: s.id, at: s.at, age: Date.now() - s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, who: s.who, names: s.names, jpeg: s.jpeg });
 
   async function see(b) {
-    if (b.up === true) up = Date.now();
+    const a = all.get(b.agent), shots = a.shots;
+    if (b.up === true) a.up = Date.now();
     if (b.again) { const s = shots.get(String(b.again)); return s ? picture(s) : { ok: false, why: "that is too long ago" }; }
-    const me = await look();
-    if (!me || asleep(me)) return { ok: false, why: "asleep" };
-    used = Date.now();
+    const me = await look(a.id);
+    if (!me || asleep(a.id)) return { ok: false, why: "asleep" };
+    used = a.used = Date.now();
     if (resting) { resting = false; still = Date.now(); await pace(fps); }
     if (!page && !opening && free() < spare) return { ok: false, why: "too little memory" };
-    if (Date.now() - asked > 30_000) since = Date.now(); // nobody asked, so no picture was missed
+    if (Date.now() - asked > 30_000) missed = Date.now(); // nobody asked, so no picture was missed
     asked = Date.now();
-    if (!page) { since = asked; if (asked >= notBefore) void open(); return { ok: false, why: "waking up" }; }
+    if (!page) { missed = asked; if (asked >= notBefore) void open(); return { ok: false, why: "waking up" }; }
     const bad = stuck();
     if (bad || mending) { if (bad) void mend(bad); return { ok: false, why: "waking up" }; }
     const last = [...shots.values()].at(-1);
+    pass();
+    const mine = agent === a.id, on = (why) => (agents.length > 1 && last && Date.now() - last.at < LAST_MS && Math.hypot(last.position.x - me.x, last.position.z - me.z) < 1 ? picture({ ...last, turning: mine || a.turn !== null }) : { ok: false, why });
+    if (!mine) return on("a moment");
     if (stands && !walking && seenAt && !near(stands, 3)) { log("was moved, going back"); stands = null; }
     if (stands && !walking && last && (turning || taking || (last.at > still && Date.now() - last.at < every * 1000))) return picture({ ...last, turning });
-    if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (page && stands && Date.now() - still > STILL_MS) await glanceAbout(); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`));
-    if (walking || !stands) return { ok: false, why: "on the way" };
+    if (!walking && !turning) void queue(async () => { if (!page || agent !== a.id) return; await follow(me); if (page && stands && Date.now() - still > STILL_MS) await glanceAbout(); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`));
+    if (walking || !stands || hidden !== agent) return on("on the way");
     const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, ...whoIn(town, agent, stands, facing), jpeg: "" };
     taking = true;
     try { s.jpeg = (await page.screenshot({ type: "jpeg", quality: 85, clip: CLIP, timeout: 10_000 })).toString("base64"); } finally { taking = false; }
-    if (walking || !stands) return { ok: false, why: "on the way" }; // they left while it was taken
+    if (walking || !stands || agent !== a.id) return { ok: false, why: "on the way" }; // they left while it was taken
     s.turning ||= turning;
-    shots.set(s.id, s); since = s.at;
+    shots.set(s.id, s); missed = s.at;
     if (s.at - opened > WELL_MS) tries = 0;
     if (shots.size > 200) shots.delete(shots.keys().next().value);
     return picture(s);
   }
   async function act(b) {
-    const what = String(b.what ?? "").toLowerCase().trim(), me = await look(), no = (why) => ({ ok: false, why });
-    if (asleep(me)) return no("you're asleep");
-    if (!page || !stands) return no("your eyes aren't open yet");
-    used = Date.now();
+    const what = String(b.what ?? "").toLowerCase().trim(), a = all.get(b.agent), shots = a.shots, me = await look(a.id), mine = agent === a.id, last = [...shots.values()].at(-1), no = (why) => ({ ok: false, why });
+    if (asleep(a.id)) return no("you're asleep");
+    const from = mine ? facing : last?.facing;
+    if (!page || (mine ? !stands : !last)) return no("your eyes aren't open yet");
+    used = a.used = Date.now();
     let by = null;
     if (/^look at/.test(what) && b.at) {
       const s = shots.get(String(b.at.picture));
       if (!s) return no("that was too long ago to find it again");
       if (Math.hypot(s.position.x - me.x, s.position.z - me.z) > 6) return no("you're somewhere else now");
-      by = turnBy(facing, s.facing - (Number(b.at.x) - 0.5) * VIEW);
+      by = turnBy(from, s.facing - (Number(b.at.x) - 0.5) * VIEW);
     } else if (/\b(?:look|turn) (?:to the )?left\b/.test(what)) by = 60;
     else if (/\b(?:look|turn) (?:to the )?right\b/.test(what)) by = -60;
     else if (/\b(?:look behind|turn around|look back)\b/.test(what)) by = 180;
     else if (/\blook around\b/.test(what)) by = 120;
     if (by === null || !Number.isFinite(by)) return no("from here you can only look. Your body goes where your day takes it");
+    if (!mine) { a.turn = from + by; return { ok: true, did: String(b.what).slice(0, 200) }; } // first thing when it is their turn
     turning = true; // from now on, so that nobody takes the old picture for the new one
     void queue(() => (page ? turn(by) : undefined)).catch((e) => log(`could not turn: ${String(e.message).split("\n")[0]}`)).finally(() => { turning = false; });
     return { ok: true, did: String(b.what).slice(0, 200) };
   }
   async function answer(b) {
-    if (b?.agent !== agent) return null;
+    if (!all.has(b?.agent)) return b?.op === "look" ? { sees: [], can: [] } : { ok: false, why: "you have no eyes here" };
     if (b.op === "see") return see(b);
     if (b.op === "do") return act(b);
-    const me = await look();
+    const me = await look(b.agent);
     if (b.op === "where") return me ? { place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, moving: false, places: [] } : { ok: false };
-    if (b.op === "look") return { sees: me ? [`Your body in town: ${me.doing || "out and about"}.`] : [], can: me && !asleep(me) && page ? ["look left", "look right", "turn around"] : [] };
+    if (b.op === "look") return { sees: me ? [`Your body in town: ${me.doing || "out and about"}.`] : [], can: me && !asleep(b.agent) && page ? ["look left", "look right", "turn around"] : [] };
     return { ok: true };
   }
 
@@ -312,13 +346,13 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       if (req.method === "POST" && u.pathname === "/world") {
         if (req.headers.origin) return json({ error: "not for web pages" }, 403);
         const r = await answer(JSON.parse(raw));
-        return r ? json(r) : json({ error: "nobody by that name here" }, 404);
+        return json(r);
       }
       if (u.pathname === "/api/visitors") { try { const v = JSON.parse(raw); if (typeof v.x === "number" && typeof v.z === "number") { was = seenAt; seenAt = v; said++; heard = Date.now(); } } catch { /* not one */ } return json({ others: [{ sid: "aaaaaaaaaaaa", x: spot.x, y: 0, z: spot.z, h: 0, look: { cap: 0, backpack: 0, skin: 0, pants: 0 }, ai: { name: "Eyes", color: "cyan" } }], n: 2 }); }
       if (req.method !== "GET" && req.method !== "HEAD") return json({});
       if (u.pathname === sounds) return json({ error: "eyes only" }, 404); // the town without its sounds, which are most of its weight
       const r = await fetch(site + u.pathname + u.search, { method: req.method, redirect: "follow" });
-      if (u.pathname === "/live/state.json" && r.ok) return json(townFor(await r.json(), agent)); // nobody sees themselves standing there
+      if (u.pathname === "/live/state.json" && r.ok) { const s = townFor(await r.json(), agent), who = agent; res.once("finish", () => setTimeout(() => { hidden = who; }, 700)); return json(s); } // nobody sees themselves standing there
       if (u.pathname === "/" && r.ok && req.method === "GET") { const html = await r.text(); const m = /EH_PHONE = \{[^}]*audio: '([\w.]+\.pck)'/.exec(html); sounds = m ? `/${m[1]}` : ""; res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end(html); }
       if (/^\/index\.\w+\.pck$/.test(u.pathname) && r.ok && req.method === "GET") {
         const pack = Buffer.from(await r.arrayBuffer()), quiet = quietPack(pack);
@@ -332,8 +366,8 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
     } catch (e) { log(`${req.method} ${String(req.url).slice(0, 80)}: ${String(e.message).split("\n")[0]}`); if (!res.headersSent) json({ error: "trouble" }, 502); else res.destroy(); }
   });
   async function rest() {
-    const me = await look(), idle = Date.now() - used;
-    const why = free() < Math.min(1, spare) ? "too little memory" : ready ? (asleep(me) && page && Date.now() - opened > FRESH_MS ? "a fresh start" : "") : asleep(me) ? "asleep" : idle > IDLE_MS ? "nobody is looking" : "";
+    const me = await look(), idle = Date.now() - used, allAsleep = agents.every(asleep);
+    const why = free() < Math.min(1, spare) ? "too little memory" : ready ? (allAsleep && page && Date.now() - opened > FRESH_MS ? "a fresh start" : "") : allAsleep ? "asleep" : idle > IDLE_MS ? "nobody is looking" : "";
     const bad = stuck();
     if (bad) return mend(bad);
     if (page && why) await queue(() => close(why));
@@ -352,13 +386,13 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const flag = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
-  const agent = flag("agent"), port = Number(flag("port", 8130)), chrome = flag("chrome");
-  if (!agent || !/^[a-z0-9_-]+$/i.test(agent)) { console.error("--agent <id> is needed"); process.exit(1); }
+  const agents = (flag("agent") ?? "").split(",").filter(Boolean), port = Number(flag("port", 8130)), chrome = flag("chrome");
+  if (!agents.length || !agents.every((a) => /^[a-z0-9_-]+$/i.test(a))) { console.error("--agent <id>, or several with commas between, is needed"); process.exit(1); }
   const lib = createRequire(pathToFileURL(resolve(flag("playwright", import.meta.dirname), "x.js")).href), pw = (() => { try { return lib("playwright-core"); } catch { return lib("playwright"); } })();
   const args = ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", ...(process.argv.includes("--software") ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : [])];
-  const w = makeWindow({ agent, port, ready: process.argv.includes("--ready"), ...(flag("trouble") ? { trouble: resolve(flag("trouble")) } : {}), every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
+  const w = makeWindow({ agents, hold: Math.max(5, Number(flag("hold", 20)) || 20), port, ready: process.argv.includes("--ready"), ...(flag("trouble") ? { trouble: resolve(flag("trouble")) } : {}), every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
   await w.start();
-  console.log(`eyes for ${agent} on http://127.0.0.1:${port}/world`);
+  console.log(`eyes for ${agents.join(", ")} on http://127.0.0.1:${port}/world`);
   let ending = false;
   const end = () => { if (ending) return; ending = true; setTimeout(() => process.exit(1), 15_000); void w.stop().catch(() => {}).then(() => process.exit(0)); };
   for (const s of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) try { process.on(s, end); } catch { /* not on this system */ }

@@ -47,7 +47,7 @@ export interface MoveStore {
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
-export interface Seen { id: string; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[] }
+export interface Seen { id: string; /** How old the picture is, in ms, where it isn't from just now. */ age?: number; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[] }
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
@@ -147,7 +147,7 @@ export class World {
     const j = await this.ask("see", agentId, o, MAX_PICTURE, PICTURE_MS);
     if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
     const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);
-    return id ? { id, jpeg: j["jpeg"], ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true, ...(Array.isArray(j["who"]) ? { who: lines(j["who"], 20, 40), names: lines(j["names"], 200, 40) } : {}) } : null;
+    return id ? { id, jpeg: j["jpeg"], ...(typeof j["age"] === "number" && j["age"] > 0 ? { age: j["age"] } : {}), ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true, ...(Array.isArray(j["who"]) ? { who: lines(j["who"], 20, 40), names: lines(j["names"], 200, 40) } : {}) } : null;
   }
   private readonly due = new Map<string, number>();
   private expect(agentId: string, ms: unknown): void {
