@@ -248,6 +248,19 @@ describe("what can go wrong", () => {
     w.e.over(id, "s"); w.on(30_000); await come("Moss", "Moss walks up with a lantern."); expect(w.e.notice(id, "s")).toBe("");
     expect(await w.e.before(id, "s")).toMatch(/In front of you: Moss/);
   });
+  it("someone they know who comes along wakes them, once, and not while they are busy or already know", async () => {
+    let who: string[] = [], what = "An empty bench by the pond."; answer = () => seen(2, what); const id = "company";
+    const w = make({}, { everySeconds: 0 });
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), who, names: ["Wren", "Moss", "Fern"] }) as never);
+    w.store.see.mockReturnValue({ look: true, why: "new", novelty: 1, change: 1, view: "v" } as core.Glimpse);
+    const come = async (n: string[], t: string) => { w.on(1000); who = n; what = t; await w.e.tick(id); await w.e["eye"](id).looking; };
+    await come(["Wren"], "Wren sits by the pond."); expect(w.nudge).not.toHaveBeenCalled(); // was there when the eyes opened
+    await come(["Wren", "Moss"], "A lantern shines behind a wall."); expect(w.nudge).not.toHaveBeenCalled(); // could be in view, but isn't seen
+    await come(["Wren", "Moss"], "Moss walks up with a lantern."); expect(w.nudge).toHaveBeenCalledTimes(1); expect(w.e.saw(id)).toMatchObject({ what: "Moss walks up with a lantern." });
+    expect(await w.e.before(id, "s")).toMatch(/Moss walks up/); expect(w.e.saw(id)).toBeUndefined(); // they know now
+    await come(["Moss", "Fern"], "Fern waves."); expect(w.nudge).toHaveBeenCalledTimes(1); expect(w.e.notice(id, "s")).toMatch(/Fern waves/); w.e.over(id, "s");
+    await come(["Fern"], "Fern waves."); await come(["Moss", "Fern"], "Moss is back."); expect(w.nudge).toHaveBeenCalledTimes(1); // only gone for a moment
+  });
   it("a glance that failed is tried again while they are still there, less and less often", async () => {
     answer = () => ({ status: 402, text: "" });
     const w = make({}, { everySeconds: 0 }); await done("again", w, 1);

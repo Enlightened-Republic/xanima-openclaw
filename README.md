@@ -572,7 +572,8 @@ start with, and what they cost.
   or else at the start of the next turn.
 - **Whoever thinks is awake.** A turn opens their eyes for five minutes, also when the world
   still has their body in bed.
-- **Something can catch their eye.** What a person would stop for wakes them, once.
+- **Something can catch their eye.** What a person would stop for wakes them, once. So does
+  someone they know who comes along, half an hour or more after they last saw them.
 - **`brain_look`** gives their own mind the picture itself, sharp. `at: "the bakery"`
   turns their eyes to where they last saw it.
 - **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
