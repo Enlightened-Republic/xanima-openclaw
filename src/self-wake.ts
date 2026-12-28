@@ -24,7 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
-import { Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
+import { eyesFolder, Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
 import { FeedNews, type OwnPost } from "./feed-news.js";
 import { KeptFiles, changes } from "./kept.js";
 import { registerTalks, type Talked } from "./talks.js";
@@ -591,7 +591,7 @@ export function registerSelfWake(api: HostApi, o: {
   });
   const eyes = new Eyes({
     live: () => liveSelf()?.eyes, agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a),
-    world, store: o.store.sight, log: o.log, nudge: (a) => (shared().owner ?? waker)?.later(a, 0),
+    world, store: o.store.sight, log: o.log, counts: eyesFolder(), nudge: (a) => (shared().owner ?? waker)?.later(a, 0),
   });
   const w: SelfWaker = waker = new SelfWaker({
     agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, eyes, host: hostRun(),
