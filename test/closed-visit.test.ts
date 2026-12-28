@@ -92,7 +92,7 @@ test("the pass is no good, it is over, or it is shut: they stop. A plain no: the
     got = []; on["do"] = () => ({ status, body: { ok: false, maybe_sent: false, shows: "no" } });
     expect(await go(mind(PICK("wave", { who: 1 }), PICK("wave", { who: 2 })))).toMatchObject({ why: "over", did: "" }); expect(got.map((q) => q.op)).toEqual(["open", "do"]);
   }
-  for (const status of [400, 404, 429]) {
+  for (const status of [400, 404, 409, 429]) {
     got = []; on["do"] = (q) => (q.with!["who"] === 1 ? { status, body: { ok: false, maybe_sent: false, shows: "There is no number 1." } } : { body: { ok: true, maybe_sent: false, shows: "ok" } });
     const m = mind(PICK("wave", { who: 1 }), PICK("wave", { who: 1 }), PICK("wave", { who: 2 }));
     expect((await go(m)).why).toBe("done"); expect(does().map((q) => q.with!["who"])).toEqual([1, 2]); expect(m.heard[1]!.message).toMatch(/It didn't work\.[^]*There is no number 1/);

@@ -32,7 +32,7 @@
 // `maybe_sent` is true or false in every answer to `do`. True: it was passed on, and nobody can say
 // whether it happened. That ends the visit, because asking again could do it twice. An answer that
 // never came, or that leaves `maybe_sent` out, counts as true.
-// When it is false, 401, 410 and 423 end a visit, and after 400, 404 and 429 the agent reads what
+// When it is false, 401, 410 and 423 end a visit, and after 400, 404, 409 and 429 the agent reads what
 // `shows` says and goes on. Any refusal to open ends it too.
 //
 // The address and the pass are in a file of their own, not in OpenClaw's config, which agents can
@@ -215,7 +215,7 @@ export async function visit(p: Place, o: { name?: string; think: Think; signal: 
     const sure = r?.body?.["maybe_sent"] === false;
     if (sure && [401, 410, 423].includes(r!.status)) return { ...out, why: "over" };
     const good = sure && r!.status === 200 && typeof r!.body!["ok"] === "boolean";
-    if (!r || !sure || (!good && ![400, 404, 429].includes(r.status))) { out.why = o.signal.aborted ? "stopped" : "lost"; break; }
+    if (!r || !sure || (!good && ![400, 404, 409, 429].includes(r.status))) { out.why = o.signal.aborted ? "stopped" : "lost"; break; }
     const well = good && r.body!["ok"] === true;
     if (!well) failed.add(key);
     log.push({ did: `You picked: ${JSON.stringify({ name: pick, with: ok.with })}${well ? "" : " It didn't work."}`, shows: page(r.body?.["shows"], MAX_SHOWS) });
