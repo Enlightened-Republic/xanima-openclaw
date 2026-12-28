@@ -11,7 +11,7 @@ import { readConfig } from "../src/residents/config.js";
 import { outLoud, whole } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
-import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices } from "../src/residents/town.js";
+import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
 
 type Asked = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }> };
 type Reply = string | { status: number } | { tool: string; args: object };
@@ -331,6 +331,22 @@ test("half a sentence isn't said", () => {
   expect(whole('Hm.\nDO: say to Rose: "And not')).toBe("Hm.");
   expect(whole('DO: say to Rose: "No.", then go home')).toBe('DO: say to Rose: "No.", then go home');
 });
+
+test("whoever sits down for a smoke stays for the smoke, and then the next step follows", async () => {
+  let n = 0;
+  answer = () => (n++ ? "Fine." : "DO: go to the bench, because I need a break, then go to the cart");
+  const { r } = await live(quietLife), stays = vi.fn((act: string) => (act.includes("bench") ? 2500 : 0));
+  (r.world as unknown as { o: { stays: typeof stays } }).o.stays = stays;
+  await townSays({ heard: [{ id: "a", says: "hi", from: "Ann", fromId: "ann" }] });
+  await until(() => stays.mock.calls.some(([a]) => a.includes("bench")), 12_000);
+  const starts = () => log().filter((l) => l.kind === "starts").length, sat = Date.now();
+  expect(starts()).toBe(1);
+  await until(() => starts() === 2, 8000);
+  expect(Date.now() - sat).toBeGreaterThan(2000);
+  expect(staysFor("smoke outside")).toBe(240_000);
+  expect(staysFor("go to work")).toBe(0);
+  expect(staysFor('say to Ann: "let us play"')).toBe(0);
+}, 30_000);
 
 test("a customer wakes them once, and what they do about it reaches the world", async () => {
   answer = () => "Coming up.\nDO: go to the bench";

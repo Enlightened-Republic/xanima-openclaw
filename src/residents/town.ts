@@ -126,6 +126,10 @@ export function answeredFor(where: Obj | null, woke: string, me = ""): string {
   return h?.["answered"] === "town" ? plain(h["answer"], 300) || "(a few words)" : "";
 }
 
+const MINUTES: Array<[RegExp, number]> = [[/\b(?:nap|sleep|lie down|bath)\b/i, 15], [/\b(?:play|smoke|sit|rest|relax|read|watch|shower|paint|draw|dance)\b/i, 4], [/\b(?:eat|drink|cook|eyeliner|make-?up|look (?:at|around))\b/i, 1]];
+/** For a town it's done as soon as they sit there. Somebody who goes out for a smoke stays for the smoke. */
+export const staysFor = (act: string): number => (/^(?:say|tell|ask|answer|whisper|shout|go|walk)\b/i.test(act) ? 0 : (MINUTES.find(([what]) => what.test(act))?.[1] ?? 0) * 60_000);
+
 /** The shop, in the town's words: "The bakery is open". */
 export function shopOf(where: Obj | null): string {
   const v = obj(where?.["senses"])["shop"];

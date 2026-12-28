@@ -16,7 +16,7 @@ import { World } from "../world.js";
 import type { ResidentsConfig } from "./config.js";
 import { Minds } from "./mind.js";
 import { Model } from "./model.js";
-import { Waits, fitted, isOpen, shopOf } from "./town.js";
+import { Waits, fitted, isOpen, shopOf, staysFor } from "./town.js";
 
 const BORN = "resident:born", SHOP = "resident:shop", SLEEP_CHECK_MS = 60 * 60_000, STOP_WAIT_MS = 15_000, AWAY_MS = 10_000;
 type Log = { info: (m: string) => void; warn: (m: string) => void };
@@ -38,7 +38,7 @@ export class Residents {
     this.cfg = { ...core.DEFAULT_CONFIG, innerLife: { ...o.innerLife, selfWake: { ...(o.innerLife["selfWake"] as object), world: o.world } } } as core.BrainConfig;
     const configFor = () => this.cfg, store = localWakeStore(configFor), ids = o.residents.map((r) => r.id);
     this.model = new Model(o.model, o.dataDir, log);
-    this.world = new World({ live: () => o.world, fit: (w, a) => { this.shop(a, shopOf(w)); return fitted(w, this.nameOf(a), this.waits(a).idOf(w), this.model.forStrangers(a)); }, forgets: true, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
+    this.world = new World({ live: () => o.world, fit: (w, a) => { this.shop(a, shopOf(w)); return fitted(w, this.nameOf(a), this.waits(a).idOf(w), this.model.forStrangers(a)); }, forgets: true, stays: staysFor, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
     this.minds = new Minds({
       residents: o.residents, ...(o.owner ? { owner: o.owner } : {}), configFor, model: this.model, log, where: (a) => this.world.where(a), asSaid: (a) => this.world.asSaid(a), thinking: (a) => this.world.thinking(a),
       started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),

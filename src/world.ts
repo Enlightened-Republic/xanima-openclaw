@@ -108,6 +108,8 @@ export interface Seen { id: string; jpeg: string; grey?: string; place?: string;
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
+  /** How long they stay with something before the next step, where the world only knows that they have begun: a smoke, a nap. In milliseconds. */
+  stays?: (act: string) => number;
   /** What `where` says, made to fit before anything reads it. */
   fit?: (where: Record<string, unknown>, agentId: string) => Record<string, unknown>;
   /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
@@ -173,8 +175,14 @@ export function splitAct(text: string): { words: string; act?: Act } {
   }
   const [first = "", ...others] = rest.split("\n");
   const { what, because } = aside(quoteWords(line(first.replace(/[*_`]+\s*$/, ""), 6000)), (said, back) => {
-    const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said);
-    return { what: back((why ? why[1]! : said).replace(/[.!\s]+$/, "")), because: why ? back(why[2]!.trim()) : "" };
+    // The reason may stand in the middle: "smoke outside, because I need one, then go home". What follows is still to be done, unless it goes on with the reason ("then he left").
+    let because = "";
+    const acts = said.split(/\s*[,;]\s*(?:and\s+)?then\s+(?!(?:i|he|she|it|we|you|they|there|that|this|maybe|nobody|everyone|everybody)\b)/i).map((part) => {
+      const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(part);
+      if (why) because ||= why[2]!.trim();
+      return (why ? why[1]! : part).replace(/[.!\s]+$/, "");
+    });
+    return { what: back(acts.filter(Boolean).join(", then ")), because: back(because) };
   });
   const words = `${before.trim()}\n${more(others.join("\n")).trim()}`.trim();
   return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(because ? { because } : {}) } };
@@ -294,6 +302,7 @@ export class World {
       delete w.unfinished; // something they left for this: no reason to ask about it while they are at it
       if (it.half && !done) { await this.o.intent.keep(agentId, null); return w; } // it was put down
       if (!it.todo && !done && (runs || (it.until ?? 0) > Date.now())) return w;
+      if (done && done.ok !== false && this.stays(agentId, id, it.acts[it.at]!)) { delete w.finished; return w; }
       if (done?.ok === false) await this.learn(agentId, { id, ok: false });
       if (done?.ok === false) { await this.o.intent.keep(agentId, { ...it, end: { id, ok: false, why: done.what } }); return w; }
       await this.steps(agentId, it.todo && !done ? it : next(it));
@@ -302,6 +311,16 @@ export class World {
       return after;
     });
   }
+  /** They have sat down with it. Is it too early to get up for what comes next? */
+  private stays(agentId: string, id: string, act: string): boolean {
+    const ms = this.o.stays?.(act) ?? 0, was = this.staying.get(agentId), since = was?.id === id ? was.since : Date.now();
+    if (!ms) return false;
+    this.staying.set(agentId, { id, since });
+    const left = since + ms - Date.now();
+    if (left > 0) this.o.later(agentId, left + 50);
+    return left > 0;
+  }
+  private readonly staying = new Map<string, { id: string; since: number }>();
   /** Do steps until one takes time, one can't be done, or there are none left. */
   private async steps(agentId: string, from: core.Intent): Promise<void> {
     for (let it = from; ; it = next(it)) {
