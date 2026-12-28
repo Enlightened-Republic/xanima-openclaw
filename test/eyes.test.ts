@@ -17,6 +17,7 @@ import { plain, things } from "../src/glance-words.js";
 import { bodyOf, eyesFor, makeWindow, nextOf, quietPack, spotFor, townFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
+process.env["OPENCLAW_STATE_DIR"] = mkdtempSync(join(tmpdir(), "xanima-state-")); // never the OpenClaw of whoever runs this
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (f: () => unknown, ms = 10_000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) if (f()) return; throw new Error("it never happened"); };
@@ -191,6 +192,14 @@ describe("what can go wrong", () => {
   });
   it("eyes that are closed are not said to be open", async () => {
     const w = make(); w.see.mockResolvedValue(null as never); expect(await w.e.before("dark")).toBe("");
+  });
+  it("a restart doesn't begin the day's glances anew, and a count that can't be read only starts at 0", async () => {
+    answer = () => seen(1); const counts = join(mkdtempSync(join(tmpdir(), "xanima-count-")), "eyes"), of = (globalThis as unknown as Record<symbol, { of: Map<string, unknown> }>)[Symbol.for("xanima.eyes")]!.of;
+    const eyes = { perDay: 1, everySeconds: 0 }, a = make({ counts }, eyes);
+    await done("again", a, 1); of.delete("again");
+    const b = make({ counts }, eyes); b.on(60_000); await b.e.tick("again"); await wait(60); expect(glances).toHaveLength(1); expect(b.warn).not.toHaveBeenCalled();
+    b.on(24 * 3600_000); await done("again", b, 2); of.delete("again");
+    writeFileSync(join(counts, "again.glances.json"), "{"); const c = make({ counts }, eyes); await done("again", c, 3); expect(c.warn).toHaveBeenCalledTimes(1);
   });
   it("a glance limit a day", async () => {
     answer = () => seen(1);
