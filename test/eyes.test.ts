@@ -349,7 +349,7 @@ it("the small file is the same one as before, and nobody is blind without it", (
 describe("what a small model says, as they would have seen it", () => {
   const s = { who: ["Mila", "Gion"], names: ["Mila", "Gion", "Gano", "Tripp"] };
   it("somebody counts by name, and only if they can be there", () => {
-    expect(plain("A character named Mila stands by the door. Two people walk behind her.", s)).toBe("A character named Mila stands by the door.");
+    expect(plain("A character named Mila stands by the door. Two people walk behind her.", s)).toBe("Mila stands by the door.");
     expect(plain("A shop with a red door. Gano is inside.", s)).toBe("A shop with a red door.");
     expect(plain("Mila stands by the door while another figure walks away. A bench.", s)).toBe("A bench. Mila is there."); // Mila was there; the other one wasn't
     expect(plain("A person stands on the stage. A lamp.", { who: [], names: s.names })).toBe("A lamp.");
@@ -357,10 +357,25 @@ describe("what a small model says, as they would have seen it", () => {
     const one = { who: ["Mila"], names: ["Mila", "Gano"], strangers: 1 }, three = { ...one, strangers: 3 };
     expect(plain("A man in a red coat waits by the door. A lamp.", one)).toBe("A man in a red coat waits by the door. A lamp.");
     expect(plain("Mila talks to a woman. A lamp.", one)).toBe("Mila talks to a woman. A lamp.");
-    for (const t of ["Two people sit on a bench. A lamp.", "Several people walk by. A lamp.", "People walk by. A lamp.", "A crowd gathers. A lamp.", "Gano talks to a man. A lamp."]) expect(plain(t, one)).toBe("A lamp.");
-    expect(plain("Three people sit on a bench. A lamp.", three)).toBe("Three people sit on a bench. A lamp."); expect(plain("Four tall people sit there. A lamp.", three)).toBe("A lamp.");
+    for (const t of ["Three people sit on a bench. A lamp.", "Several people walk by. A lamp.", "A crowd gathers. A lamp.", "Gano talks to a man. A lamp."]) expect(plain(t, one)).toBe("A lamp.");
+    expect(plain("Three people sit on a bench. A lamp.", three)).toBe("Three people sit on a bench. A lamp."); expect(plain("Five tall people sit there. A lamp.", three)).toBe("A lamp.");
     expect(things([{ what: "a man in a coat", x: 0.2, y: 0.5 }, { what: "Gano", x: 0.7, y: 0.5 }], one).map((x) => x.what)).toEqual(["a man in a coat"]);
     expect(plain("Gano's house has a sign that says 'Tripp'.", s)).toBe("Gano's house has a sign that says 'Tripp'.");
+  });
+  it("where no names float over heads, somebody they know is recognised when it can be nobody else", () => {
+    const mila = { who: ["Mila"], names: ["Mila", "Gano"], strangers: 0 };
+    expect(plain("A young person with green hair stands in front of a shop. The person is waving. A lamp.", mila)).toBe("Mila with green hair stands in front of a shop. Mila is waving. A lamp.");
+    expect(plain("On a bench near a pond sits a tall, smiling woman.", mila)).toBe("On a bench near a pond sits Mila.");
+    expect(things([{ what: "a person in red", x: 0.5, y: 0.5 }, { what: "a lamp", x: 0.9, y: 0.5 }], mila).map((x) => x.what)).toEqual(["Mila in red", "a lamp"]);
+    expect(plain("A group of cartoon people wave.", { who: [], strangers: 3 })).toBe("A group of people wave."); expect(plain("A character stands here.", { who: [], strangers: 1 })).toBe("A person stands here.");
+    expect(plain("A television shows a robot.", mila)).toBe("A television shows a robot."); // nobody they know
+    expect(plain("Two people talk. A lamp.", mila)).toBe("A lamp.");
+    // More than one can be there: the words stay, and a name only when everybody is accounted for.
+    const two = { ...mila, strangers: 1 };
+    expect(plain("A person waves.", two)).toBe("A person waves."); expect(plain("Two people talk by a pond.", two)).toBe("Two people talk by a pond. One of them is Mila.");
+    expect(plain("Two people talk.", { who: ["Mila", "Gano"], names: ["Mila", "Gano"], strangers: 0 })).toBe("Two people talk. They are Mila and Gano.");
+    expect(plain("A few people walk by.", { who: [], names: ["Mila"], strangers: 0 })).toBe("");
+    expect(plain("A person waves. A lamp.", { who: ["Mila"], names: ["Mila"] })).toBe("A lamp."); // names are written there, and this one had none
   });
   it("a world that doesn't know who is there changes nothing about people", () => {
     expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
