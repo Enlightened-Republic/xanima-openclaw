@@ -6,6 +6,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import plugin, { __remoteRuntimeForTests } from "../../src/index.js";
+import { closeBooks } from "../../src/feed-news.js";
 import { makeMockApi } from "../mock-api.js";
 import { HAVE_SERVER, SERVER_CLI, startServer, type RunningServer } from "./server-harness.js";
 
@@ -107,6 +108,37 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
       expect(met("labmoss")).toEqual([{ who: "Labfern", they: "Bring rope.", me: null }, { who: "Rowan", they: "Tide is at six.", me: null }]); // this town tells everyone the same
     } finally { await m.fire("gateway_stop", {}, {}); town.closeAllConnections(); await new Promise((r) => town.close(r)); }
   });
+
+  test("what they post reaches their brain by itself, and so does what comes back; a feed that is down is not silence", async () => {
+    const feed: Record<string, unknown> = { posts: [] }, t0 = Date.now(), now = () => new Date().toISOString();
+    const page = createServer((_q, r) => r.end(JSON.stringify(feed))); await new Promise<void>((r) => page.listen(0, "127.0.0.1", r));
+    const m = await host({ selfWake: { enabled: true, pulseSeconds: 1, contact: { enabled: true, feeds: [{ url: `http://127.0.0.1:${(page.address() as AddressInfo).port}/` }] } } });
+    type Kept = { posts: Array<{ id: string; at: number; about: string; replies: number; reactions: number; done?: boolean }>; ids: string[] };
+    const seen = (change?: (k: Kept) => void) => { const db = new Database(join(svc.root, "brains", "labfern", "brain.db")); try { const k = JSON.parse((db.prepare("SELECT value FROM meta_kv WHERE key = 'inner:seen'").get() as { value: string } | undefined)?.value ?? '{"posts":[],"ids":[]}') as Kept; if (change) { change(k); db.prepare("UPDATE meta_kv SET value = ? WHERE key = 'inner:seen'").run(JSON.stringify(k)); } return k; } finally { db.close(); } };
+    const turn = async () => JSON.stringify(await m.fire("before_prompt_build", { prompt: "hi", messages: [] }, { agentId: "labfern", sessionKey: "agent:labfern:main" }));
+    try {
+      await sleep(1500);
+      const mine = { id: "p1", author: "labfern", at: now(), body: "I painted the bench green.", replies: [] as unknown[] };
+      feed["posts"] = [mine, { id: "p0", author: "labfern", at: new Date(t0 - 3600_000).toISOString(), body: "From before." }, { id: "p9", author: "labmoss", at: now(), body: "Who wants tea?" }];
+      for (let i = 0; i < 50 && !seen().posts.length; i++) await sleep(100);
+      expect(seen().posts.map((p) => [p.id, p.about])).toEqual([["p1", "I painted the bench green."]]); // no turn was needed
+      mine.replies.push({ id: "r1", author: "labmoss", at: now(), body: "It suits you" }); feed["reacts"] = { p1: { spoon: 3 } };
+      await sleep(1500);
+      const said = await turn();
+      expect(said).toContain("It suits you"); expect(said).toContain("Who wants tea?");
+      expect(seen().posts[0]).toMatchObject({ replies: 1, reactions: 3 });
+      await turn(); (feed["reacts"] as Record<string, object>)["p1"] = { spoon: 5 }; await sleep(1500); await turn();
+      expect(seen().posts[0]).toMatchObject({ replies: 1, reactions: 5 });
+      // Two days on. As long as the feed can't be read, nothing is settled.
+      seen((k) => { k.posts[0]!.at -= 48 * 3600_000; }); feed["offline"] = true; feed["posts"] = [];
+      await m.fire("gateway_stop", {}, {}); closeBooks();
+      const again = await host({ selfWake: { enabled: true, pulseSeconds: 60, contact: { enabled: true, feeds: [{ url: `http://127.0.0.1:${(page.address() as AddressInfo).port}/` }] } } });
+      const later = () => again.fire("before_prompt_build", { prompt: "hi", messages: [] }, { agentId: "labfern", sessionKey: "agent:labfern:main" });
+      await later(); expect(seen().posts[0]!.done).toBeUndefined();
+      delete feed["offline"]; await later(); expect(seen().posts[0]!.done).toBe(true);
+      await again.fire("gateway_stop", {}, {});
+    } finally { page.closeAllConnections(); await new Promise((r) => page.close(r)); }
+  }, 30_000);
 
   test("a plan and a hangout between two brains on the service: carried over, turn by turn, until one leaves", async () => {
     woke.length = 0;

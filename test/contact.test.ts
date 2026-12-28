@@ -149,7 +149,7 @@ test("a phone service that is down, slow to make sense or huge does not stop any
   served.status = 500; // on a busy machine the first look can outlast one pulse
   await vi.waitFor(async () => { await h.pulse(); expect(h.woke.map((w) => w.agent)).toEqual([b]); }, { timeout: 3000 });
   served.status = 200;
-  for (const bad of ["<html>", { nope: 1 }, "x".repeat(300_000)]) { served.body = bad; await h.pulse(); }
+  for (const bad of ["<html>", { nope: 1 }, "x".repeat(1_100_000)]) { served.body = bad; await h.pulse(); }
   expect(h.woke).toHaveLength(1);
   served.body = { alerts: [text(a)] };
   await vi.waitFor(async () => { await h.pulse(); expect(h.woke.map((w) => w.agent)).toEqual([b, a]); }, { timeout: 3000 });
