@@ -112,12 +112,15 @@ export class Minds implements SubagentRuntime {
     if (/^(?:You overhear|Waiting for you|Right in front of you)/m.test(about)) outsideWords().note(session, about);
     // Who they are stands at the top already, without the note about an owner: they have none.
     const header = (await core.buildSelfModelHeader(who.id, { ...cfg, injectionCategories: { ...cfg.injectionCategories, identity: false } } as core.BrainConfig, this.o.log)).split("\n").filter((l) => !/^\[(?:Xanima|neuro)\]/.test(l)).join("\n").trim();
+    // The last few turns are in `past`. What this person said before those, or before a restart, only becomes a memory in their sleep.
+    const talks = to ? earlier(core.getEpisodesSince(who.id, Date.now() - (stranger ? DAY_MS : 3 * DAY_MS), 0), woke, to, past.map((t) => t.woke)) : "";
+    if (talks) outsideWords().note(session, talks);
     const recall = await core.buildRecallContext(who.id, message.slice(0, 1500), session, cfg);
     // What stays the same comes first, so a provider that keeps it can charge less for it.
     const messages: Message[] = [
       { role: "system", content: aboutThem(who, core.getSelfModel(who.id)?.identity || who.who, this.o.owner) },
       ...past.flatMap((t): Message[] => [{ role: "user", content: t.woke }, { role: "assistant", content: t.said }]),
-      { role: "user", content: [header, clock(), voiced(known), about, recall, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : wanted ? `${to} ordered: ${wanted.item}${wanted.price ? `, ${wanted.price}` : ""}. Saying yes makes nothing. To make it: DO: say to ${to}: "...", then ${wanted.make}   To turn it down: DO: say to ${to}: "...", then turn ${to} down` : order ? `${to} wants something, and it isn't clear what. Ask them: DO: say to ${to}: "..."` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
+      { role: "user", content: [header, clock(), voiced(known), about, recall, talks, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : wanted ? `${to} ordered: ${wanted.item}${wanted.price ? `, ${wanted.price}` : ""}. Saying yes makes nothing. To make it: DO: say to ${to}: "...", then ${wanted.make}   To turn it down: DO: say to ${to}: "...", then turn ${to} down` : order ? `${to} wants something, and it isn't clear what. Ask them: DO: say to ${to}: "..."` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
     ];
     let said = "";
     for (let round = 0; ; round++) {
@@ -198,6 +201,23 @@ const OWED_MS = 60_000, DOES = /^[ \t>*_`]*DO:/im, WRONG = /didn't go as you tho
 export function wordsFirst(said: string, to: string): string {
   const who = to.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return said.replace(new RegExp(`^([ \\t>*_\`]*DO:[*_\`]*[ \\t]*)([^"\\n]+?),? then ((?:say|tell|answer|reply)\\b[^":\\n]*\\b${who}\\b[^"\\n]*"[^"\\n]*")`, "im"), "$1$3, then $2");
+}
+const DAY_MS = 86_400_000, TALKS = 8;
+/** What was said between the two of them, as it was said. `have` is what they still have in mind anyway. Only words that came from the same
+    kind of somebody count: a visitor who takes the name of a neighbor doesn't get to hear what the neighbor said. */
+export function earlier(all: ReadonlyArray<{ session_id: string; role: string; content: string; created_at: number }>, woke: string, to: string, have: readonly string[] = []): string {
+  const starts = (visitor: boolean) => `${visitor ? "A visitor called " : ""}${to} says to you: "`, start = starts(woke.split("\n").some((l) => l.startsWith(starts(true)))), out: string[] = [];
+  all.forEach((e) => {
+    if (e.role !== "user" || have.some((h) => h.startsWith(faceToFace(e.content).slice(0, 300)))) return;
+    const lines = e.content.split("\n"), at = lines.findIndex((l) => l.startsWith(start));
+    if (at < 0) return;
+    let end = at + 1;
+    while (lines[end]?.startsWith('And: "')) end++;
+    // Both are kept in the same moment, in no order to rely on.
+    const they = lines.slice(at, end).map((l) => l.slice(l.indexOf('"') + 1).replace(/"[^"]*$/, "")).join(" "), next = all.find((x) => x.role === "assistant" && x.session_id === e.session_id && x.created_at >= e.created_at && x.created_at - e.created_at < 1000), you = next ? [...next.content.matchAll(/^[ \t>*_`]*DO:.*$/gim)].flatMap((m) => [...m[0].matchAll(/"([^"]+)"/g)].map((q) => q[1]!)).join(" ") : "";
+    out.push(`- ${new Date(e.created_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}, ${to}: "${they.slice(0, 200)}"${you ? ` You: "${you.slice(0, 160)}"` : ""}`);
+  });
+  return out.length ? `What you and ${to} said to each other before:\n${out.slice(-TALKS).join("\n")}` : "";
 }
 const SPEAKS = /^[ \t>*_`]*DO:[^\n]*\b(?:say|tell|answer|reply|whisper|shout)\b/im;
 /** They speak, and do nothing else. */

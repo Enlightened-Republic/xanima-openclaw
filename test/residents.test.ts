@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import Database from "better-sqlite3";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { happened, oneByOne, outLoud, promised, whole, wordsFirst } from "../src/residents/mind.js";
+import { happened, oneByOne, outLoud, promised, whole, wordsFirst, earlier } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
 import { answeredFor, fitted, isOpen, signs, offers, ordered, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
@@ -449,6 +449,23 @@ test("an order they say yes to is made, and one that isn't clear is asked about"
   const n = asked.length;
   await townSays({ heard: [{ id: "b", says: "the usual thing", ...from, order: { unclear: true } }] });
   await until(() => asked.slice(n).some((b) => last(b).includes("it isn't clear what. Ask them")), 5000);
+}, 20_000);
+
+test("what somebody said today is still there after a restart, and only for them", async () => {
+  await live(quietLife);
+  answer = () => 'DO: say to Bee: "A fine name."';
+  await townSays({ heard: [{ id: "a", says: "My cat is called Olive.", from: "Bee", fromId: "bee", toYou: true }] });
+  await until(() => log().some((l) => l["kind"] === "says"));
+  await living!.stop();
+  await live(quietLife);
+  const n = asked.length;
+  await townSays({ heard: [{ id: "b", says: "what's my cat called?", from: "Bee", fromId: "bee", toYou: true }] });
+  await until(() => asked.length > n);
+  expect(last(asked[n]!)).toMatch(/What you and Bee said to each other before:\n- .*, Bee: "My cat is called Olive\." You: "A fine name\."/);
+  const e = (role: string, content: string) => ({ session_id: "s", role, content, created_at: 0 }), all = [e("user", 'Rose says to you: "The key is under the mat."\nAnd: "Tell nobody."'), e("assistant", 'Hm.\nDO: say to Rose: "I won\'t."')];
+  expect(earlier(all, 'Rose says to you: "hi"', "Rose")).toContain('Rose: "The key is under the mat. Tell nobody." You: "I won\'t."');
+  expect(earlier(all, 'A visitor called Rose says to you: "hi"', "Rose")).toBe("");
+  expect(earlier(all, 'Rose says to you: "hi"', "Rose", ['Rose says to you: "The key is under the mat."\nAnd: "Tell nobody."'])).toBe("");
 }, 20_000);
 
 test("who speaks and who stands there are one person", () => {
