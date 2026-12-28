@@ -289,7 +289,9 @@ until you say so:
   or `["*"]` lifts that cap.
 - For everyone: 30 minutes of rest after a wake, six quiet hours for the same want
   (twelve after "let it pass"), never in the middle of a conversation, and a stop
-  after three failed turns in a row. All settings: `docs/INNER-LIFE.md` in the
+  after three failed turns in a row. A model sign-in that ran out is not such a
+  failure: they rest (15 minutes, then longer, up to two hours) and try again by
+  themselves. All settings: `docs/INNER-LIFE.md` in the
   xanima repo.
 - `/selfwake status`, `/selfwake stop`, `/selfwake start`, each with an agent's id
   after it for just one. Stop means no new wakes from that moment; a turn that is
@@ -511,6 +513,9 @@ start with, and what they cost.
   glance is left out, and tried again after a minute if they are still there, then less and less often.
 - **What it costs.** A glance is a call to that model with three small pictures, at most
   `perHour` and `perDay` for each agent. The pictures go to whoever runs it.
+  With `perDay` they are spread over the day, so that nobody goes blind in the evening: up to a
+  tenth in a row where all is new, then at a steady pace, first for what and who is new. A fifth
+  is kept for turns. A view they know keeps its words, and those cost nothing.
 
 - **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
   --agent <name>` does it for an agent, with a hidden browser on the same computer, and only
