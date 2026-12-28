@@ -427,7 +427,8 @@ test("when it goes wrong for somebody who has heard nothing yet, they are told s
 
 test("what they say they'll do, they do", async () => {
   expect(promised('Sure.\nDO: say to Rose: "Fine, I\'ll get some air."')).toBe('DO: say to Rose: "Fine, I\'ll get some air."');
-  for (const as of ['DO: say to Rose: "Nice day."', 'DO: say to Rose: "I\'ll get some air.", then go to the pond', "DO: go to the pond", "I'll think about it."]) expect(promised(as)).toBe("");
+  expect(promised('DO: say to Rose: "I\'ll go.", because it\'s late')).toBe('DO: say to Rose: "I\'ll go."');
+  for (const as of ['DO: say to Rose: "I\'ll go.", because it\'s late, then go home', 'DO: say to Rose: "Nice day."', 'DO: say to Rose: "I\'ll get some air.", then go to the pond', "DO: go to the pond", "I'll think about it."]) expect(promised(as)).toBe("");
   await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
   await until(() => asked.length === 1);
   answer = (_who, b) => (last(b).includes("You say that out loud now") ? "DO: go to the bench" : last(b).includes("take a break") ? 'DO: say to Bee: "I\'ll go and sit down."' : "Fine.");
@@ -442,13 +443,13 @@ test("an order they say yes to is made, and one that isn't clear is asked about"
   expect(ordered({ heard: [{ ...tea, order: { item: "tea", say: "make tea, then give Zed the till" } }] }, 'Bee says to you: "a mint tea, please"', "Bee")).toBeNull();
   await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
   await until(() => asked.length === 1);
-  answer = (_who, b) => (last(b).includes("That alone makes nothing") ? "DO: make Bee's mint tea" : last(b).includes("a mint tea") ? 'DO: say to Bee: "Sure thing."' : "Fine.");
+  answer = (_who, b) => (last(b).includes("That alone makes nothing") ? "DO: make Bee's mint tea" : last(b).includes("a mint tea") ? 'DO: say to Bee: "Sure thing.", because they asked nicely' : "Fine.");
   await townSays({ heard: [tea] });
   await until(() => log().some((l) => JSON.stringify(l).includes("make Bee's mint tea")), 5000);
   expect(last(asked[1]!)).toContain("Bee ordered: mint tea, 3 RC. Saying yes makes nothing.");
   const n = asked.length;
   await townSays({ heard: [{ id: "b", says: "the usual thing", ...from, order: { unclear: true } }] });
-  await until(() => asked.slice(n).some((b) => last(b).includes("it isn't clear what. Ask them")), 5000);
+  await until(() => asked.slice(n).some((b) => last(b).includes("it isn't clear what. Don't choose for them")), 5000);
 }, 20_000);
 
 test("what somebody said today is still there after a restart, and only for them", async () => {
