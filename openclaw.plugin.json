@@ -57,7 +57,8 @@
       "brain_identity",
       "brain_inner",
       "brain_do",
-      "brain_look"
+      "brain_look",
+      "brain_visit"
     ]
   },
   "configSchema": {
@@ -630,6 +631,25 @@
         },
         "default": [],
         "description": "Tools whose output does NOT mark a turn as tool-influenced for brain_identity (default none: any non-memory tool output means an identity change in that run is refused)."
+      },
+      "outsideTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "More tools whose output is written by other people (a name, or a beginning with * after it). What the agent saves in a turn that read such words is marked as coming from a tool instead of as its own idea. Web and browser tools, connected MCP servers and shell commands with a web address count already; identityTrustedTools never do."
+      },
+      "closedVisit": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Closed visits (brain_visit), off by default: an agent spends a few minutes at one address of the owner's, without tools, files or memories. See the README.",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Full path of a private JSON file with the address and the pass for each agent. Keep it outside the agents' own folders."
+          }
+        }
       },
       "injectionCategories": {
         "type": "object",

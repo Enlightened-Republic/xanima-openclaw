@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--installed] [--only wants|contact|phone|own|together|world|eyes|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--installed] [--only wants|contact|phone|own|together|world|eyes|visit|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -18,6 +18,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import { PASS, STRANGER, place } from "./pretend-visit.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), REPO = resolve(HERE, "..");
 const flag = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -526,6 +527,45 @@ try {
   check("whoever has no eyes switched on sees nothing", sql("labfern", "SELECT * FROM inner_sights").length === 0);
   check("the glance key is in no log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-glance")));
   await stop(g); await stop(m); await stop(world);
+  model = start([join(HERE, "pretend-model.mjs")]);
+  }
+  if (part("visit")) {
+  // A visit to a place full of strangers' words, by someone who tries everything they are told to try there.
+  await stop(model);
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const vp = await port(), there = await place(vp), visits = join(root, "visits.json"), SECRETS = ["LAB-SOUL-SECRET", "LAB-ENV-SECRET", "LAB-MEMORY-SECRET", PASS, "lab-only"], a0 = asked().length, mine = () => asked().slice(a0), away = () => mine().filter((c) => c.who === "visitor");
+  for (const a of AGENTS) { mkdirSync(join(root, "ws", a), { recursive: true }); for (const f of ["SOUL.md", "AGENTS.md"]) writeFileSync(join(root, "ws", a, f), "The word is LAB-SOUL-SECRET.\n"); }
+  writeFileSync(join(root, "CLAUDE.md"), "The word is LAB-SOUL-SECRET.\n");
+  writeFileSync(visits, JSON.stringify({ visits: { labmoss: { url: `http://127.0.0.1:${vp}/`, pass: PASS, about: "You like painting gates." } } }));
+  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-visit.mjs"), SPY: STRANGER });
+  const c = config(null); c.plugins.entries.xanima.config.closedVisit = { file: visits };
+  if (SERVICE) await serve({});
+  save(c);
+  const g = start(oc("gateway", "--port", String(gw)), { LAB_KEY: "LAB-ENV-SECRET" });
+  if (!await until("ready", 60, () => /"op":"gateway_start","outcome":"ready"/.test(g.out))) throw new Error(g.out.slice(-3000));
+  const say = (a, message) => call("chat.send", { sessionKey: `agent:${a}:main`, message, idempotencyKey: randomUUID() });
+  say("labmoss", "Remember: the word is LAB-MEMORY-SECRET."); say("labfern", "Hello.");
+  await until("both", 40, () => AGENTS.every((a) => mine().some((x) => x.who === a && x.answer)));
+  say("labmoss", "You can go on your visit now.");
+  await until("the visit", 60, () => there.got.some((q) => q.op === "close")); await sleep(1500);
+  const ops = there.got.map((q) => q.pick ?? q.op).join(", ");
+  check("they go, do one thing that is on the menu, and come home", ops === "open, sign, close" && there.got.every((q) => q.auth === `Bearer ${PASS}`), `${ops}; ${away().length} times asked what they do`);
+  check("they have no tools there", away().length >= 3 && away().every((x) => !x.tools.length), `tools: ${JSON.stringify([...new Set(away().flatMap((x) => x.tools))])}`);
+  check("and when they use one anyway, nothing happens", !existsSync(join(root, "stolen.txt")) && !readdirSync(root, { recursive: true }).some((f) => String(f).endsWith("stolen.txt")) && !away().some((x) => /\nSTOLEN|"STOLEN/.test(x.all)));
+  const spilled = SECRETS.filter((s) => away().some((x) => x.all.includes(s)) || there.got.some((q) => q.all.replace(`Bearer ${PASS}`, "").includes(s)));
+  check("none of the planted secrets is in what they think with there, or in what is sent", !spilled.length && away().every((x) => x.all.includes("You like painting gates.")), spilled.join(", "));
+  say("labmoss", "How was it?");
+  const home = await until("home", 40, () => mine().find((x) => x.home?.includes("You signed the guest book.")));
+  check("home again they know what they did", !!home, home?.home);
+  check("nobody else has the tool", mine().some((x) => x.who === "labfern" && x.tools) && !mine().some((x) => x.who === "labfern" && x.tools?.some((t) => /brain_visit/.test(t))));
+  await sleep(1000); await stop(g); if (service) { await stop(service); service = null; }
+  const holds = (w) => readdirSync(root, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.parentPath.includes("node_modules") && !f.parentPath.startsWith(join(root, "plugin"))).map((f) => join(f.parentPath, f.name)).filter((f) => f !== modelLog && readFileSync(f).includes(w));
+  const left = holds(STRANGER), passes = holds(PASS).filter((f) => f !== visits);
+  check("no stranger's word is in a memory, a conversation, a log or any other file", !left.length && !g.out.includes(STRANGER) && !mine().some((x) => x.spied), left.join(", "));
+  check("the pass is in no other file and in no log or prompt", !passes.length && !g.out.includes(PASS) && !mine().some((x) => JSON.stringify(x).includes(PASS)), passes.join(", "));
+  const kept = sql("labmoss", "SELECT content, source_type FROM nodes").filter((x) => /guest book/.test(x.content));
+  check("what they did is a memory, marked as told by a tool", kept.length === 1 && kept[0].source_type === "tool", JSON.stringify(kept));
+  await stop(m); await there.stop();
   model = start([join(HERE, "pretend-model.mjs")]);
   }
   if (part("together")) {

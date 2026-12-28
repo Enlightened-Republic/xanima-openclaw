@@ -82,5 +82,6 @@ export const MANIFEST_CONFIG_DEFAULTS: Record<string, unknown> = {
   "rooms": true,
   "roomRecallMax": 3,
   "identityMirror": false,
-  "identityTrustedTools": []
+  "identityTrustedTools": [],
+  "outsideTools": []
 };

@@ -5,11 +5,13 @@
 // "take your time" in what it is asked, for 8 seconds.
 // PLAY=<file> lets that file's `play` answer instead (see pretend-citizens.mjs). GET /hang?who=…&secs=…
 // makes the next answer after a tool call of theirs take that long, for cutting a turn off in the middle.
+// SPY=<word> marks every request that has that word anywhere in it.
 // THINK is how long each answer takes, in ms.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { glance } from "./pretend-eyes.mjs";
+import { visitor } from "./pretend-visit.mjs";
 
 const text = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => p.text ?? "").join("\n"));
 let n = 0;
@@ -19,6 +21,7 @@ createServer((req, res) => {
   let raw = "", claude = null, shown = 0;
   if (req.url.startsWith("/hang")) { const q = new URL(req.url, "http://x").searchParams; hang[q.get("who")] = Number(q.get("secs")); return res.end("ok"); }
   req.on("data", (d) => { raw += d; }).on("end", async () => {
+    const whole = raw; // as it was sent, before it is put in one shape below
     // The same few lines through Claude Code: `claude` with ANTHROPIC_BASE_URL set to this server.
     if (req.url.includes("/v1/messages") && !req.url.includes("count_tokens")) {
       shown = raw.match(/"type":"image"/g)?.length ?? 0;
@@ -35,8 +38,11 @@ createServer((req, res) => {
     const body = JSON.parse(raw), all = body.messages.map(text).join("\n"), asked = body.messages.filter((m) => m.role === "user").map(text).filter((t) => !t.startsWith("OpenClaw runtime context")); // that part can quote an older, interrupted wake
     const now = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant" && !m.tool_calls?.length) + 1).filter((m) => m.role === "user").map(text); // this turn only
     const who = /ws[\\/]+(labmoss|labfern)/.exec(all)?.[1] ?? "labmoss"; // whose workspace: both names can come up in a talk
-    const aside = claude && !claude.length; // OpenClaw asks for a title or a recap on the side
-    if (!aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, front: /\[What you see right now[^\]]*\]\n[^\n]*/.exec(all)?.[0], own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
+    const away = all.includes("You are on a visit. It is a place apart"), spied = !!process.env.SPY && whole.includes(process.env.SPY);
+    if (away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "visitor", tools: (body.tools ?? []).map((t) => t.function.name), all: whole }) + "\n");
+    const aside = !away && claude && !claude.length; // OpenClaw asks for a title or a recap on the side
+    if (aside && spied) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "aside", spied }) + "\n");
+    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(whole)?.[0], front: /\[What you see right now[^\]]*\]\n[^\n]*/.exec(all)?.[0], own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
     if (!aside && process.env.THINK) await new Promise((r) => setTimeout(r, Number(process.env.THINK)));
@@ -53,15 +59,16 @@ createServer((req, res) => {
     const set = look || last?.role === "tool" ? null : act ? JSON.stringify(act) : now.map((t) => /Set this: (\{.*\})\s*(?:\n\nRuntime: .*)?$/.exec(t)?.[1]).find(Boolean);
     // A picture from a tool can come behind it, in a message of its own.
     const back = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant") + 1), tool_ = last?.role === "tool" ? last : real ? back.findLast((m) => m.role === "tool") : null;
-    const acted = !aside && play?.({ who, now: now.join("\n"), after: tool_ ? text(tool_) : null, pictures: shown || real });
+    const acted = away ? null : !aside && play?.({ who, now: now.join("\n"), after: tool_ ? text(tool_) : null, pictures: shown || real });
     if (!aside && last?.role === "tool" && hang[who]) { const s = hang[who]; hang[who] = 0; await new Promise((r) => setTimeout(r, s * 1000)); }
     const named = (name, args) => (has(name) ? { name, arguments: JSON.stringify(args) } : { name: "dispatch_action", arguments: JSON.stringify({ id: name, args }) }); // 2026.11 keeps plugin tools behind its tool search
-    const tool = acted ? (acted.tool ? named(...acted.tool) : null) : look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null
+    const gone = away ? visitor() : null;
+    const tool = gone ? gone.tool ?? null : acted ? (acted.tool ? named(...acted.tool) : null) : look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null
       : has("brain_inner") ? { name: "brain_inner", arguments: set }
       : { name: "dispatch_action", arguments: JSON.stringify({ id: "brain_inner", args: JSON.parse(set) }) };
     const beat = !aside && !set && now.some((t) => /heartbeat/i.test(t)) && !now.some((t) => /Nobody asked you|You haven't read it yet/.test(t));
-    const say = acted ? (acted.say ?? "") : aside ? "A quiet day." : beat ? "Half the gate is painted, and the left side is next." : last?.role === "tool" ? (ask ? "Yes, see you there." : going ? "Right, I'm heading home. Good night!" : "I read it and wrote back.") : out ? `${who} says line ${outs[who]}.` : who === "labfern" ? "I'll let it pass." : ["I'm going over to Rowan's porch to see how the paint turned out.", "I'll look through that box of old records for a while.", "I've started sketching a sign for the gate."][n++ % 3];
-    if (play && !aside) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, answer: say, ...(tool ? { tool } : {}) }) + "\n");
+    const say = gone ? (gone.say ?? "") : acted ? (acted.say ?? "") : aside ? "A quiet day." : beat ? "Half the gate is painted, and the left side is next." : last?.role === "tool" ? (ask ? "Yes, see you there." : going ? "Right, I'm heading home. Good night!" : "I read it and wrote back.") : out ? `${who} says line ${outs[who]}.` : who === "labfern" ? "I'll let it pass." : ["I'm going over to Rowan's porch to see how the paint turned out.", "I'll look through that box of old records for a while.", "I've started sketching a sign for the gate."][n++ % 3];
+    if (play && !aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, answer: say, ...(tool ? { tool } : {}) }) + "\n");
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (claude) {
       const ev = (type, o) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`), usage = { input_tokens: 1, output_tokens: 1 };

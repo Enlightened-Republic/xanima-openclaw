@@ -39,6 +39,8 @@ import { AgentRoster, Provisioner, isDynamicAgents, type AgentsSpec, type AutoAg
 import { NoisePairTracker, classifySystemTurn, isHeartbeatSessionKey, resolveSystemNoiseSettings, type InputProvenanceLike, type TurnSignals } from "../system-noise.js";
 import { AlignmentAckTracker } from "../alignment-ack.js";
 import { IDENTITY_STEERING_NOTE } from "xanima-core";
+import { outsideWords } from "../outside-words.js";
+import { registerClosedVisit } from "../closed-visit.js";
 import { IDENTITY_TOOL, sharedIdentityTracker, attestIdentityArgs, effectiveToolName, mirrorIdentityToWorkspace, removedFieldOf } from "../identity-provenance.js";
 
 /** Local-only features that are switched off in remote mode (listed in the PR / README). */
@@ -314,6 +316,7 @@ export function registerRemoteMode(
   const identityCfg = config as { identityMirror?: boolean; identityTrustedTools?: string[] };
   const memoryTools = new Set<string>([...REMOTE_TOOL_NAMES, ...Object.keys(BRAIN_TOOL_DEFS), "memory_search", "memory_get"]);
   const identityProv = sharedIdentityTracker((n) => memoryTools.has(n) || n.startsWith("brain_"), identityCfg.identityTrustedTools ?? []);
+  const outside = outsideWords(), outsideCfg = config as { outsideTools?: string[]; closedVisit?: unknown }, outsideRules = { tools: outsideCfg.outsideTools ?? [], trusted: identityCfg.identityTrustedTools ?? [] };
   const provKey = (c: { sessionKey?: string; sessionId?: string } | undefined) => c?.sessionKey ?? c?.sessionId ?? "";
   let noiseSkipped = 0;
   if (noise.invalidPatterns.length) log.warn(logFields({ op: "system_noise.patterns", outcome: "invalid", count: noise.invalidPatterns.length, note: "ignored invalid systemTurnPatterns entries" }));
@@ -497,7 +500,7 @@ export function registerRemoteMode(
           await ensureAgent(who.agentId);
           const conn = conns.get(who.agentId);
           if (!conn?.client) return brainToolResult(`openwave (remote mode): no brain service connection for agent "${who.agentId}": ${conn?.lastError ?? "not configured"}`, { isError: true });
-          const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext)) : { ...(params ?? {}) };
+          const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext)) : { ...outside.stamp(provKey(toolContext), name, params ?? {}) };
           if (name === IDENTITY_TOOL && args["attested_provenance"]) log.info(logFields({ op: "identity.attest", agentId: who.agentId, origin: (args["attested_provenance"] as { origin: string }).origin, session: provKey(toolContext) }));
           // 0.7: continuity tools (brain_now, brain_plan, …) carry the conversation they belong to; the service keys
           // the current task by it. Older services ignore the argument.
@@ -1002,6 +1005,8 @@ export function registerRemoteMode(
       const owners = readOwnerAllowFrom(api.runtime?.config?.current?.());
       const origin = classifyOrigin({ channelId: hookCtx?.channelId, senderId: event?.senderId, from: event?.from, sessionKey }, owners);
       identityProv.newRun(provKey({ sessionKey, sessionId: hookCtx?.sessionId }), owners.length === 0 ? "unknown" : origin === "owner" ? "owner" : origin === "untrusted" ? "untrusted" : "unknown");
+      outside.turnStarts(provKey({ sessionKey, sessionId: hookCtx?.sessionId }));
+      if (owners.length && origin === "untrusted") outside.note(provKey({ sessionKey, sessionId: hookCtx?.sessionId }), content);
       const scored = isCron ? 0.1 : core.scoreImportance("user", content);
       const importance = owners.length === 0 ? scored : capImportance(origin, scored, config.llmExtractionMinImportance);
       // inner life: the brain credits an owner_chat event (Inspiration/Relatedness) for owner turns.
@@ -1018,17 +1023,19 @@ export function registerRemoteMode(
     return undefined;
   });
 
+  api.on("before_prompt_build", (_event: unknown, hookCtx: { sessionKey?: string; sessionId?: string }) => { outside.turnStarts(provKey(hookCtx)); return undefined; });
   api.on("after_tool_call", (event: { toolName?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }, hookCtx: AgentHookCtx) => {
     try {
       const tool = effectiveToolName(event?.toolName, event?.params);
       identityProv.toolResult(provKey(hookCtx), tool, event?.result ?? event?.error ?? "");
+      outside.read(provKey(hookCtx), tool, event?.params, event?.result ?? event?.error ?? "", outsideRules);
       if (process.env["XANIMA_DEBUG_PROVENANCE"]) log.info(logFields({ op: "identity.taint", tool, session: provKey(hookCtx) }));
     } catch { /* observe only */ }
     return undefined;
   });
 
   api.on("agent_end", (_event: unknown, hookCtx: AgentHookCtx) => {
-    try { identityProv.endRun(provKey(hookCtx)); } catch { /* observe only */ }
+    try { identityProv.endRun(provKey(hookCtx)); outside.turnEnded(provKey(hookCtx)); } catch { /* observe only */ }
     try { const a = helpers.resolveAgentId(undefined, hookCtx); if (served(a)) void basics.refresh(a); } catch { /* the old copy stays */ }
     return undefined;
   });
@@ -1051,7 +1058,8 @@ export function registerRemoteMode(
       const isCron = /^agent:[^:]+:cron:/.test(sessionKey) || sessionKey.startsWith("cron:");
       const importance = isCron ? 0.1 : core.scoreImportance("assistant", content);
       appendEpisodeRemote(agentId, sessionKey, "assistant", content, importance);
-      queueForExtraction(agentId, sessionId, "assistant", content, importance);
+      // What they said about outside words is kept as said, but no facts are drawn from it.
+      if (!outside.inTurn(provKey(hookCtx))) queueForExtraction(agentId, sessionId, "assistant", content, importance);
     } catch (err) {
       log.debug?.(logFields({ op: "llm_output", outcome: "error", brainMode: "remote", error: String(err) }));
     }
@@ -1076,6 +1084,15 @@ export function registerRemoteMode(
     });
   } catch (err) {
     log.warn(logFields({ op: "registerSelfWake", outcome: "error", error: redact(String(err)) }));
+  }
+
+  try {
+    registerClosedVisit(api, {
+      config: outsideCfg.closedVisit, agents: () => roster.ids(), nameOf: helpers.agentName, log, resolveAgentId: (ctx) => helpers.resolveAgentId(undefined, ctx as AgentHookCtx),
+      remember: async (a, did) => { if (!(await ensureAgent(a)) || (await call(a, "closed_visit.remember", "brain_write", { type: "episodic", label: "A visit", content: did, importance: 0.3, source_type: "tool" }))?.isError !== false) throw new Error("not kept"); },
+    });
+  } catch (err) {
+    log.warn(logFields({ op: "registerClosedVisit", outcome: "error", error: redact(String(err)) }));
   }
 
   log.info(logFields({

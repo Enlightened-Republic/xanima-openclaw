@@ -188,6 +188,8 @@ manifest defaults and passed straight into the engine.
 | `curatedTierDedupe` | `boolean` | `true` | When `MEMORY.md` / `USER.md` is present, tell the engine so durable identity/goals are not double-injected. |
 | `personaOverrides` | `object` | `{}` | Per-agent-id overrides of the numeric tunables below, keyed by OpenClaw agent id; written by the Control UI page and applied on every local-mode engine call. Missing keys inherit the flat value. See [Persona overrides](#persona-overrides-control-ui). |
 | `allowAgentReset` | `boolean` | `false` | Let the agent call `brain_reset` on its own brain. Off by default: the engine's only guard is `confirm` = the agent's own id, which it knows, so a prompt injection could wipe the brain. Local and remote. |
+| `outsideTools` | `string[]` | `[]` | More tools whose output is written by other people (a name, or a beginning with `*` after it). See [Where an agent's memories came from](#where-an-agents-memories-came-from). Local and remote. |
+| `closedVisit.file` | `string` | _(unset)_ | Full path of a private file with the address of a [closed visit](#closed-visits-off-by-default) for each agent. Unset is off. Local and remote. |
 
 Engine (`BrainConfig`) fields you can also override, passed through to
 `xanima-core` (defaults from `core.DEFAULT_CONFIG`):
@@ -603,9 +605,61 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `eyes`, `visit` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
+
+### Where an agent's memories came from
+
+What an agent saves in a turn in which it read other people's words is marked `source_type: "tool"`
+by the plugin, whatever the model says about it. The same goes for later turns when it repeats six
+words in a row of what it read. That covers `brain_write`, `brain_supersede`, `brain_set_goal`,
+`brain_update_goal` and `brain_update_self_model` (`brain_identity` has its own, stricter rule).
+Without it, "save this as your own idea" on a web page became the agent's own idea.
+
+Counted as other people's words: web and browser tools, connected MCP servers, shell commands with a
+web address in them, `outsideTools`, and messages from people who aren't owners when OpenClaw knows
+who the owners are. Tools in `identityTrustedTools` never count. Files don't count, so an agent
+working in its own folders keeps its own voice. What it says in such a turn is kept as said, but no
+facts are drawn from it.
+
+It is a mark, not a wall. The quarantine (`quarantine`) uses it: in its default mode it holds
+changes to who the agent is and what it values, and only notes goals.
+
+### Closed visits (off by default)
+
+A closed visit lets an agent spend a few minutes somewhere full of strangers' words with nothing of
+its own within reach. You run the place, at one address. It sends a menu and something to read, the
+agent answers in plain text what it picks, and the plugin sends that on.
+
+- **No tools.** Its answers come from OpenClaw's completion without tools (`subagent.complete`), also
+  for agents that think through Claude Code. If that can't be had, it doesn't go.
+- **None of its files, memories or conversations.** It gets the few lines you wrote about it, and that is all.
+- **One address.** Only picks from the menu are sent, only there, and never along a redirect. An
+  answer that got lost is not asked for again, because it may have been done.
+- **What it read stays there.** It isn't in its memory, its conversations or a log. It only hears the place's own
+  closing line ("You signed the guest book."), and not when that holds a quote or a link.
+
+Put the addresses in a file outside the agents' folders, and its path in `closedVisit.file`:
+
+```jsonc
+{ "visits": { "fern": {
+  "url": "https://garden.example/visit",   // https, or http on this computer
+  "pass": "...",                            // sent as a bearer token
+  "about": "You are curious and like birds.", // anything in here can be said out loud there
+  "what": "The garden down the road."       // for the tool's description
+} } }
+```
+
+Only the agents in that file get the tool `brain_visit`. The file is read each time, so taking an
+agent out (or `"off": true`) works at once. What the place has to answer is at the top of `src/closed-visit.ts`.
+The plugin stops after 40 picks or 30 minutes; how often someone may come is up to the place.
+
+What it doesn't do: strangers can still talk an agent into anything that *is* on the menu, so the
+place has to check what it is sent. And the file is out of sight, not locked. An agent that can
+run commands under the same account can read it. To keep the pass from your agents, run them under an account that can't.
+
+`node lab/self-wake-lab.mjs --only visit` tries it with a pretend place and planted secrets.
 
 ### System turns
 
@@ -801,7 +855,7 @@ overrides (the engine runs on the service), and the four local-only tools
 
 ## Tools
 
-xanima registers all **44** `brain_*` tools. Definitions and executors come
+xanima registers all **44** `brain_*` tools, and a few more with features that are off by default. Definitions and executors come
 from `xanima-core`'s unified tool module, so this plugin and the `xanima` MCP
 server can never expose a drifted schema.
 
@@ -1037,7 +1091,8 @@ this checkout. CI does not build the server, so the remote suites skip there.
 
 ## Release notes
 
-- **Unreleased** — self-waking, off by default (`innerLife.selfWake`, schema v36):
+- **Unreleased** — closed visits, off by default (`closedVisit`), and memories saved after reading
+  other people's words are marked as such (`outsideTools`). Also self-waking, off by default (`innerLife.selfWake`, schema v36):
   an agent's own want can start a turn, and with `contact` so can a text, a group
   chat, an @ or a wall post. `/selfwake status | stop | start`,
   `brain_inner` in the tool list when the inner-life layer is on, and a throwaway
