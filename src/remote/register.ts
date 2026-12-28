@@ -16,6 +16,7 @@
 //     session_end and hourly and written to the service with brain_write.
 //   - memory corpus supplement → brain_query.
 
+import { withNotice } from "../eyes.js";
 import * as core from "xanima-core";
 import { BRAIN_TOOL_DEFS } from "xanima-core";
 import { inHand } from "../tools-in-hand.js";
@@ -519,7 +520,7 @@ export function registerRemoteMode(
               : `Error: the Xanima brain service is unreachable (${st?.lastError ?? "unknown error"}). Try again later.`, { isError: true });
           }
           if (name === RESET_TOOL && !r.isError) try { basics.forget(who.agentId); } catch { /* the next copy replaces it */ }
-          return brainToolResult(r.text, { isError: r.isError });
+          return withNotice(brainToolResult(r.text, { isError: r.isError }), toolContext?.sessionKey);
         },
       }, () => { const w = helpers.resolveToolAgent(toolContext); return "agentId" in w ? w.agentId : undefined; }),
       { name },

@@ -71,7 +71,17 @@ describe("someone who thinks is awake", () => {
   });
   it("a slow world does not hold the turn up", async () => {
     const t = eyes(() => new Promise(() => {})), at = Date.now();
-    await t.e.before(t.id); expect(Date.now() - at).toBeLessThan(2500);
+    await t.e.before(t.id); expect(Date.now() - at).toBeLessThan(7000);
+    const again = Date.now(); await t.e.before(t.id); expect(Date.now() - again).toBeLessThan(2500); // it gave nothing last time
+  }, 12_000);
+  it("a first picture that takes seconds is still what the turn starts with", async () => {
+    answer = () => seen(1, "A gate stands open at the end of a lane."); let n = 0;
+    const grey = Buffer.alloc(768, 90).toString("base64"), store = { see: () => ({ look: true, view: "v1" }), inFront: () => null, keep: async () => ({ id: "s1" }) };
+    const world = { has: () => true, see: async () => { await wait(n++ ? 50 : 2800); return { id: `p${n}`, jpeg: "eA==", grey, moving: false, blocked: false }; } };
+    const e = new Eyes({ live: () => ({ glance: { url: glanceUrl, model: "m" } }), agents: () => ["lane"], isOn: () => true, world, store, log: { warn() {}, info() {} }, nudge() {} } as never);
+    void e.tick("lane"); await wait(200); // it was already being drawn when the turn came
+    expect(await e.before("lane")).toMatch(/before your eyes right now[^]*A gate stands open/);
+    glances.length = 0;
   });
 });
 
@@ -93,13 +103,28 @@ describe("in the plugin", () => {
   it("they see by themselves, are woken by what a person would stop for, know it in every turn, and can look at it", async () => {
     answer = () => seen(9);
     const t = start("labmoss", { glance: { url: glanceUrl, model: "small-eyes", tokenEnv: "LAB_EYES_KEY", extra: { reasoning: { enabled: false } } } });
+    const steered: Array<{ sessionKey: string; text: string }> = [];
+    (t.m.api as unknown as { session: { workflow: Record<string, unknown> } }).session.workflow["steerActiveRun"] = async (p: { sessionKey: string; text: string }) => { steered.push(p); return new Promise(() => {}); }; // answers only when the step is over
     await t.m.fire("gateway_start", {}, {});
     await until(() => t.asked.length);
     expect(t.asked[0]).toMatch(/Something caught your eye: A red cart under a lamp\./);
     expect(glances[0]!.key).toBe("Bearer ey3"); expect(glances[0]!.body).toMatchObject({ model: "small-eyes", reasoning: { enabled: false } });
     expect(glances[0]!.body.messages[0]!.content[0]!.image_url!.url).toMatch(/^data:image\/jpeg;base64,\/9j/);
-    expect(await t.front()).toMatch(/What you see right now[^]*A red cart under a lamp/);
+    expect(await t.front()).toMatch(/This is before your eyes right now[^]*In front of you: A red cart under a lamp/);
     const n = glances.length; await wait(2500); expect(glances.length).toBeLessThanOrEqual(n + 1); // nothing new to see, nothing to pay
+
+    const step = () => t.m.fire("before_tool_call", { toolName: "exec", params: {} }, t.ctx);
+    await step(); expect(steered).toHaveLength(0);
+    const eye = (globalThis as unknown as Record<symbol, { of: Map<string, { inTurn: Map<string, { last: number }>; seen: Array<{ at: number; what: string; grey: number[]; who: string }> }> }>)[Symbol.for("xanima.eyes")]!.of.get("labmoss")!;
+    await wait(5); eye.seen.push({ at: Date.now(), what: "Fern waves from the bridge.", grey: [], who: "" }); const at0 = Date.now(); await step(); await step();
+    expect(steered).toHaveLength(1); expect(steered[0]).toMatchObject({ sessionKey: "agent:labmoss:main" }); expect(steered[0]!.text).toMatch(/Fern waves/); expect(Date.now() - at0).toBeLessThan(1500);
+
+    // An OpenClaw that can't say it between two steps: the next answer of a tool of theirs brings it, once.
+    (globalThis as unknown as Record<symbol, { steer: unknown }>)[Symbol.for("xanima.selfWakePulse")]!.steer = async () => ({ steered: false, reason: "not with this one" });
+    eye.inTurn.get("agent:labmoss:main")!.last = 0; eye.seen.push({ at: Date.now() + 1, what: "Two geese march over the square.", grey: [], who: "" }); await wait(5); await step();
+    const stats = t.m.rec.tools.map((x) => (typeof x === "function" ? x(t.ctx) : x)).find((x) => x?.name === "brain_stats");
+    const told = await stats.execute("s1", {}); expect(told.content.at(-1).text).toMatch(/Two geese march/); expect(told.details.text).toMatch(/Two geese march/);
+    expect((await stats.execute("s2", {})).content).toHaveLength(1);
 
     const now = await t.tool().execute("l1", {});
     expect(now.content.map((c: { type: string }) => c.type)).toEqual(["text", "image"]);
@@ -162,7 +187,7 @@ describe("what can go wrong", () => {
   });
   it("a store that breaks never breaks the start of a turn", async () => {
     const w = make(); w.store.inFront = () => { throw new Error("Could not locate the bindings file"); };
-    expect(await w.e.before("broken")).toMatch(/^\[Your eyes are open|^$/); await done("broken", w, 1); // or its glance lands in the next test
+    expect(await w.e.before("broken")).toMatch(/In front of you: \S/); expect(glances).toHaveLength(1);
   });
   it("eyes that are closed are not said to be open", async () => {
     const w = make(); w.see.mockResolvedValue(null as never); expect(await w.e.before("dark")).toBe("");
@@ -189,11 +214,40 @@ describe("what can go wrong", () => {
     // Nothing but new things: that empties it, and a turn still has its own look, and starts with the words.
     for (let i = 0; i < 60; i++) { view = `new-${i}`; await tick(); w.on(1000); }
     view = "dark-corner"; expect(await tick()).toBe(0);
-    let said = ""; expect(await spent(async () => { said = await w.e.before("all"); })).toBe(1); expect(said).toMatch(/In front of you: A lamp\./);
+    let said = ""; expect(await spent(async () => { said = await w.e.before("all"); })).toBe(1); expect(said).toMatch(/right now[^]*In front of you: A red cart/);
     expect(await spent(async () => { await w.e.before("all"); await w.e.tick("all"); })).toBe(0); // just seen
     // Someone comes along where all is known: that is worth one.
     w.on(3600_000); view = "0-1"; await tick(); w.on(6000); expect(await tick()).toBe(0); who = ["Wren", "Moss"]; expect(await tick()).toBe(1); expect(await tick()).toBe(0);
   }, 30_000);
+  it("a turn starts with what is there now: free while nothing is different, looked at anew when something is, and never older words as if they were now", async () => {
+    let grey = 9, who = ["Wren"], what = "Wren sits by the pond."; answer = () => seen(1, what);
+    const w = make({}, { everySeconds: 15 });
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.from(Array.from({ length: 768 }, (_, i) => (i < 60 ? grey : 100))).toString("base64"), who, names: ["Wren", "Moss"] }) as never);
+    w.store.see.mockReturnValue({ look: false, why: "familiar", novelty: 0, change: 0, view: "v" } as core.Glimpse);
+    w.store.inFront = (() => ({ text: "In front of you, as you remember it from about 5 minutes ago: An empty bench." })) as never;
+    expect(await w.e.before("now", "s")).toMatch(/right now[^]*\nIn front of you: Wren sits by the pond\.$/); expect(glances).toHaveLength(1);
+    w.on(5 * 60_000); expect(await w.e.before("now", "s")).toMatch(/right now[^]*\nIn front of you: Wren sits by the pond\.$/); expect(glances).toHaveLength(1);
+    what = "Moss waves from the bridge, with a lantern."; who = ["Wren", "Moss"]; w.on(60_000);
+    const said = await w.e.before("now", "s"); expect(glances).toHaveLength(2);
+    expect(said).toMatch(/In front of you: Moss waves[^]*$/); expect(said).not.toMatch(/Before that/); // that one was told
+    expect(await w.e.before("now", "other")).toMatch(/In front of you: Moss waves[^\n]*\nBefore that you saw:\n- .*6 minutes ago: Wren sits by the pond\.$/); // another chat hasn't heard
+    grey = 200; answer = () => ({ status: 500, text: "" }); w.on(60_000);
+    const old = await w.e.before("now", "s"); expect(old).not.toMatch(/right now/); expect(old).toMatch(/A view you know; about 5 minutes ago you saw here: An empty bench\./);
+  });
+  it("in a turn, what changes reaches them once, not too often, and nothing does when nothing changes", async () => {
+    let who = ["Wren"], what = "Wren sits by the pond."; answer = () => seen(1, what);
+    const w = make({}, { everySeconds: 0 }), id = "during";
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), who, names: ["Wren", "Moss", "Fern"] }) as never);
+    w.store.see.mockReturnValue({ look: false, why: "familiar", novelty: 0, change: 0, view: "v" } as core.Glimpse);
+    const come = async (n: string, t: string) => { who = [n]; what = t; await w.e.tick(id); await w.e["eye"](id).looking; };
+    expect(w.e.notice(id, "s")).toBe(""); await w.e.before(id, "s"); expect(w.e.notice(id, "s")).toBe("");
+    w.on(5000); await w.e.tick(id); expect(glances).toHaveLength(1); expect(w.e.notice(id, "s")).toBe("");
+    await come("Moss", "Moss walks up with a lantern."); expect(glances).toHaveLength(2);
+    expect(w.e.notice(id, "s")).toMatch(/^\[Before your eyes now[^]*Moss walks up with a lantern\. Nobody said this/); expect(w.e.notice(id, "s")).toBe("");
+    w.on(5000); await come("Fern", "Fern pushes an apple cart uphill."); expect(w.e.notice(id, "s")).toBe(""); w.on(16_000); expect(w.e.notice(id, "s")).toMatch(/Fern/);
+    w.e.over(id, "s"); w.on(30_000); await come("Moss", "Moss walks up with a lantern."); expect(w.e.notice(id, "s")).toBe("");
+    expect(await w.e.before(id, "s")).toMatch(/In front of you: Moss/);
+  });
   it("a glance that failed is tried again while they are still there, less and less often", async () => {
     answer = () => ({ status: 402, text: "" });
     const w = make({}, { everySeconds: 0 }); await done("again", w, 1);

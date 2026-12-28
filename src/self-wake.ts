@@ -24,7 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
-import { Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore } from "./eyes.js";
+import { Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
 import { FeedNews, type OwnPost } from "./feed-news.js";
 import { KeptFiles, changes } from "./kept.js";
 import { registerTalks, type Talked } from "./talks.js";
@@ -143,7 +143,10 @@ const fields = (f: Record<string, unknown>) => `[xanima] ${JSON.stringify(f)}`;
 // One pulse per process: OpenClaw can run register() again for a new runtime generation, and
 // the newest one takes over instead of adding a second.
 const PULSE = Symbol.for("xanima.selfWakePulse");
+type Steer = (p: { sessionKey: string; text: string; idempotencyKey?: string }) => Promise<{ steered: boolean; reason?: string }>;
 type Shared = {
+  /** Adds a line to a turn that is going on. Only the registration the gateway started with may do that; hooks can run in another. */
+  steer?: Steer;
   timer: NodeJS.Timeout | null; owner: SelfWaker | null;
   /** Turns running right now, by agent and conversation: nobody is woken in the middle of one. A chat turn can run in another registration than the one with the pulse (2026.11 does that), so this is the process's too. */
   inTurn: Map<string, number>;
@@ -509,7 +512,12 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
   };
 }
 
+/** So long a step waits for what they notice to be on its way. */
+const NOTICE_HEAD_START_MS = 150;
+
 export type HostApi = {
+  /** `workflow.steerActiveRun`: OpenClaw 2026.11 and later. */
+  session?: { workflow?: unknown };
   runtime?: unknown;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerTool?: (t: any, o?: any) => void;
@@ -568,7 +576,7 @@ export function registerSelfWake(api: HostApi, o: {
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
     pulseMs: Math.max(1, Number.isFinite(secs) ? secs : 60) * 1000,
   });
-  api.on("gateway_start", () => { w.arm(); });
+  api.on("gateway_start", () => { w.arm(); const f = (api.session?.workflow as { steerActiveRun?: Steer } | undefined)?.steerActiveRun; if (f) shared().steer = f; });
   api.on("gateway_stop", () => { w.disarm(); });
   api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { w.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
   api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? w).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
@@ -587,11 +595,23 @@ export function registerSelfWake(api: HostApi, o: {
       if (!o.agents().includes(a)) return brainToolResult("No agent is known for this call.", { isError: true });
       const r = await w.doTool(a, ctx?.sessionKey, callId, params);
       outsideWords().world(ctx?.sessionKey ?? "", r.heard, DO_TOOL);
-      return brainToolResult(r.text, { isError: r.isError === true });
+      return withNotice(brainToolResult(r.text, { isError: r.isError === true }), ctx?.sessionKey);
     },
   }), { name: DO_TOOL });
   if (eyes.on) {
-    api.on("before_prompt_build", async (_e, ctx: { sessionKey?: string }) => { const a = o.resolveAgentId(ctx), text = o.agents().includes(a) ? await eyes.before(a) : ""; if (text && ctx?.sessionKey) { const seen = text.slice(text.indexOf("]") + 1).trim(); outsideWords().turnStarts(ctx.sessionKey); outsideWords().world(ctx.sessionKey, { text: seen, others: othersSpeak(seen) }); } return text ? { prependContext: text } : undefined; });
+    api.on("before_prompt_build", async (_e, ctx: { sessionKey?: string }) => { const a = o.resolveAgentId(ctx), text = o.agents().includes(a) ? await eyes.before(a, ctx?.sessionKey) : ""; if (text && ctx?.sessionKey) { const seen = text.slice(text.indexOf("]") + 1).trim(); outsideWords().turnStarts(ctx.sessionKey); outsideWords().world(ctx.sessionKey, { text: seen, others: othersSpeak(seen) }); } return text ? { prependContext: text } : undefined; });
+    // What changes while they are at something. Only as a step begins: the turn goes on after it for certain, so it never asks for an answer of its own.
+    api.on("before_tool_call", async (_e, ctx: { sessionKey?: string }) => {
+      const steer = shared().steer, a = o.resolveAgentId(ctx), key = ctx?.sessionKey;
+      if (!key || !o.agents().includes(a)) return;
+      const knew = eyes.knew(a, key), text = eyes.notice(a, key);
+      if (!text) return;
+      outsideWords().world(key, { text, others: othersSpeak(text) });
+      if (!steer) return eyes.hold(a, key, text, knew);
+      const told = steer({ sessionKey: key, text }).then((r) => { if (r.steered) o.log.info(fields({ agentId: a, op: "self_wake.eyes.notice", outcome: "ok" })); else { eyes.hold(a, key, text, knew); o.log.info(fields({ agentId: a, op: "self_wake.eyes.notice", outcome: "held", reason: r.reason })); } }, (err: unknown) => { eyes.hold(a, key, text, knew); o.log.debug?.(fields({ agentId: a, op: "self_wake.eyes.notice", outcome: "error", error: String(err) })); });
+      await Promise.race([told, new Promise((r) => setTimeout(r, NOTICE_HEAD_START_MS))]); // it is taken in after this step, so waiting for that would wait for itself
+    }, { priority: 0, timeoutMs: 2000 });
+    api.on("agent_end", (_e, ctx: { sessionKey?: string }) => { eyes.over(o.resolveAgentId(ctx), ctx?.sessionKey); });
     api.registerTool?.((ctx: { sessionKey?: string; workspaceDir?: string } | undefined) => (idle(ctx) ? null : {
       name: LOOK_TOOL, ...LOOK_TOOL_DEF, catalogMode: "direct-only",
       async execute(callId: string, params: Record<string, unknown> | undefined) {
