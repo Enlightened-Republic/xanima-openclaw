@@ -584,7 +584,9 @@ start with, and what they cost.
   forget it when OpenClaw stops. Everything works except being woken by a sight.
 - **Nobody who isn't there.** Small models read a name above a head well, and add people who
   aren't there. A world can say who can be in view (`who`) and who lives there (`names`). Then
-  only somebody the model recognised by name counts. Words such as "pixelated" are left out.
+  only somebody the model recognised by name counts. A world without names over heads says how
+  many `strangers` can be in view, 0 too. Then a friend is recognised when it can be nobody else.
+  Words such as "pixelated" are left out.
 - **Another model** is only settings: `url` (chat completions), `model`, `extra`, and `tokenEnv`,
   the name of the variable with the key. When it fails or refuses, that
   glance is left out, and tried again after a minute if they are still there, then less and less often.
