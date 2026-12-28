@@ -123,7 +123,7 @@ export class Minds implements SubagentRuntime {
       messages.push({ role: "assistant", content: a.text || null, tool_calls: a.calls });
       for (const c of a.calls) messages.push({ role: "tool", tool_call_id: c.id, content: await this.tool(who.id, session, c) });
     }
-    said = whole(said);
+    said = whole(oneByOne(said));
     if (to) said = outLoud(said, to);
     // They took so long that the world had their body say something. Two answers would be odd, so they go on from the first.
     const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke, who.name) : "";
@@ -159,6 +159,8 @@ export class Minds implements SubagentRuntime {
 /** "A visitor called Ann says to you" reads like a message that somebody passes on. Ann is standing right there.
     The line has to begin with who it is to them, not with a name that a stranger made up. */
 export const faceToFace = (s: string): string => s.replace(/^A visitor called (.{1,40}) says to you: "/gm, 'A visitor called $1, standing in front of you, says to you: "').replace(/^A visitor says to you: "/gm, 'A visitor standing in front of you says to you: "');
+/** What they do next, on the same line as what they say, would be heard as a part of it. */
+export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then "));
 /** The model stopped in the middle of what they say. Better a sentence less than half of one. */
 export function whole(said: string): string {
   const m = /^([\s\S]*\bDO:[^\n"]*")([^"\n]*)$/i.exec(said);

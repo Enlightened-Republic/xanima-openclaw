@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { outLoud, whole } from "../src/residents/mind.js";
+import { oneByOne, outLoud, whole } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
 import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
@@ -324,6 +324,11 @@ test("strangers can only take up their part of the day", async () => {
   expect(last(asked[3]!)).toContain("hello e");
   expect(readConfig(settings({ model: { url: "http://x", name: "m" } })).model.strangersPerDay).toBe(60);
 }, 20_000);
+
+test("a second DO on the line of what they say is the next thing they do, not a part of it", () => {
+  expect(oneByOne('Tea, then.\nDO: say to Ann: "Sit down." DO: make tea')).toBe('Tea, then.\nDO: say to Ann: "Sit down.", then make tea');
+  expect(oneByOne('DO: say to Ann: "I wrote DO: on the wall."')).toBe('DO: say to Ann: "I wrote DO: on the wall."');
+});
 
 test("two who live there don't talk each other's day away, and still hear everybody else", async () => {
   await live({ ...quietLife, owner: "Olive", model: { url: modelUrl, name: "pretend", perResidentPerDay: 40, neighborsPerDay: 3 } });
