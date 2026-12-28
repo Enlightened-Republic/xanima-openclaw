@@ -468,6 +468,17 @@ With a key for each agent, give `"tokenFile": "~/keys/world/{agentId}.token"` in
 `tokenEnv`. An agent without a file there stays out of the world. It never uses another
 one's key.
 
+Agents can live in different worlds. `agents` names those who live somewhere else, each with
+its own address and key, and `false` is for who has none. Their eyes go with them, and no key
+goes to another world than its own. To move somebody back, take their line out.
+
+```jsonc
+"world": {
+  "url": "http://127.0.0.1:8123", "tokenEnv": "WORLD_KEY",
+  "agents": { "moss": { "url": "https://harbor.example/agent", "tokenFile": "~/keys/harbor/{agentId}.token" }, "fern": false }
+}
+```
+
 A world where strangers can write should keep their words apart. Every question to it has `mark: true`. It can then
 answer with `[visitor 1]` in the place of their words, and `visitors: [{ "n": 1, "visitor": true, "says": "..." }]` beside it.
 The agent reads `a visitor's words "..."` there, so nothing they wrote can pass for the world itself. In `can`

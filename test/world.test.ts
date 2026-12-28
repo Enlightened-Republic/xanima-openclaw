@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, test, vi } from "
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { World, hostRun, splitAct, splitSteps, type MoveStore } from "../src/world.js";
+import { SelfWaker } from "../src/self-wake.js";
 import { inHand, onToolUsed, setInHand } from "../src/tools-in-hand.js";
 import { brainToolResult } from "../src/tool-result.js";
 import { makeMockApi } from "./mock-api.js";
@@ -225,6 +226,58 @@ describe("decided once", () => {
       where = { place: "here", readyIn: 5000, unfinished: { id: "t0", what: "You were drawing a dog." } };
       expect((await w.goOn("labmoss"))?.unfinished).toBeUndefined(); expect(intent.get("labmoss")).toMatchObject({ id: "t2" }); expect(intent.get("labmoss")?.half).toBeUndefined();
     } finally { srv.close(); }
+  });
+});
+
+describe("worlds of their own", () => {
+  test("each lives in their own, with its key and no other", async () => {
+    const got: Array<[string, string, string | undefined]> = [], open: Array<ReturnType<typeof createHttp>> = [];
+    const place = async (name: string) => {
+      const s = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { got.push([name, JSON.parse(b).agent, q.headers.authorization]); r.end(JSON.stringify({ place: name, sees: [`This is ${name}.`], can: [] })); }); });
+      await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok)); open.push(s);
+      return `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+    };
+    const old = await place("the valley"), fresh = await place("the harbor");
+    vi.stubEnv("LAB_OLD", "old-key"); vi.stubEnv("LAB_NEW", "new-key");
+    let cfg: Record<string, unknown> = { url: old, tokenEnv: "LAB_OLD", agents: { labmoss: { url: fresh, tokenEnv: "LAB_NEW" }, labwren: false, labgull: { url: "nonsense" }, labrook: { url: fresh } } };
+    const warn = vi.fn(), w = new World({ live: () => cfg, moves: store(), intent: intents(), habits: habits(), log: { warn }, later: vi.fn() });
+    expect((await w.where("labmoss"))?.place).toBe("the harbor"); expect((await w.where("labfern"))?.place).toBe("the valley"); expect((await w.where("labrook"))?.place).toBe("the harbor");
+    expect(await w.scene("labmoss")).toContain("This is the harbor.");
+    for (const a of ["labwren", "labgull"]) { expect(w.has(a)).toBe(false); expect(await w.where(a)).toBeUndefined(); expect(await w.scene(a)).toBe(""); }
+    expect(w.has("constructor")).toBe(true); // a name like any other: everybody's world
+    for (const [name, a, key] of got) expect([name, key]).toEqual(a === "labmoss" ? ["the harbor", "Bearer new-key"] : a === "labrook" ? ["the harbor", undefined] : ["the valley", "Bearer old-key"]);
+    cfg = { ...cfg, agents: {} }; // back again, without a restart
+    expect((await w.where("labmoss"))?.place).toBe("the valley");
+    cfg = { agents: { labmoss: { url: fresh } } };
+    expect(w.on).toBe(true); expect(w.has("labfern")).toBe(false);
+    for (const s of open) s.close();
+    vi.unstubAllEnvs();
+  });
+});
+
+describe("how to act", () => {
+  it("what still takes its time is not called done", async () => {
+    let more: object = { moving: true, readyIn: 6400 };
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op } = JSON.parse(b); r.end(JSON.stringify(op === "do" ? { ok: true, did: "walking to the pond" } : op === "where" ? { place: "", ...more } : { sees: ["A path."], can: [] })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+    const me = new SelfWaker({ agents: () => ["labmoss"], isOn: () => true, store: {}, log: { warn: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 1000 } as never), go = async (id: string) => (await me.doTool("labmoss", undefined, id, { do: "go to the pond" })).text;
+    expect(await go("c1")).toMatch(/^You're at it: walking to the pond\. What takes time goes on by itself, also after this turn, for about 7 seconds more\. No need to do it again\./);
+    more = {};
+    expect(await go("c2")).toMatch(/^Done: walking to the pond\./);
+    srv.close();
+  });
+  it("is told in full at first and now and then, and in short in between", async () => {
+    const { w } = world(), full = (t: string) => /Your body is free/.test(t), read = async (s?: string) => (await w.read("labfern", "", s)).text;
+    const first = await read("s1"), second = await read("s1");
+    expect(full(first)).toBe(true); expect(full(second)).toBe(false); expect(second.length).toBeLessThan(first.length / 2);
+    expect(second).toMatch(/goes on the last line as before: "DO: /); expect(second).toMatch(/Here you can: /);
+    expect(full(await read("s2"))).toBe(true); expect(full(await read())).toBe(true); // another conversation, and whoever doesn't say which
+    for (let i = 0; i < 6; i++) expect(full(await read("s1"))).toBe(false);
+    expect(full(await read("s1"))).toBe(true);
+    await w.act("labfern", { move: { name: "hop", steps: [{ arms: "up", for: 0.2 }] } }, randomUUID());
+    const after = await read("s1"); expect(full(after)).toBe(true); expect(after).toMatch(/Moves you made up: hop/);
+    expect(await read("s1")).toMatch(/moves you made up are as before: hop\./);
   });
 });
 

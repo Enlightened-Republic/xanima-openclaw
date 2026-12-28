@@ -58,7 +58,7 @@ describe("pictures", () => {
 describe("someone who thinks is awake", () => {
   const eyes = (see: (o: { up?: boolean }) => Promise<unknown>) => {
     const asked: Array<{ up?: boolean }> = [], store = { see: () => ({ look: false }), inFront: () => ({ text: "In front of you: a lamp." }) };
-    const world = { on: true, see: (_a: string, o: { up?: boolean } = {}) => { asked.push(o); return see(o); }, act: async () => ({ ok: false, why: "" }) };
+    const world = { has: () => true, see: (_a: string, o: { up?: boolean } = {}) => { asked.push(o); return see(o); }, act: async () => ({ ok: false, why: "" }) };
     let now = 1e6; const id = `up-${Math.random()}`;
     return { asked, id, later: (ms: number) => { now += ms; }, e: new Eyes({ live: () => ({ glance: { url: "http://127.0.0.1:1", model: "m" } }), agents: () => [id], isOn: () => true, world, store, log: { warn() {}, info() {} }, nudge() {}, now: () => now } as never) };
   };
@@ -148,7 +148,7 @@ describe("what can go wrong", () => {
     let t = 1_000_000, n = 0;
     const store = { see: vi.fn(() => ({ look: true, why: "new", novelty: 1, change: 1, view: "v" }) as core.Glimpse), keep: vi.fn(() => ({ ok: true, id: `s${++n}` })), find: () => null, inFront: () => null } satisfies SightStore;
     const see = vi.fn(async () => ({ id: "p1", jpeg: Buffer.from("x").toString("base64"), grey: Buffer.alloc(768, 9).toString("base64"), moving: false, blocked: false }) as never), warn = vi.fn(), nudge = vi.fn();
-    return { store, see, warn, nudge, on: (ms: number) => { t += ms; }, e: new Eyes({ live: () => ({ glance: { url: glanceUrl, model: "m" }, ...eyes }), agents: () => ["x"], isOn: () => true, world: { on: true, see, act: vi.fn() } as never, store, nudge, log: { info: vi.fn(), warn }, now: () => t, ...over }) };
+    return { store, see, warn, nudge, on: (ms: number) => { t += ms; }, e: new Eyes({ live: () => ({ glance: { url: glanceUrl, model: "m" }, ...eyes }), agents: () => ["x"], isOn: () => true, world: { has: () => true, see, act: vi.fn() } as never, store, nudge, log: { info: vi.fn(), warn }, now: () => t, ...over }) };
   };
   const done = async (id: string, w: ReturnType<typeof make>, n: number) => { await w.e.tick(id); await until(() => glances.length >= n); await wait(60); };
   afterEach(() => { glances.length = 0; });
