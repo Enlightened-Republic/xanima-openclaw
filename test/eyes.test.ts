@@ -402,6 +402,14 @@ describe("the window on the town as it is now", () => {
       expect(t.lines.join("\n")).toMatch(/stuck: the graphics were lost/); expect(readdirSync(t.folder)).toHaveLength(1);
     } finally { await t.end(); }
   }, 60_000);
+  it("a good page stays open while nobody asks for a picture", async () => {
+    const t = await world({}, { stuckMs: 12_000, ready: true });
+    try {
+      await t.sees(); await wait(33_000); // the timer looks every 30 s, and after 30 s without a question nothing was missed
+      expect(t.lines.filter((l) => /stuck|closed/.test(l))).toEqual([]);
+      await t.sees(); expect(t.page.all).toHaveLength(1);
+    } finally { await t.end(); }
+  }, 60_000);
   it("eyes that turned less than they thought still find their place, and know it", async () => {
     const t = await world({ short: 0.2 });
     try {
