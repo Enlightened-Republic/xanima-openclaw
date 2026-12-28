@@ -1,6 +1,6 @@
 // Eyes, through the plugin: real brains, a mock host, a little world that draws what they see, and a pretend model that glances.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttp, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
 import { plain, things } from "../src/glance-words.js";
-import { bodyOf, makeWindow, nextOf, spotFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
+import { bodyOf, eyesFor, makeWindow, nextOf, spotFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -314,4 +314,69 @@ describe("the window on the town as it is now", () => {
       expect(await see()).toMatchObject({ ok: false, why: "waking up" }); expect(opened).toBe(1);
     } finally { await w.stop(); site.close(); }
   });
+  it("company on the same spot is looked at from a step back", () => {
+    const b = { x: 53.2, z: 7.8, yaw: 0 }, at = (crew: object) => eyesFor({ crew: { cade: b, ...crew } }, "cade", b);
+    expect(at({ wren: { x: 50, z: 7.8 } })).toEqual({ x: 53.2, z: 7.8, facing: 180, by: "" });
+    const same = at({ wren: { x: 53.2, z: 7.9 } }); // as good as the same spot: the way the body looks, from 3 m
+    expect(same.facing).toBe(180); expect(same.x).toBeCloseTo(53.2); expect(same.z).toBeCloseTo(4.9); expect(same.by).toBe("wren");
+    const left = at({ wren: { x: 52, z: 7.8 } }); expect(left.facing).toBeCloseTo(90); expect(left.x).toBeCloseTo(55); // from the other side of themselves
+    expect(whoIn({ crew: { wren: { x: 53.2, z: 7.9 } } }, "cade", same, 180).who).toEqual(["Wren"]);
+  });
+
+  /** A page as the town's: it follows, turns, and says where it stands. It can freeze, and turn less than asked. */
+  const pretend = (port: number, how: { short?: number } = {}) => {
+    const all: Array<{ frozen: boolean; angle: number; closed: boolean; say: (m: string) => void }> = [];
+    const launch = async () => {
+      let gone = () => {}, following = false, x = 0, z = 0, from = 0, timer: ReturnType<typeof setInterval>;
+      const heard: Record<string, (m: unknown) => void> = {}, me = { frozen: false, angle: 0, closed: false, say: (m: string) => heard.console?.({ type: () => "error", text: () => m }) };
+      all.push(me);
+      const live = <T,>(v: T) => (me.closed ? Promise.reject(new Error("closed")) : me.frozen ? new Promise<T>((_, no) => { gone = () => no(new Error("closed")); }) : Promise.resolve(v));
+      const post = async () => {
+        if (me.frozen) return;
+        const r = await (await fetch(`http://127.0.0.1:${port}/api/visitors`, { method: "POST", body: JSON.stringify({ x, z }) })).json() as { others: Array<{ x: number; z: number }> };
+        if (following) { const o = r.others[0], a = (me.angle * Math.PI) / 180; x = o.x + 1.4 * Math.sin(a); z = o.z + 1.4 * Math.cos(a); }
+      };
+      timer = setInterval(() => void post().catch(() => {}), 100);
+      const page = {
+        on: (n: string, f: (m: unknown) => void) => { heard[n] = f; }, addInitScript: async () => {}, goto: async () => {},
+        evaluate: (f: unknown, m?: unknown) => { if (typeof m === "string" && !me.frozen) following = m === "eh-follow:Eyes"; return live(/done/.test(String(f)) ? true : "ready"); },
+        keyboard: { press: () => live(undefined) },
+        mouse: { move: (to: number) => { me.angle += ((from - to) * 0.004 * 180) / Math.PI * (down ? 1 - (how.short ?? 0) : 0); from = to; return live(undefined); }, down: () => { down = true; return live(undefined); }, up: () => { down = false; return live(undefined); } },
+        screenshot: () => (me.frozen ? Promise.reject(new Error("Timeout")) : live(Buffer.from("a picture"))),
+      };
+      let down = false;
+      return { on: () => {}, newPage: async () => page, close: async () => { me.closed = true; clearInterval(timer); gone(); } };
+    };
+    return { all, launch };
+  };
+  const world = async (how: { short?: number }, more: object = {}) => {
+    const crew: Record<string, { x: number; z: number; yaw: number; activity: string }> = { cade: { x: 10, z: 10, yaw: 0, activity: "reading" } }, lines: string[] = [];
+    const site = createHttp((_q, r) => { r.end(JSON.stringify({ crew })); }); await new Promise<void>((ok) => site.listen(0, "127.0.0.1", ok));
+    const s = createHttp(); await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok)); const port = (s.address() as AddressInfo).port; await new Promise((ok) => s.close(ok));
+    const page = pretend(port, how), folder = join(dir, `trouble-${port}`);
+    const w = makeWindow({ agent: "cade", port, site: `http://127.0.0.1:${(site.address() as AddressInfo).port}`, free: () => 9, launch: page.launch, log: (m: string) => lines.push(m), trouble: folder, every: 0.2, ...more });
+    await w.start();
+    const ask = async (b: object) => (await fetch(`http://127.0.0.1:${port}/world`, { method: "POST", body: JSON.stringify({ agent: "cade", ...b }) })).json() as Promise<Record<string, any>>;
+    const sees = async (f = (_v: Record<string, any>) => true) => { let v: Record<string, any> = {}; for (const end = Date.now() + 40_000; Date.now() < end; await wait(100)) { v = await ask({ op: "see" }); if (v.ok && !v.turning && f(v)) return v; } throw new Error(`nothing to see: ${JSON.stringify(v)} ${lines.join("; ")}`); };
+    return { crew, lines, page, folder, ask, sees, end: async () => { await w.stop(); site.close(); } };
+  };
+  it("a page that freezes, or loses its graphics, is opened anew", async () => {
+    const t = await world({}, { stuckMs: 12_000, pauses: [0, 500] });
+    try {
+      await t.sees(); const at = Date.now(); t.page.all[0].frozen = true;
+      await t.sees((v) => v.at > at + 3000); expect(t.page.all).toHaveLength(2); expect(t.page.all[0].closed).toBe(true);
+      expect(t.lines.join("\n")).toMatch(/stuck: (?:the page says nothing any more|no new picture)\. Page: no answer; it stands at/);
+      t.page.all[1].say("eyes: graphics lost"); await wait(50); await t.sees((v) => v.at > at && t.page.all.length === 3);
+      expect(t.lines.join("\n")).toMatch(/stuck: the graphics were lost/); expect(readdirSync(t.folder)).toHaveLength(1);
+    } finally { await t.end(); }
+  }, 60_000);
+  it("eyes that turned less than they thought still find their place, and know it", async () => {
+    const t = await world({ short: 0.2 });
+    try {
+      for (let i = 0; i < 4; i++) { await t.sees(); await t.ask({ op: "do", what: "look left" }); } // 48 degrees too few, with the first turn 84
+      await t.sees(); t.crew.cade = { x: 11, z: 10, yaw: 0, activity: "reading" };
+      await t.sees((v) => v.position.x === 11);
+      expect(t.lines.filter((l) => /did not get there/.test(l))).toEqual([]); expect(t.lines.join("\n")).toMatch(/degrees further right than it thought/);
+    } finally { await t.end(); }
+  }, 60_000);
 });
