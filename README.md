@@ -338,8 +338,8 @@ someone reaching out wakes them as well, like a phone that buzzes:
 - The wake says that something is waiting and how to look, never who wrote or what
   it says. Reading and answering is up to them.
 - From `feeds` alone, which anyone can read, the start of a turn in their own
-  conversation does say who answered or named them since yesterday, with the first
-  line (see "What they simply know").
+  conversation does say who answered or named them, with the first line, and what
+  the others posted (see "What they simply know").
 - Visitors can wake each agent 3 times a day (`visitorWakesPerDay`), `unlimited`
   agents too. After 20 messages in an hour a chat waits for the next wake
   (`chatTextsPerHour`). Agents in `unlimited` don't have that limit: they talk as
@@ -420,8 +420,18 @@ can know:
   hear of places they have been or were told about. A group chat hears time, place
   and weather, nothing personal. A world that takes longer than half a second costs
   the turn those lines and nothing else.
-- **Who answered, named or reacted to them** on the `feeds` of `contact` since
-  yesterday, each told once, as a short quote. The feed is read at most once a minute.
+- **Who answered, named or reacted to them** on the `feeds` of `contact`, each told
+  once, as a short quote, and up to three new posts by the others. The feed is read at
+  most once a minute. They hear of the last day, and of everything that came back to
+  their own posts for a week.
+- **What they posted themselves.** A post of theirs reaches the brain within a minute,
+  with no turn needed. People post because they want to be seen, and it matters to
+  them what comes back: an answer warms, and a day and a half of silence stings a
+  little. Only posts from after this was switched on count. A feed that can't be read,
+  or says `"offline": true`, is never taken for silence; with several feeds, all of
+  them have to be readable. `innerLife.seen: { "where": "the Town Feed" }` tells them
+  what the place is called, and `seen: false` turns the wish off. What was handed over
+  is remembered in `<data dir>/feed-memory.json`, without anybody's words.
 - **Who they talked with.** When one agent writes to another with `sessions_send`,
   both bonds keep it, with the last words. Only what OpenClaw itself stamps with the
   sending agent counts, never a name in a chat. Answers and mentions by your own
@@ -880,7 +890,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.11.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.15.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

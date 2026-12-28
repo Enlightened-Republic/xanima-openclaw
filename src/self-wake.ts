@@ -52,6 +52,8 @@ export interface WakeStore {
   leftOff: LeftOffStore;
   /** The agent and someone the host vouches for said something to each other. */
   talked(agentId: string, t: Talked): Awaitable<unknown>;
+  /** They put something on a feed. null = the brain could not be told. */
+  posted(agentId: string, post: { id: string; text: string }): Awaitable<unknown>;
   /** Moves they made up for their body in a world. */
   moves: MoveStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;
@@ -385,6 +387,7 @@ export function localWakeStore(configFor: (agentId: string) => Partial<core.Brai
     together: { take: (a) => core.takeOut(a, configFor(a)), deliver: (a, m) => core.deliverIn(a, configFor(a), m), sent: (a, ids, lost) => core.sentOut(a, configFor(a), ids, lost) },
     signal: (a, e) => core.signalWake(a, configFor(a), e),
     talked: (a, t) => core.noticeTalk(a, configFor(a), t),
+    posted: (a, x) => core.posted(a, configFor(a), x),
     leftOff: { save: (a, i) => core.saveLeftOff(a, configFor(a), i), read: (a, { about, world, news, ...r }) => {
       // First: what they just know goes by when they were last up, and asking for it is what counts as being up.
       const known = core.buildEveryday(a, configFor(a), { ...r, ...(about ? { text: about } : {}), ...(world ? { world } : {}), ...(news ? { news } : {}) });
@@ -414,6 +417,7 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
     },
     signal: async (a, event) => (await json<{ matched?: number }>(a, { action: "signal", event }))?.matched ?? null,
     talked: (a, t) => json(a, { action: "talk", ...t }),
+    posted: (a, x) => json(a, { action: "posted", ...x }),
     leftOff: {
       save: (a, i) => json(a, { action: "left_off", ...i }),
       read: async (a, r) => (await json<{ text?: string }>(a, { action: "left_off", read: true, ...r }))?.text ?? "",
@@ -451,11 +455,11 @@ export function registerSelfWake(api: HostApi, o: {
   const startsOn = (v: unknown, a: string) => core.leftOffOn(inner(v), a) || core.everydayOn(inner(v), a);
   const liveSelf = () => (o.liveInner() as { selfWake?: { contact?: unknown; world?: unknown } } | undefined)?.selfWake;
   const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, log: o.log, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
-  const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf });
+  const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf, isOn: (a) => startsOn(o.liveInner(), a), posted: o.store.posted });
   const around = async (a: string, mine: boolean, waitMs: number) => {
     const late = <T>(p: Promise<T>): Promise<T | undefined> => { let t: NodeJS.Timeout | undefined; return Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { t = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(t)); };
-    const [where, news] = await Promise.all([world.on ? late(world.where(a)) : undefined, mine ? feed.for(a, waitMs) : []]);
-    return { ...(where ? { world: where } : {}), ...(news.length ? { news } : {}) };
+    const [where, news] = await Promise.all([world.on ? late(world.where(a)) : undefined, mine ? feed.for(a, waitMs) : undefined]);
+    return { ...(where ? { world: where } : {}), ...(news ? { news } : {}) };
   };
   if (o.agents().some((a) => startsOn(o.innerLife, a)))
     registerTalks(api, { agents: o.agents, isOn: (a) => core.innerLifeEnabled(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, nameOf: o.nameOf, talked: o.store.talked, log: o.log });
@@ -477,6 +481,7 @@ export function registerSelfWake(api: HostApi, o: {
   const contact = new ContactWatch({
     agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, log: o.log, record: (a, c) => o.store.contact(a, c), signal: (a, e) => o.store.signal(a, e),
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
+    sawFeed: (url, j) => feed.saw(url, j),
   });
   const w: SelfWaker = waker = new SelfWaker({
     agents: o.agents, isOn: (a) => core.selfWakeOn(inner(o.liveInner()), a), nameOf: o.nameOf, store: o.store, log: o.log, contact, world, host: hostRun(),

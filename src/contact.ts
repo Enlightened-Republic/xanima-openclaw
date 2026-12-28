@@ -39,11 +39,14 @@ export interface ContactWatchOptions {
   record: (agentId: string, a: core.ContactAlert) => Promise<boolean | null> | boolean | null;
   /** Something happened. How many triggers it set off, null = the brain could not be asked. */
   signal: (agentId: string, event: string) => Promise<number | null> | number | null;
+  /** A feed was read: for whoever else wants to know what is on it. */
+  sawFeed?: (url: string, feed: unknown) => void;
   log: Log;
 }
 
 const TIMEOUT_MS = 5000;
-const MAX_BYTES = 256 * 1024;
+/** A busy feed with all its answers is a few hundred KB. */
+const MAX_BYTES = 1024 * 1024;
 const MAX_ALERTS = 500;
 const MAX_SOURCES = 5;
 /** Posts older than this are not news, so turning this on does not wake anyone for last week. */
@@ -78,7 +81,7 @@ export class ContactWatch {
     const found = (await Promise.all([
       ...sources<AlertSource>(c.alerts).map((s, i) => this.read(`alerts[${i}]`, async () => { const j = await load(s); await this.events(j, `alerts[${i}]`, on, now, news); return this.fromAlerts(j, on, i); })),
       ...sources<MailboxSource>(c.mailboxes).map((s, i) => this.read(`mailboxes[${i}]`, () => this.fromMailbox(s, i, on, now))),
-      ...sources<FeedSource>(c.feeds).map((s, i) => this.read(`feeds[${i}]`, async () => this.fromFeed(await load({ url: s.url }), s, on, now))),
+      ...sources<FeedSource>(c.feeds).map((s, i) => this.read(`feeds[${i}]`, async () => { const j = await load({ url: s.url }); this.o.sawFeed?.(s.url, j); return this.fromFeed(j, s, on, now); })),
     ])).flat();
     for (const { agentId, alert } of found) {
       const key = `${agentId}\n${alert.kind}\n${alert.from}\n${alert.chat}`;

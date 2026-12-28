@@ -932,6 +932,27 @@
               "everyday": {
                 "type": "boolean",
                 "description": "Start each turn with what anyone would simply know: the time, how long they were away, where they are, what they promised, what is waiting; and keep a copy of a file before they write over it. Default: on with selfWake."
+              },
+              "seen": {
+                "description": "Wanting to be seen: something good, something that stings or a long quiet makes them want to put something out there, and answers or silence move that. false turns it off. where: what they call the place they post, for example \"the Town Feed\". On the brain service, set it there. Default: on with selfWake.",
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "where": {
+                        "type": "string",
+                        "maxLength": 60
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
