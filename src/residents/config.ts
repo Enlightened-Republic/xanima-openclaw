@@ -10,6 +10,8 @@ export interface Resident {
   name: string;
   /** Who they are on the day they are born. Read once: from then on they are who they have become. */
   who: string;
+  /** What they can do there, in the world's own words, for what it doesn't list every time: "bake a loaf for <name>". */
+  ways?: string[];
 }
 export interface ResidentsConfig {
   /** A folder of its own, with one brain for each resident. */
@@ -31,6 +33,8 @@ export interface ResidentsConfig {
     extra: Record<string, unknown>;
   };
   residents: Resident[];
+  /** The name of the person the world belongs to, for when it says `owner: true`. */
+  owner?: string;
   /** How often each of them is asked whether anything is up. That is arithmetic and one question to the world, not to the model. */
   pulseSeconds: number;
   /** On top of `INNER`. See README, "Self-waking". */
@@ -55,7 +59,8 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
   const residents = (Array.isArray(c["residents"]) ? c["residents"] : []).map((x: unknown, i): Resident => {
     const r = obj(x), id = need(r["id"], `residents[${i}].id`);
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error(`residents[${i}].id can only have small letters, digits, "-" and "_"`);
-    return { id, name: str(r["name"]) || id, who: need(r["who"], `residents[${i}].who`) };
+    const ways = (Array.isArray(r["ways"]) ? r["ways"] : []).map(str).filter(Boolean).slice(0, 40);
+    return { id, name: str(r["name"]) || id, who: need(r["who"], `residents[${i}].who`), ...(ways.length ? { ways } : {}) };
   });
   if (!residents.length) throw new Error("residents is empty");
   if (new Set(residents.map((r) => r.id)).size < residents.length) throw new Error("two residents have the same id");
@@ -68,7 +73,7 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
       url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}), ...(str(m["keyFile"]) ? { keyFile: path(str(m["keyFile"])) } : {}),
       maxTokens: count(m["maxTokens"], 500, "model.maxTokens"), perResidentPerDay: count(m["perResidentPerDay"], 150, "model.perResidentPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
     },
-    residents,
+    residents, ...(str(c["owner"]) ? { owner: str(c["owner"]).slice(0, 40) } : {}),
     pulseSeconds: Math.max(1, count(c["pulseSeconds"], 3, "pulseSeconds")),
     innerLife: { ...INNER, ...inner, selfWake: { ...INNER.selfWake, ...obj(inner["selfWake"]) } },
   };

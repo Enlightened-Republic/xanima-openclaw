@@ -193,7 +193,7 @@ function answer(b) {
   const p = S.people[b.agent];
   if (!p) return { error: "nobody by that name lives here" };
   if (S.off?.[p.id]) return { ok: false, off: true };
-  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: { ...senses(p), ...scene.senses }, ...said(p, b.mark === true), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
+  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: { ...senses(p), ...scene.senses, ...S.adds?.[p.id]?.senses }, ...said(p, b.mark === true), ...(S.adds?.[p.id]?.heard ? { heard: S.adds[p.id].heard } : {}), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return S.note ? { sees: [...look(p), `A note is stuck to the bench: ${b.mark === true ? "[visitor 1]" : S.note}`], can: can(p), ...(b.mark === true ? { visitors: [{ n: 1, visitor: true, fromId: "visitor", says: S.note }] } : {}) } : { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
   if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);
@@ -231,6 +231,8 @@ createServer((req, res) => {
     if (req.url === "/visitor") { hears(S.people[b.to], { id: `v-${Date.now()}`, from: b.from, visitor: true, says: b.says }); save(); return send(200, { ok: true }); }
     // For the lab: they took too long, so the world has their body say something to the last who spoke to them.
     if (req.url === "/answered") { const p = S.people[b.who]; Object.assign(p.heard.at(-1), { answered: "town", answer: b.answer }); log("town-says", { who: b.who, says: b.answer }); return send(200, { ok: true }); }
+    // For the lab: more in what `where` says to one of them, `heard` and `senses`.
+    if (req.url === "/where") { (S.adds ??= {})[b.who] = b.add; return send(200, { ok: true }); }
     // For the lab: one of them is switched off, or on again.
     if (req.url === "/off") { (S.off ??= {})[b.who] = b.off === true; return send(200, { ok: true }); }
     // For the lab: whoever walks to that place finds it closed, or open again without a `why`.

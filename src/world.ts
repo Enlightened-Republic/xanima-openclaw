@@ -35,9 +35,7 @@
 //                                                `heard?: [{ id, says, from?, fromId?, visitor? }]`: said to them, face to face. It wakes them at once.
 //                                                Each id is told once, so it may stay here for a while. `fromId` only when the world is sure
 //                                                who it is, `visitor: true` for somebody from outside. What they only overhear goes in `sees`.
-//                                                `answered: "town", answer?` in one of them: they took too long, and the world let their body say
-//                                                `answer`. Residents (src/residents) then don't answer again, but may go on from it.
-//                                                Residents also read `senses.prices` (texts, or names with what each costs) and `senses.shop`.
+//                                                Residents read more in it, and in `senses`: src/residents/town.ts.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
@@ -110,6 +108,8 @@ export interface Seen { id: string; jpeg: string; grey?: string; place?: string;
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
+  /** What `where` says, made to fit before anything reads it. */
+  fit?: (where: Record<string, unknown>) => Record<string, unknown>;
   moves: MoveStore;
   intent: IntentStore;
   habits: HabitStore;
@@ -250,7 +250,7 @@ export class World {
   }
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
   private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean }> {
-    const j = await this.ask("where", agentId), f = j?.["finished"] as Record<string, unknown> | null | undefined;
+    const said = await this.ask("where", agentId), j = said && this.o.fit ? this.o.fit(said) : said, f = j?.["finished"] as Record<string, unknown> | null | undefined;
     if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
     const w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
