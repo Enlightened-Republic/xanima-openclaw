@@ -135,6 +135,7 @@ function act(p, b) {
   }
   if (/^(?:stand|get) up/.test(text)) { if (!p.seat) return no("you're standing already"); p.seat = null; return now_("stands up", `${p.name} stands up.`); }
   if (/^(?:drink|sip)/.test(text)) { if (p.cup <= 0.05) return no("your cup is empty"); p.cup = 0; return now_("drinks the cocoa", `${p.name} drinks their cocoa.`); }
+  if (/^try to /.test(text)) { log("tries", { who: p.id, what: b.what }); return { ok: true, did: `tries to ${text.slice(7)}`, changed: false }; }
   return no(`that can't be done here. You can: ${can(p).join(", ")}`);
 }
 

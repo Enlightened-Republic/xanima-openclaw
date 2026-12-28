@@ -74,6 +74,7 @@ export async function tryWorld({ url, agent, other, key, act, see = false, show 
     say(good && one.j.ok ? "ok" : "wrong", "do", one.why || (!good ? "`ok` has to be true or false" : one.j.ok ? `done${words(one.j.did)}` : `it said no${words(one.j.why)}`));
     if (good && one.j.ok) {
       say(typeof one.j.did === "string" && one.j.did ? "ok" : "wrong", "what really happened", typeof one.j.did === "string" && one.j.did ? "`did` says it" : "`did` is missing, so the agent can't know whether anything changed");
+      say("changed" in one.j && typeof one.j.changed !== "boolean" ? "wrong" : "ok", "changed", "changed" in one.j ? (typeof one.j.changed !== "boolean" ? "`changed` has to be true or false" : one.j.changed ? "it says something came of it" : "it says nothing came of it") : "left out, so it counts as done");
       say(two.j && two.j.ok === one.j.ok && two.j.did === one.j.did ? "ok" : "wrong", "once only", two.j && two.j.ok === one.j.ok && two.j.did === one.j.did ? "the same id again got the same answer (whether it happened once is for the world to see)" : `the same id again got another answer${two.why ? `: ${two.why}` : ""}`);
     }
     const end = await ask("turn", { turn, state: "ended" });

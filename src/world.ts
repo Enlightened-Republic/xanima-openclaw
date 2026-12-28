@@ -25,9 +25,10 @@
 //
 // The world answers POST <url> with JSON. `op` says what is asked:
 //
-//   where  { agent }                             -> { place, moving?, places?, unfinished?: { id, what }, finished?: { id, what, ok? }, readyIn? }
+//   where  { agent }                             -> { place, moving?, places?, unfinished?: { id, what }, finished?: { id, what, ok?, changed? }, readyIn? }
 //                                                `finished.id` is the id that `do` had. `ok: false`: it did not go the way they meant
 //                                                it to, so they are asked what now. Otherwise nobody is, and the next step follows.
+//                                                `changed: false` in it says the same as in the answer to `do`.
 //                                                It may stay here until the next `do`: they are told once.
 //                                                `unfinished` is for what was cut off, not for what they left themselves: they are
 //                                                asked about it, and going on sends that same id again.
@@ -38,7 +39,13 @@
 //                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
-//   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn? }      the same id again is the same act, never a second one
+//   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn?, changed? }      the same id again is the same act, never a second one
+//                                                `changed: false` beside `ok: true`: they went through the motions, but what they were
+//                                                after did not come about ("tries to fly to the moon"). `did` says what it looked like.
+//                                                They are told, the rest of what they meant to do in a row doesn't follow, and it
+//                                                becomes no habit. Left out: nothing is said about it, and it counts as done. So a
+//                                                wave, a dance or something said leaves it out: those are whole when they are done.
+//                                                Beside `readyIn` it is not read: how that goes is for `finished` to say.
 //                                                `did` can be up to 1000 characters (what a letter says), `why` up to 600; the rest is cut off
 //                                                When the world made steps out of free wording ("crouch low, spin twice"), it
 //                                                may add `move: { steps }`, so "call that storm dance" can keep them.
@@ -224,7 +231,9 @@ export class World {
 
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
   private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean }> {
-    const j = await this.ask("where", agentId), w = core.readWhereabouts(j);
+    const j = await this.ask("where", agentId), f = j?.["finished"] as Record<string, unknown> | null | undefined;
+    if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
+    const w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
     return { ...(w ? { w } : {}), runs: w?.moving === true || (typeof j?.["readyIn"] === "number" && j["readyIn"] > 0) };
   }
@@ -267,6 +276,7 @@ export class World {
       const r = await this.perform(agentId, it.acts[it.at]!, id, it.because);
       if (r.silent) return; // no answer from the world: the next pulse tries again
       if (!r.ok) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.why } }); break; }
+      if (r.idle) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.did } }); break; } // what comes after it may lean on it
       if (this.under(agentId, r)) { await this.o.intent.keep(agentId, { ...rest(it), ...(r.ms ? { until: Date.now() + r.ms } : {}) }); return; }
     }
     this.o.later(agentId, 50); // it is over, and they may want to know
@@ -440,8 +450,16 @@ export class World {
       if (!session) this.o.later(agentId, 50);
       return { ok: false, why: r.why, ...(r.others ? { others: r.others } : {}) };
     }
-    held(r);
     const more = plan.at < plan.acts.length - 1;
+    if (r.idle) {
+      // The rest may lean on it, so it doesn't follow. With something still to come they are asked again, otherwise they read it when they look.
+      const asks = !session && (more || plan.tell === true);
+      await this.o.intent.keep(agentId, asks ? { ...plan, end: { id: core.intentStep(plan), ok: false, why: r.did } } : null);
+      if (asks) this.o.later(agentId, 50);
+      else if (!session) this.notes.set(agentId, { text: `What you did last: ${r.did}.`, others: r.others === true });
+      return { ok: true, did: [...heads, r.did].join("; "), ...(session && more ? { note: `So the rest (${plan.acts.slice(plan.at + 1).join(", then ")}) doesn't follow.` } : {}), ...(r.others ? { others: r.others } : {}) };
+    }
+    held(r);
     if (session || r.readyIn || (r.ms && more)) await this.o.intent.keep(agentId, { ...plan, ...(r.ms ? { until: Date.now() + r.ms } : {}) });
     else if (more || plan.tell) await this.steps(agentId, next(plan));
     else await this.o.intent.keep(agentId, null); // done, and they know
@@ -463,7 +481,7 @@ export class World {
     if (v) return { ok: v.ok, silent: false, did: v.did ?? what, why: v.why ?? "it could not be done" };
     const r = await this.one(agentId, what, id, because, turn);
     // What they said to somebody is not a habit: it is new every time.
-    if (!r.silent && !what.match(QUOTED)) await this.learn(agentId, { id, what, ok: r.ok });
+    if (!r.silent && !what.match(QUOTED)) await this.learn(agentId, { id, what, ok: r.ok && !r.idle });
     return r;
   }
   /** One thing in the world: a move of theirs by its name, or whatever the world makes of the words. */
@@ -492,9 +510,9 @@ export class World {
     if (c.ok) this.nameless.set(agentId, { like: c.like, steps: c.steps });
   }
   private async send(agentId: string, what: object, id: string, because?: string, turn?: string): Promise<Did> {
-    const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"], own = JSON.stringify(what);
-    const did = line(r?.["did"], MAX_DID), others = did.length > LONG || othersSpeak(did, own) || othersSpeak(line(r?.["why"], 600), own);
-    return { ok: r?.["ok"] === true, ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
+    const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"], own = JSON.stringify(what), empty = r?.["ok"] === true && r["changed"] === false && !(typeof ready === "number" && ready > 0);
+    const did = empty ? idle(line(r["did"], MAX_DID)) : line(r?.["did"], MAX_DID), others = did.length > LONG || othersSpeak(did, own) || othersSpeak(line(r?.["why"], 600), own);
+    return { ok: r?.["ok"] === true, ...(empty ? { idle: true } : {}), ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string): void {
@@ -520,7 +538,9 @@ export class World {
 /** Two things this body can do, as an example in its own words. */
 const wordsFor = (body: core.Body): string => Object.entries(body).flatMap(([part, p]) => (p.poses?.length ? [`${part} ${p.poses[0]}`] : [])).slice(0, 2).join(", then ") || "...";
 /** What the world made of one step. `silent`: it did not answer at all. `ms`: how long a move takes. */
-type Did = { ok: boolean; others?: true; silent: boolean; did: string; why: string; readyIn?: number; ms?: number; /** The steps it made of free wording, unchecked. */ steps?: unknown };
+/** What they went through the motions of, with what came of it. */
+const idle = (did: string): string => `${did.replace(/[.\s]+$/, "") || "you tried"}. Nothing came of it`;
+type Did = { ok: boolean; /** They did it, and nothing came of it. */ idle?: true; others?: true; silent: boolean; did: string; why: string; readyIn?: number; ms?: number; /** The steps it made of free wording, unchecked. */ steps?: unknown };
 /** The plan without what was only about the step it is at. */
 const rest = ({ id, acts, at, because, tell }: core.Intent): core.Intent => ({ id, acts, at, ...(because ? { because } : {}), ...(tell ? { tell } : {}) });
 const next = (it: core.Intent): core.Intent => (it.at < it.acts.length - 1 ? { ...rest(it), at: it.at + 1 } : { ...rest(it), end: { id: core.intentStep(it), ok: true } });

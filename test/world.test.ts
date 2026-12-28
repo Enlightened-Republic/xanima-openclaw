@@ -224,6 +224,44 @@ describe("decided once", () => {
   });
 });
 
+describe("what nothing came of", () => {
+  const tries = () => log().filter((e) => e.kind === "tries").length;
+  it("they read it, it is no habit, and nobody is asked again for one thing", async () => {
+    const { w, intent, habit, later } = world();
+    expect(await w.act("labfern", { what: "try to lift the pond" }, randomUUID())).toEqual({ ok: true, did: "tries to lift the pond. Nothing came of it" });
+    expect(intent.get("labfern")).toBeNull(); expect(later).not.toHaveBeenCalled();
+    expect(Object.keys(habit.all().acts)).toEqual([]);
+    expect(await w.scene("labfern")).toMatch(/What you did last: tries to lift the pond\. Nothing came of it\./);
+    expect(await w.scene("labfern")).not.toMatch(/Nothing came of it/); // once
+  });
+  it("the rest of a row doesn't follow, and they are asked what now", async () => {
+    const { w, intent, later } = world(), n = tries();
+    await w.act("labfern", { what: "try to lift the pond, then try to sell it" }, randomUUID());
+    expect(tries()).toBe(n + 1); expect(later).toHaveBeenCalled();
+    expect(intent.get("labfern")?.end).toMatchObject({ ok: false, why: "tries to lift the pond. Nothing came of it" });
+    expect(await w.scene("labfern")).toMatch(/didn't go as you thought: tries to lift the pond\. Nothing came of it\./);
+  });
+  it("in a turn that is still running they hear it right there", async () => {
+    const { w, intent } = world(), n = tries();
+    expect(await w.act("labfern", { what: "try to lift the pond, then try to sell it" }, randomUUID(), "s1")).toMatchObject({ ok: true, note: "So the rest (try to sell it) doesn't follow." });
+    expect(tries()).toBe(n + 1); expect(intent.get("labfern")).toBeNull();
+  });
+  it("something that took time says it at its end, and what isn't said counts as done", async () => {
+    let fin: object | undefined, more: object = {};
+    const srv = createHttp((req, res) => { let b = ""; req.on("data", (d) => { b += d; }).on("end", () => { const q = JSON.parse(b); res.end(JSON.stringify(q.op === "where" ? { place: "here", ...(fin ? { finished: fin } : {}) } : { ok: true, did: "digs", ...more })); }); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      fin = { id: "x", what: "You dug for an hour.", changed: false };
+      expect((await w.where("labfern"))?.finished).toMatchObject({ ok: false, what: "You dug for an hour. Nothing came of it" });
+      fin = { id: "x", what: "You dug for an hour." };
+      expect((await w.where("labfern"))?.finished).toEqual(fin);
+      fin = undefined;
+      for (more of [{}, { changed: true }, { changed: "false" }, { changed: false, readyIn: 5000 }]) expect((await w.act("labfern", { what: "dig" }, randomUUID())).did).toBe("digs");
+    } finally { srv.close(); }
+  });
+});
+
 describe("habits", () => {
   const go = async (w: World, what: string, place: string) => { await w.act("labmoss", { what }, randomUUID()); for (let i = 0; i < 80; i++) { const at = await w.goOn("labmoss"); if (at?.place === place && !at.moving) break; await wait(50); } };
   test("done on three days, it goes by itself: one word starts the row, and the scene says so", async () => {

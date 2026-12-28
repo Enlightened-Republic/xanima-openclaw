@@ -675,6 +675,12 @@ world everything this plugin will ask it: `XANIMA_TRY_KEY=... node lab/try-world
 and whether strangers' words are marked. It needs no OpenClaw, brain or model, and does nothing in the world unless `--act` says
 what. What the world says is kept out of its output unless you add `--show`.
 
+`lab/try-living.mjs` goes one step further: it lets one made-up agent live there for a few minutes, with a throwaway
+OpenClaw, this plugin and a brain of its own on the same computer as the world, so nothing has to be online. Without a model it
+costs nothing: a pretend one goes through what the world says can be done. With `--model-url` and `--model` a real
+one decides, asked at most `--max-calls` times. The agent has no shell, files or browser, and the keys
+stay out of its reach. The top of the file has the whole command.
+
 ### Where an agent's memories came from
 
 What an agent saves in a turn in which it read other people's words is marked `source_type: "tool"`
