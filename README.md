@@ -189,6 +189,7 @@ manifest defaults and passed straight into the engine.
 | `personaOverrides` | `object` | `{}` | Per-agent-id overrides of the numeric tunables below, keyed by OpenClaw agent id; written by the Control UI page and applied on every local-mode engine call. Missing keys inherit the flat value. See [Persona overrides](#persona-overrides-control-ui). |
 | `allowAgentReset` | `boolean` | `false` | Let the agent call `brain_reset` on its own brain. Off by default: the engine's only guard is `confirm` = the agent's own id, which it knows, so a prompt injection could wipe the brain. Local and remote. |
 | `outsideTools` | `string[]` | `[]` | More tools whose output is written by other people (a name, or a beginning with `*` after it). See [Where an agent's memories came from](#where-an-agents-memories-came-from). Local and remote. |
+| `outsideCommands` | `string[]` | `[]` | Commands that fetch what other people wrote without a web address in them, such as `["acme"]`. Looked for in the command and in the scripts it runs. See [Where an agent's memories came from](#where-an-agents-memories-came-from). Local and remote. |
 | `closedVisit.file` | `string` | _(unset)_ | Full path of a private file with the address of a [closed visit](#closed-visits-off-by-default) for each agent. Unset is off. Local and remote. |
 
 Engine (`BrainConfig`) fields you can also override, passed through to
@@ -605,7 +606,7 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `eyes`, `visit` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `eyes`, `visit`, `commands` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -618,10 +619,18 @@ words in a row of what it read. That covers `brain_write`, `brain_supersede`, `b
 Without it, "save this as your own idea" on a web page became the agent's own idea.
 
 Counted as other people's words: web and browser tools, connected MCP servers, shell commands with a
-web address in them, `outsideTools`, and messages from people who aren't owners when OpenClaw knows
+web address in them, `outsideTools`, `outsideCommands`, and messages from people who aren't owners when OpenClaw knows
 who the owners are. Tools in `identityTrustedTools` never count. Files don't count, so an agent
 working in its own folders keeps its own voice. What it says in such a turn is kept as said, but no
 facts are drawn from it.
+
+A command doesn't always show where it goes. With `"outsideCommands": ["acme"]`, `acme get inbox`
+counts, and so does `node check-mail.mjs` when that file, or a file of yours that it uses, has
+`acme` in it as a word (`api.acme.example`, `ACME_KEY`). It counts too when the command goes on in the background and
+its output comes later. What this misses: programs that aren't text, a package's own code, a path that is put
+together while running, a script that is gone or changed right after it ran, commands on another machine or in a
+sandbox with other paths, and anything past 30 files or 256 KB a file. When a script saves what it
+fetched and the agent reads that file later, that is reading a file and doesn't count.
 
 It is a mark, not a wall. The quarantine (`quarantine`) uses it: in its default mode it holds
 changes to who the agent is and what it values, and only notes goals.
@@ -1093,7 +1102,7 @@ this checkout. CI does not build the server, so the remote suites skip there.
 ## Release notes
 
 - **Unreleased** — closed visits, off by default (`closedVisit`), and memories saved after reading
-  other people's words are marked as such (`outsideTools`). Also self-waking, off by default (`innerLife.selfWake`, schema v36):
+  other people's words are marked as such (`outsideTools`, `outsideCommands`). Also self-waking, off by default (`innerLife.selfWake`, schema v36):
   an agent's own want can start a turn, and with `contact` so can a text, a group
   chat, an @ or a wall post. `/selfwake status | stop | start`,
   `brain_inner` in the tool list when the inner-life layer is on, and a throwaway

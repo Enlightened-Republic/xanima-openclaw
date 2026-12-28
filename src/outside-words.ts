@@ -10,42 +10,63 @@
 // Narrower than the rule for identity on purpose. Reading one's own files or running a command is
 // part of nearly every turn, and a feeling written down after that is still the agent's own. Outside
 // words are: web and browser tools, tools of a connected MCP server, a shell command with a web
-// address in it, a message from somebody who isn't the owner, and what `outsideTools` names.
+// address in it, a message from somebody who isn't the owner, and what `outsideTools` and
+// `outsideCommands` name.
 //
 // This makes a planted idea recognizable. It does not stop an agent from being talked into something.
 
 import { resultText } from "./identity-provenance.js";
+import { runsOutside } from "./outside-commands.js";
 
 /** The write tools that take a `source_type`. */
 export const SOURCED_TOOLS = new Set(["brain_write", "brain_supersede", "brain_set_goal", "brain_update_goal", "brain_update_self_model"]);
 const WEB_TOOLS = /^(?:web_fetch|web_search|x_search|browser|fetch|webfetch|websearch)$/i;
-const SHELLS = /^(?:exec|bash|shell|process)$/i;
+const SHELLS = /^(?:exec|bash|shell|powershell|process)$/i;
 const OWN_HOST = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/i;
 const ECHO_CHARS = 32_000, SESSIONS = 500;
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const named = (list: readonly string[], n: string) => list.some((x) => (x.endsWith("*") ? n.startsWith(x.slice(0, -1)) : x === n));
 
-export interface OutsideRules { /** `outsideTools`: names, or a beginning with "*" after it. */ tools?: readonly string[]; /** `identityTrustedTools`: never counted. */ trusted?: readonly string[] }
+export interface OutsideRules { /** `outsideTools`: names, or a beginning with "*" after it. */ tools?: readonly string[]; /** `outsideCommands`: what to look for in commands and the scripts they run. */ commands?: readonly string[]; /** `identityTrustedTools`: never counted. */ trusted?: readonly string[] }
 
 /** Whether what this tool gave back was written by somebody else. */
-export function isOutside(tool: string, params: Record<string, unknown> | undefined, r: OutsideRules = {}): boolean {
+export function isOutside(tool: string, params: Record<string, unknown> | undefined, r: OutsideRules = {}, result?: unknown, workspace?: () => string | undefined): boolean {
   if (!tool || named(r.trusted ?? [], tool)) return false;
   if (named(r.tools ?? [], tool)) return true;
   if (/^(?:mcp__openclaw__)?brain_/.test(tool)) return false;
-  if (WEB_TOOLS.test(tool) || tool.replace(/^mcp__openclaw__/, "").includes("__")) return true;
-  if (!SHELLS.test(tool)) return false;
+  const own = tool.replace(/^mcp__openclaw__/, "");
+  if (WEB_TOOLS.test(own) || own.includes("__")) return true;
+  if (!SHELLS.test(own)) return false;
   const hosts = [...(JSON.stringify(params ?? {}).matchAll(/https?:\/\/(?:[^/\s"'\\@]*@)?(\[[^\]]*\]|[^/\s"'\\:?#]+)/gi))].map((m) => m[1]!);
-  return hosts.some((h) => !OWN_HOST.test(h));
+  return hosts.some((h) => !OWN_HOST.test(h)) || (!!r.commands?.length && runsOutside(r.commands, params, result, workspace?.()));
 }
 
 export class OutsideWords {
   private readonly now = new Set<string>();
   private readonly ended = new Set<string>();
   private readonly heard = new Map<string, string>();
+  /** Commands still running in the background, by the first 8 letters of their id, as OpenClaw writes it later. */
+  private readonly jobs = new Set<string>();
 
-  read(session: string, tool: string, params: Record<string, unknown> | undefined, result: unknown, rules?: OutsideRules): void {
-    if (session && isOutside(tool, params, rules)) this.note(session, resultText(result));
+  /** `workspace` is only asked for when a script has to be found. */
+  read(session: string, tool: string, params: Record<string, unknown> | undefined, result: unknown, rules?: OutsideRules, workspace?: () => string | undefined): void {
+    if (!session) return;
+    const job = (params?.["args"] as Record<string, unknown> | undefined)?.["sessionId"] ?? params?.["sessionId"];
+    const later = typeof job === "string" && this.jobs.has(job.slice(0, 8)) && /(?:^|__)process$/i.test(tool);
+    if (!later && !isOutside(tool, params, rules, result, workspace)) return;
+    this.note(session, resultText(result));
+    // It goes on in the background: what it says comes later, from `process` or with a turn of its own.
+    const d = (result as { details?: { status?: unknown; sessionId?: unknown } } | undefined)?.details;
+    if (!later && d?.status === "running" && typeof d.sessionId === "string") {
+      this.jobs.add(d.sessionId.slice(0, 8));
+      if (this.jobs.size > SESSIONS) this.jobs.delete(this.jobs.values().next().value!);
+    }
+  }
+  /** A turn starts with this in front of it. OpenClaw says there how a command in the background ended. */
+  told(session: string, prompt: unknown): void {
+    if (typeof prompt !== "string" || !this.jobs.size) return;
+    for (const m of prompt.matchAll(/\bExec \w+ \(([^\s,)]{1,8}),/g)) if (this.jobs.has(m[1]!)) { this.note(session, prompt); return; }
   }
   /** Somebody who isn't the owner wrote this. */
   note(session: string, words: string): void {

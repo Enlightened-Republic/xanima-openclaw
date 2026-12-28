@@ -79,6 +79,8 @@ type OpenwaveConfig = core.BrainConfig & RemoteConfigFields & Omit<AutoAgentsCon
   identityTrustedTools?: string[];
   /** More tools whose output other people wrote (see outside-words.ts). */
   outsideTools?: string[];
+  /** What to look for in commands and the scripts they run (see outside-commands.ts). */
+  outsideCommands?: string[];
   /** Closed visits, off without a file (see closed-visit.ts). */
   closedVisit?: { file?: string };
   /** Let the agent call brain_reset on its own brain (default false: see reset-guard.ts). */
@@ -830,7 +832,8 @@ export default definePluginEntry({
     // brain_identity provenance (see identity-provenance.ts): attested by the plugin, never by the model.
     const memoryToolNames = new Set<string>([...OPENWAVE_TOOL_NAMES, ...Object.keys(core.ROOM_TOOL_DEFS), "memory_search", "memory_get"]);
     const identityProv = sharedIdentityTracker((n) => memoryToolNames.has(n) || n.startsWith("brain_"), config.identityTrustedTools ?? []);
-    const outside = outsideWords(), outsideRules = { tools: config.outsideTools ?? [], trusted: config.identityTrustedTools ?? [] };
+    const outside = outsideWords(), outsideRules = { tools: config.outsideTools ?? [], commands: config.outsideCommands ?? [], trusted: config.identityTrustedTools ?? [] };
+    const workspaceOf = (agentId: string) => { try { return (api.runtime as { agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string | undefined } } | undefined)?.agent?.resolveAgentWorkspaceDir?.(api.runtime?.config?.current?.(), agentId); } catch { return undefined; } };
     const provKey = (c: { sessionKey?: string; sessionId?: string } | undefined) => c?.sessionKey ?? c?.sessionId ?? "";
     const mirrorIdentityLocal = async (agentId: string, removed: string[]): Promise<void> => {
       try {
@@ -1653,10 +1656,10 @@ export default definePluginEntry({
       } catch { /* observe only */ }
       return undefined;
     });
-    api.on("before_prompt_build", (_event: unknown, hookCtx: { sessionKey?: string; sessionId?: string }) => { outside.turnStarts(provKey(hookCtx)); return undefined; });
+    api.on("before_prompt_build", (event: { prompt?: string } | undefined, hookCtx: { sessionKey?: string; sessionId?: string }) => { outside.turnStarts(provKey(hookCtx)); outside.told(provKey(hookCtx), event?.prompt); return undefined; });
     api.on("after_tool_call", (event: { toolName?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }, hookCtx: { agentId?: string; sessionKey?: string; sessionId?: string }) => {
       try { identityProv.toolResult(provKey(hookCtx), effectiveToolName(event?.toolName, event?.params), event?.result ?? event?.error ?? ""); } catch { /* observe only */ }
-      try { outside.read(provKey(hookCtx), effectiveToolName(event?.toolName, event?.params), event?.params, event?.result ?? event?.error ?? "", outsideRules); } catch { /* observe only */ }
+      try { outside.read(provKey(hookCtx), effectiveToolName(event?.toolName, event?.params), event?.params, event?.result ?? event?.error ?? "", outsideRules, () => workspaceOf(resolveAgentId(undefined, hookCtx, config.agents))); } catch { /* observe only */ }
       return undefined;
     });
 

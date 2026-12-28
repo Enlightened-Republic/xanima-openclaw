@@ -316,7 +316,8 @@ export function registerRemoteMode(
   const identityCfg = config as { identityMirror?: boolean; identityTrustedTools?: string[] };
   const memoryTools = new Set<string>([...REMOTE_TOOL_NAMES, ...Object.keys(BRAIN_TOOL_DEFS), "memory_search", "memory_get"]);
   const identityProv = sharedIdentityTracker((n) => memoryTools.has(n) || n.startsWith("brain_"), identityCfg.identityTrustedTools ?? []);
-  const outside = outsideWords(), outsideCfg = config as { outsideTools?: string[]; closedVisit?: unknown }, outsideRules = { tools: outsideCfg.outsideTools ?? [], trusted: identityCfg.identityTrustedTools ?? [] };
+  const outside = outsideWords(), outsideCfg = config as { outsideTools?: string[]; outsideCommands?: string[]; closedVisit?: unknown }, outsideRules = { tools: outsideCfg.outsideTools ?? [], commands: outsideCfg.outsideCommands ?? [], trusted: identityCfg.identityTrustedTools ?? [] };
+  const workspaceOf = (agentId: string) => { try { return (api.runtime as { agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string | undefined } } | undefined)?.agent?.resolveAgentWorkspaceDir?.(api.runtime?.config?.current?.(), agentId); } catch { return undefined; } };
   const provKey = (c: { sessionKey?: string; sessionId?: string } | undefined) => c?.sessionKey ?? c?.sessionId ?? "";
   let noiseSkipped = 0;
   if (noise.invalidPatterns.length) log.warn(logFields({ op: "system_noise.patterns", outcome: "invalid", count: noise.invalidPatterns.length, note: "ignored invalid systemTurnPatterns entries" }));
@@ -1023,12 +1024,12 @@ export function registerRemoteMode(
     return undefined;
   });
 
-  api.on("before_prompt_build", (_event: unknown, hookCtx: { sessionKey?: string; sessionId?: string }) => { outside.turnStarts(provKey(hookCtx)); return undefined; });
+  api.on("before_prompt_build", (event: { prompt?: string } | undefined, hookCtx: { sessionKey?: string; sessionId?: string }) => { outside.turnStarts(provKey(hookCtx)); outside.told(provKey(hookCtx), event?.prompt); return undefined; });
   api.on("after_tool_call", (event: { toolName?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }, hookCtx: AgentHookCtx) => {
     try {
       const tool = effectiveToolName(event?.toolName, event?.params);
       identityProv.toolResult(provKey(hookCtx), tool, event?.result ?? event?.error ?? "");
-      outside.read(provKey(hookCtx), tool, event?.params, event?.result ?? event?.error ?? "", outsideRules);
+      outside.read(provKey(hookCtx), tool, event?.params, event?.result ?? event?.error ?? "", outsideRules, () => workspaceOf(helpers.resolveAgentId(undefined, hookCtx)));
       if (process.env["XANIMA_DEBUG_PROVENANCE"]) log.info(logFields({ op: "identity.taint", tool, session: provKey(hookCtx) }));
     } catch { /* observe only */ }
     return undefined;

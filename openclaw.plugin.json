@@ -640,6 +640,14 @@
         "default": [],
         "description": "More tools whose output is written by other people (a name, or a beginning with * after it). What the agent saves in a turn that read such words is marked as coming from a tool instead of as its own idea. Web and browser tools, connected MCP servers and shell commands with a web address count already; identityTrustedTools never do."
       },
+      "outsideCommands": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Commands that fetch what other people wrote without a web address in them: a program's name, or an address that is inside a script. Looked for as a whole word in the command and in the script files it runs."
+      },
       "closedVisit": {
         "type": "object",
         "additionalProperties": false,
