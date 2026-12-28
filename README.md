@@ -64,6 +64,10 @@ it, every `db.init` fails with "Could not locate the bindings file". Run it in
 whatever directory OpenClaw installed the package to, and re-run it after any
 `openclaw plugins update xanima`.
 
+Only a brain in the plugin itself (`brainMode: "local"`) needs that file. With a brain service
+(`brainMode: "remote"`) the plugin needs no native file and no rebuild, also not for eyes with
+`"keep": "here"`.
+
 ### From source (development)
 
 ```bash
@@ -486,7 +490,8 @@ start with, and what they cost.
   `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
   this, without a world or a glance model. Their model has to take pictures.
 - **A brain service without schema v38** can't keep what they see. `"keep": "here"` puts it
-  in a small file beside OpenClaw instead. Everything works except being woken by a sight.
+  in a small file beside OpenClaw instead. If that file can't be opened, they still see, and
+  forget it when OpenClaw stops. Everything works except being woken by a sight.
 - **Nobody who isn't there.** Small models read a name above a head well, and add people who
   aren't there. A world can say who can be in view (`who`) and who lives there (`names`). Then
   only somebody the model recognised by name counts. Words such as "pixelated" are left out.
