@@ -926,6 +926,11 @@
                         "type": "boolean",
                         "description": "Agents can make plans together: everyone who says yes is woken at the time, and they spend it together until they are done. Default: on with selfWake."
                       },
+                      "idleMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "With a body in a world: minutes of nothing going on before they think of the next thing, by day. 0 is never. Default 90."
+                      },
                       "talksPerHour": {
                         "type": "number",
                         "minimum": 0,

@@ -513,6 +513,8 @@ describe("spoken to face to face", () => {
     ["said with the line already", '"Hello."', 'say to Moss: "Hello."', null],
   ])("%s", (_n, words, what, out) => { expect(saidAloud(words, what ? { what } : undefined)).toBe(out); });
   it("wanting to hear about it is no part of the reason", () => {
+    expect(splitAct("DO: buy soup, because I'm hungry, then give Moss a bun, because they are too").act).toEqual({ what: "buy soup, then give Moss a bun", because: "I'm hungry" });
+    expect(splitAct("DO: fly the kite, because the wind is up, and then I want to find somebody").act).toEqual({ what: "fly the kite", because: "the wind is up, and then I want to find somebody" });
     expect(splitAct("DO: sit on the bench, because my feet hurt, then tell me").act).toEqual({ what: "sit on the bench, then tell me", because: "my feet hurt" });
   });
   it("the one in front of them hears it, and what they do goes on", async () => {

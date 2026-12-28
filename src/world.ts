@@ -163,6 +163,8 @@ export function splitSteps(what: string): { acts: string[]; tell: boolean } {
 }
 const GO_ON = /^(?:carry on|go on|keep going|continue|finish)\b/i;
 
+/** ", then make tea" after a reason. "And then I want to find somebody" is still the reason. */
+const AFTER = /\s*[,;]\s*(?:and\s+)?then\s+(?!(?:[Ii](?:'\w+)?|we|we'll|you|he|she|it|it's|they|they'll|the|a|an|my|our|his|her|their|there|this|that|these|those|maybe|perhaps|who|what|when|nobody|somebody|everyone|one|[A-Z][a-z]+)\b)(\S.*)$/;
 /** What an answer says, and what it does. Only the first DO: counts. */
 export function splitAct(text: string): { words: string; act?: Act } {
   const m = /^[ \t>*_`]*DO:[*_`]*[ \t]*/im.exec(text);
@@ -182,8 +184,9 @@ export function splitAct(text: string): { words: string; act?: Act } {
   const [first = "", ...others] = rest.split("\n");
   const { what, because } = aside(quoteWords(line(first.replace(/[*_`]+\s*$/, ""), 6000)), (said, back) => {
     const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said);
-    const asks = !!why && TELL.test(why[2]!); // "..., because I'm curious, then tell me": wanting to hear is no part of the reason
-    return { what: back(`${(why ? why[1]! : said).replace(/[.!\s]+$/, "")}${asks ? ", then tell me" : ""}`), because: why ? back(why[2]!.replace(TELL, "").trim()) : "" };
+    // "..., because I'm curious, then tell me" and "..., because I'm cold, then make tea": what comes after the reason is one more thing to do.
+    const more = why ? AFTER.exec(why[2]!) : null, reason = why && (more ? why[2]!.slice(0, more.index) : why[2]!), next = more?.[1]!.replace(/[\s,;:.-]*\bbecause\b.*$/i, "");
+    return { what: back(`${(why ? why[1]! : said).replace(/[.!\s]+$/, "")}${next ? `, then ${next}` : ""}`), because: reason ? back(reason.trim()) : "" };
   });
   const words = `${before.trim()}\n${more(others.join("\n")).trim()}`.trim();
   return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(because ? { because } : {}) } };
