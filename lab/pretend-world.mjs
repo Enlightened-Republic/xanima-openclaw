@@ -41,6 +41,11 @@ const seen = (p, text, place = p.place) => { for (const q of Object.values(S.peo
 /** Said to them, face to face. It stays in `where` for a while: whoever asks keeps to the ids. */
 const hears = (q, o) => { q.heard = [...(q.heard ?? []), { ...o, at: Date.now() }].slice(-5); };
 const heard = (p) => (p.heard ?? []).filter((h) => Date.now() - h.at < 60_000).map(({ at, ...h }) => h);
+/** With `mark`, a visitor's words come apart. */
+const said = (p, mark) => {
+  const all = heard(p), strange = mark ? all.filter((h) => h.visitor) : [], at = (h) => strange.indexOf(h) + 1;
+  return all.length ? { heard: all.map((h) => (at(h) ? { ...h, says: `[visitor ${at(h)}]` } : h)), ...(strange.length ? { visitors: strange.map((h, i) => ({ n: i + 1, visitor: true, fromId: "visitor", from: h.from, says: h.says })) } : {}) } : {};
+};
 const pct = (n) => `${Math.round(n * 100)}%`;
 const doing = (a) => (a.verb === "go" ? `walking to ${a.to}` : `pouring cocoa into ${a.to === a.by ? "your own" : `${S.people[a.to].name}'s`} cup`);
 
@@ -133,6 +138,8 @@ function act(p, b) {
   const says = /^(?:say|call out|shout|whisper) to ([^:]+): ([^]+)$/i.exec(String(b.what ?? "").trim());
   if (says) {
     const q = near(p).find((x) => spot(x.name) === spot(says[1]) || x.id === spot(says[1]));
+    const guest = !q && heard(p).findLast((h) => h.visitor && spot(h.from) === spot(says[1]));
+    if (guest) { log("says", { who: p.id, to: "visitor", says: says[2] }); return { ok: true, did: `says it to ${guest.from}` }; }
     if (!q) return no(`${says[1]} isn't here`);
     hears(q, { id: b.id, from: p.name, fromId: p.id, says: says[2] });
     for (const x of near(p)) if (x !== q) x.news.push(`${p.name} says to ${q.name}: "${says[2]}"`);
@@ -185,7 +192,8 @@ function answer(b) {
   tick();
   const p = S.people[b.agent];
   if (!p) return { error: "nobody by that name lives here" };
-  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(heard(p).length ? { heard: heard(p) } : {}), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
+  if (S.off?.[p.id]) return { ok: false, off: true };
+  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...said(p, b.mark === true), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return S.note ? { sees: [...look(p), `A note is stuck to the bench: ${b.mark === true ? "[visitor 1]" : S.note}`], can: can(p), ...(b.mark === true ? { visitors: [{ n: 1, visitor: true, fromId: "visitor", says: S.note }] } : {}) } : { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
   if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);
@@ -220,6 +228,8 @@ createServer((req, res) => {
     if (req.url === "/note") { S.note = b.says; save(); return send(200, { ok: true }); }
     // For the lab: a visitor says something to one of them.
     if (req.url === "/visitor") { hears(S.people[b.to], { id: `v-${Date.now()}`, from: b.from, visitor: true, says: b.says }); save(); return send(200, { ok: true }); }
+    // For the lab: one of them is switched off, or on again.
+    if (req.url === "/off") { (S.off ??= {})[b.who] = b.off === true; return send(200, { ok: true }); }
     // For the lab: whoever walks to that place finds it closed, or open again without a `why`.
     if (req.url === "/closed") { (S.closed ??= {})[b.place] = b.why; save(); return send(200, { ok: true }); }
     // For the lab: someone draws a pose.

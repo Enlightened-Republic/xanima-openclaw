@@ -55,6 +55,8 @@
 //   try    { agent, move: { name, steps } }      -> { ok, why? }                      nothing moves
 //   turn   { agent, turn, state }                -> anything                          "on" (still running), "ended", "cut"
 //
+// `{ ok: false, off: true }` to anything: this one has no body there for now. Nothing wakes a resident then, and nothing is logged.
+//
 // Every question has `mark: true`. A world where strangers can write may then send their words apart, as
 // "[visitor 1]" and `visitors: [{ n: 1, visitor: true, says }]` (world-words.ts). Words of others belong
 // between quotes in any text: what an agent saves after reading them is marked as not its own.
@@ -140,7 +142,7 @@ const TELL = /[\s,;.]*(?:,|;|\band\b)\s*(?:and\s+)?(?:then\s+)?(?:tell|wake)\s+m
 /** "go to the pond, then sit down, then tell me" is two things to do, and wanting to hear about it. Only "then" splits: "salt and pepper" is one thing. */
 export function splitSteps(what: string): { acts: string[]; tell: boolean } {
   return aside(quoteWords(what), (what, back) => {
-    const acts = what.replace(TELL, "").split(/\s*[,;]\s*(?:and\s+)?then\s+|\s+and\s+then\s+/i).map((a) => a.replace(/^[\s,;]+|[\s,;.!]+$/g, "")).filter(Boolean);
+    const acts = what.replace(TELL, "").split(/\s*[,;]\s*(?:and\s+)?then\s+|\s+and\s+then\s+|(?<=\uE001)[.\s]*then\s+/i).map((a) => a.replace(/^[\s,;]+|[\s,;.!]+$/g, "")).filter(Boolean);
     return { acts: acts.map(back), tell: TELL.test(what) };
   });
 }
@@ -223,6 +225,7 @@ export class World {
       const j = JSON.parse(text) as unknown;
       if (!j || typeof j !== "object") throw new Error("its answer is not an object");
       this.down = false;
+      if ((j as { off?: unknown }).off === true) return null; // whoever runs the world took this one out for now
       return opened(j as Record<string, unknown>);
     } catch (err) {
       // The address and the token stay out of the log.

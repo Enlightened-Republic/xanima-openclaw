@@ -24,7 +24,7 @@ export class Model {
   private kept: Spent;
   private fails = 0;
   private restUntil = 0;
-  constructor(private readonly o: ResidentsConfig["model"], dataDir: string, private readonly log: { warn: (m: string) => void }) {
+  constructor(private readonly o: ResidentsConfig["model"], dataDir: string, private readonly log: { warn: (m: string) => void; info?: (m: string) => void }) {
     mkdirSync(dataDir, { recursive: true });
     this.file = join(dataDir, "model-today.json");
     try { this.kept = { ...fresh(), ...(JSON.parse(readFileSync(this.file, "utf8")) as Partial<Spent>) }; } catch { this.kept = fresh(); }
@@ -40,9 +40,9 @@ export class Model {
     if (!this.left(who)) throw new NotNow("today's share of the model is used up");
     this.spent.calls[who] = (this.spent.calls[who] ?? 0) + 1;
     this.save();
-    const key = this.o.keyEnv ? process.env[this.o.keyEnv] : undefined;
+    const began = Date.now();
     try {
-      if (this.o.keyEnv && !key) throw new Error(`the variable ${this.o.keyEnv} is empty`);
+      const key = this.key();
       const r = await fetch(`${this.o.url}/chat/completions`, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify({ max_tokens: this.o.maxTokens, ...this.o.extra, model: this.o.name, messages, ...(tools.length ? { tools } : {}) }),
@@ -55,6 +55,7 @@ export class Model {
       s.in += j.usage?.prompt_tokens ?? 0; s.cached += j.usage?.prompt_tokens_details?.cached_tokens ?? 0; s.out += j.usage?.completion_tokens ?? 0;
       this.save();
       this.fails = 0;
+      this.log.info?.(`[xanima] ${JSON.stringify({ agentId: who, op: "residents.model", outcome: "ok", ms: Date.now() - began, in: j.usage?.prompt_tokens, cached: j.usage?.prompt_tokens_details?.cached_tokens, out: j.usage?.completion_tokens })}`);
       const calls = (Array.isArray(m.tool_calls) ? (m.tool_calls as Array<Partial<ToolCall>>) : []).flatMap((c): ToolCall[] => (typeof c?.id === "string" && typeof c.function?.name === "string" ? [{ id: c.id, type: "function", function: { name: c.function.name, arguments: String(c.function.arguments ?? "") } }] : []));
       return { text: typeof m.content === "string" ? m.content.trim() : "", calls };
     } catch (err) {
@@ -64,6 +65,14 @@ export class Model {
       this.log.warn(`[xanima] ${JSON.stringify({ op: "residents.model", outcome: "unreachable", error: why, restSeconds: rest / 1000 })}`);
       throw new NotNow(`the model could not be asked: ${why}`);
     }
+  }
+  private key(): string | undefined {
+    if (!this.o.keyFile && !this.o.keyEnv) return undefined;
+    let k = "";
+    if (this.o.keyFile) try { k = readFileSync(this.o.keyFile, "utf8").trim(); } catch { throw new Error("the file with its key can't be read"); }
+    else k = process.env[this.o.keyEnv!]?.trim() ?? "";
+    if (!/^[\x21-\x7e]+$/.test(k)) throw new Error("its key is empty or not plain text"); // a file in UTF-16 would go wrong later, and less clearly
+    return k;
   }
   private save(): void { writeFileSync(`${this.file}.new`, JSON.stringify(this.kept)); renameSync(`${this.file}.new`, this.file); }
 }

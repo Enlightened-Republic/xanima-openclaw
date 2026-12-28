@@ -21,6 +21,8 @@ export interface ResidentsConfig {
     name: string;
     /** The name of the variable that holds the key, never the key. */
     keyEnv?: string;
+    /** Or a file with nothing but the key in it. Read at every question, so a new key needs no restart. */
+    keyFile?: string;
     maxTokens: number;
     /** The most times a day one resident may ask the model, and all of them together. What is asked while they sleep counts too. */
     perResidentPerDay: number;
@@ -49,7 +51,7 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
   const path = (p: string) => { const h = p.replace(/^~(?=[\\/]|$)/, homedir()); return isAbsolute(h) ? h : resolve(base, h); };
   const link = (v: unknown, what: string) => { const s = need(v, what); if (!/^https?:\/\//.test(s)) throw new Error(`${what} has to start with http:// or https://`); return s.replace(/\/$/, ""); };
   const count = (v: unknown, or: number, what: string) => { if (v === undefined) return or; if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new Error(`${what} has to be a number`); return v; };
-  if (m["key"] !== undefined || w["token"] !== undefined) throw new Error("a key doesn't belong in this file. Use model.keyEnv, and world.tokenFile or world.tokenEnv");
+  if (m["key"] !== undefined || w["token"] !== undefined) throw new Error("a key doesn't belong in this file. Use model.keyEnv or model.keyFile, and world.tokenFile or world.tokenEnv");
   const residents = (Array.isArray(c["residents"]) ? c["residents"] : []).map((x: unknown, i): Resident => {
     const r = obj(x), id = need(r["id"], `residents[${i}].id`);
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error(`residents[${i}].id can only have small letters, digits, "-" and "_"`);
@@ -63,7 +65,7 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
     dataDir: path(need(c["dataDir"], "dataDir")),
     world: { url: link(w["url"], "world.url"), ...(tokenFile ? { tokenFile: path(tokenFile) } : {}), ...(tokenEnv ? { tokenEnv } : {}) },
     model: {
-      url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}),
+      url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}), ...(str(m["keyFile"]) ? { keyFile: path(str(m["keyFile"])) } : {}),
       maxTokens: count(m["maxTokens"], 500, "model.maxTokens"), perResidentPerDay: count(m["perResidentPerDay"], 150, "model.perResidentPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
     },
     residents,

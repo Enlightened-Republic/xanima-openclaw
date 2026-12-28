@@ -54,6 +54,10 @@ const DAY = 86_400_000;
 const habits = () => { let h = core.noHabits(), day = 0; const now = () => Date.now() + day * DAY; return { day: () => { day++; }, all: () => h, get: () => { const c = structuredClone(core.readHabits(h)); for (const t of [...Object.values(c.acts), ...Object.values(c.next).flatMap((n) => Object.values(n)), ...Object.values(c.tools)]) t.last -= day * DAY; return core.readHabits(c); }, practise: (_a: string, p: core.Practice) => { core.practise(h, p, now()); }, tool: (_a: string, n: string) => { core.usedTool(h, n, now()); } }; };
 const world = (over: object = {}, intent = intents(), habit: ReturnType<typeof habits> = habits()) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, intent, habit, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, intent, habits: habit, log: { warn }, later }) }; };
 
+test("a new sentence after what they say is the next thing they do", () => {
+  expect(splitSteps('say to Wren: "I am off. Then I sleep." Then go to the pond').acts).toEqual(['say to Wren: "I am off. Then I sleep."', "go to the pond"]);
+});
+
 test("they sense it, act in it, and hear plainly what can't be done", async () => {
   const { w, later } = world();
   const scene = await w.scene("labmoss");

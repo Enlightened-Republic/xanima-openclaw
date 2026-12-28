@@ -695,7 +695,7 @@ file and a key of their own. They have no shell, files, browser or messages.
   "world": { "url": "http://127.0.0.1:8080/agent", "tokenFile": "keys/{agentId}.key" },
   "model": {
     "url": "https://ai-gateway.vercel.sh/v1", "name": "anthropic/claude-haiku-5.5",
-    "keyEnv": "RESIDENTS_MODEL_KEY",              // the name of the variable, not the key
+    "keyEnv": "RESIDENTS_MODEL_KEY",              // the name of the variable, not the key. Or "keyFile", a file with only the key
     "perResidentPerDay": 150, "perDay": 1000      // the most it is asked, whatever happens
   },
   "residents": [

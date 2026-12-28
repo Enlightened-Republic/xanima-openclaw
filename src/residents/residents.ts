@@ -17,7 +17,7 @@ import type { ResidentsConfig } from "./config.js";
 import { Minds } from "./mind.js";
 import { Model } from "./model.js";
 
-const BORN = "resident:born", SLEEP_CHECK_MS = 60 * 60_000, STOP_WAIT_MS = 15_000;
+const BORN = "resident:born", SLEEP_CHECK_MS = 60 * 60_000, STOP_WAIT_MS = 15_000, AWAY_MS = 10_000;
 type Log = { info: (m: string) => void; warn: (m: string) => void };
 
 export class Residents {
@@ -28,6 +28,8 @@ export class Residents {
   private timer: NodeJS.Timeout | null = null;
   private sleeping: Promise<void> | null = null;
   private stopped = false;
+  /** Who isn't in the world right now, and when to look again. */
+  private readonly away = new Map<string, number>();
   private readonly cfg: core.BrainConfig;
 
   constructor(private readonly o: ResidentsConfig, private readonly log: Log) {
@@ -41,10 +43,10 @@ export class Residents {
       started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),
     });
     this.waker = new SelfWaker({
-      agents: () => ids, nameOf: (a) => o.residents.find((r) => r.id === a)?.name, isOn: (a) => !this.stopped && this.model.ready(a), log, world: this.world, runtime: () => this.minds,
+      agents: () => ids, nameOf: (a) => o.residents.find((r) => r.id === a)?.name, isOn: (a) => !this.stopped && Date.now() >= (this.away.get(a) ?? 0) && this.model.ready(a), log, world: this.world, runtime: () => this.minds,
       host: { id: `residents:${o.dataDir}`.slice(0, 200), run: randomUUID() }, pulseMs: o.pulseSeconds * 1000,
-      // Without a body in the world there is nothing to wake up to.
-      store: { ...store, claim: (a, busy, where) => (where.world ? store.claim(a, busy, where) : null) },
+      // Without a body in the world there is nothing to wake up to. Whoever runs it may have switched them off: look again in a moment.
+      store: { ...store, claim: (a, busy, where) => { if (where.world) return store.claim(a, busy, where); this.away.set(a, Date.now() + AWAY_MS); return null; } },
     });
   }
 
