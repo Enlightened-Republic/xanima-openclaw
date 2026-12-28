@@ -106,6 +106,41 @@ test("phones: three texts in a row wake once each time they look, the owner's is
   expect(h.warned.filter((w) => w.includes("contact"))).toEqual([]);
 });
 
+test.each<[string, string, string[]]>([
+  ["a title in front", "Captain Rowan", ["Rowan"]],
+  ["something behind, other capitals", "ROWAN (night shift)", ["Rowan"]],
+  ["an exact name goes before one inside a name", "Old Rowan", ["Old Rowan"]],
+  ["part of a word", "Rowanda", []],
+  ["someone who belongs to them", "Rowan's sister", []],
+  ["part of a longer name", "Rowan-Mae", []],
+  ["two agents fit", "Rowan and Fern", []],
+  ["it is an agent that is switched off", "Captain Fern", []],
+])("phones: whose phone it is when the name on it is longer: %s", async (_, who, expected) => {
+  const names = ["Rowan", "Fern", "Old Rowan"], all = ["labmoss", "labfern", "labreed"].map(id), named = Object.fromEntries(all.map((a, i) => [a, names[i]!]));
+  served.only = "POST"; served.body = { phones: [phone(who, line(T, 1, { from: "mayor" }))] };
+  const h = await host(all, ON({ alerts: [{ url: base, method: "POST" }] }), { names: named, selfWake: { agents: [all[0], all[2]] } });
+  await h.pulse(3);
+  expect(h.woke.map((w) => named[w.agent])).toEqual(expected);
+});
+
+test("phones: the owner's text doesn't wait for the rest after a wake, and one that comes during a turn wakes them right after it", async () => {
+  const a = id("labmoss"), h = await host([a], ON({ ownerName: "Sam", alerts: [{ url: base, method: "POST" }] }), { hold: true, selfWake: { dailyMax: 1, restMinutes: 600 } });
+  served.only = "POST"; served.body = { phones: [phone(a, line(T))] };
+  await h.pulse(2); expect(h.woke).toHaveLength(1); // uses up the day, and is still going on
+  served.body = { phones: [phone(a, line(T + 1000, 1, { chat: "aa00aa00aa", from: "mayor" }))] };
+  await h.pulse(3); expect(h.woke).toHaveLength(1);
+  await h.finish(); await h.pulse(2);
+  expect(h.woke).toHaveLength(2); expect(h.woke[1]!.message).toMatch(/Sam/);
+});
+
+test("phones: a new text is worth one try while they rest from a lost sign-in, and an old one isn't tried every minute", async () => {
+  const a = id("labmoss"), h = await host([a], ON({ alerts: [{ url: base, method: "POST" }] }), { fail: "Failed to authenticate: OAuth session expired and could not be refreshed" });
+  served.only = "POST"; served.body = { phones: [phone(a, line(T, 1, { from: "mayor" }))] };
+  await h.pulse(5); expect(h.woke).toHaveLength(1);
+  served.body = { phones: [phone(a, line(T + 1000, 2, { from: "mayor" }))] };
+  await h.pulse(5); expect(h.woke).toHaveLength(2);
+});
+
 test("phones: a group rings on several phones, and they answer one after the other even though each phone has its own mark for it", async () => {
   const all = ["labmoss", "labfern"].map(id), h = await host(all, ON({ alerts: [{ url: base, method: "POST" }] }), { hold: true });
   served.only = "POST"; served.body = { phones: all.map((a, i) => phone(a, line(T, 1, { chat: `mark${i}`, group: true }))) };

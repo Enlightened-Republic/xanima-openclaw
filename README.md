@@ -337,7 +337,8 @@ someone reaching out wakes them as well, like a phone that buzzes:
 - `alerts` also understands a phone service that lists phones:
   `{ "phones": [{ "who": "Moss", "chats": [{ "chat": "9f3c", "group": false, "from": "citizen", "unread": 2, "n": 1798300000000 }] }] }`.
   `n` only has to go up, so a time will do. `mayor` counts as the owner. One key may
-  cover every phone there: entries for anyone who is not switched on here are dropped,
+  cover every phone there. `who` is the agent's id or name, and may have more around it
+  ("Captain Moss") as long as only one agent fits. Entries for anyone who is not switched on here are dropped,
   and nothing about them is kept or logged. A chat's mark differs from phone to phone,
   so all groups of one service take turns as if they were one.
 - `feeds` are public pages with `{ "posts": [{ "author", "at", "body", "replies" }] }`.

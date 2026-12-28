@@ -126,7 +126,7 @@ const STOP_REST_MS = 60_000;
  * The model provider no longer knows us: a sign-in that ran out, or could not be renewed. Every turn fails until
  * someone signs in again, which says nothing about the agent, so it never counts towards stopping them for good.
  * They are left alone longer each time instead, because a try still counts for the day, and any turn of theirs
- * that works ends that at once.
+ * that works ends that at once. Someone new reaching out is worth one try in between.
  */
 const SIGNED_OUT = /not logged in\b.*\/login|failed to authenticate: oauth|oauth token refresh failed/i;
 const SIGNED_OUT_REST_MS = 15 * 60_000;
@@ -212,7 +212,11 @@ export class SelfWaker {
         this.warnedNoRuntime = true;
         return;
       }
-      for (const a of (await this.o.contact?.check()) ?? []) this.called.add(a);
+      for (const a of (await this.o.contact?.check()) ?? []) {
+        this.called.add(a);
+        const out = this.signedOut.get(a);
+        if (out) out.until = 0; // something new is worth one try: the sign-in may be back
+      }
       const turns = on.map((_, i) => on[(this.next + i) % on.length]!);
       let woken = 0;
       const reached = new Set<string>();
