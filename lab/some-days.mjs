@@ -7,6 +7,10 @@
 //        [--days 2] [--max-cost 0.25] [--max-calls 400] [--openclaw <openclaw.mjs>] [--painter <playwright>]
 //        [--model-key-env NAME] [--service <xanima-server's cli.js>] [--step 15]
 //
+// With --pretend no model is asked and nobody pays: nine of them live there, with answers off a list. --trouble goes with it:
+// the model fails, refuses and hangs, and the gateway, the brain service and the village are killed in the middle of things
+// and come back. At the end it says what held: `node lab/some-days.mjs --pretend --trouble --days 3 --service <cli.js> --out <folder>`
+//
 // While somebody thinks, time is real. When everybody is done it jumps ahead (lab/skip-clock.mjs), so a day takes
 // minutes. Their needs, rests and daily limits are the ordinary ones. Nothing here tells them what to do: they get
 // three lines about who they are. The folder gets what they did and said, what woke them, what they saw, and their brains.
@@ -20,15 +24,16 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url)), REPO = resolve(HERE, "..");
 const flag = (n, d) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
 const URL_ = flag("--model-url")?.replace(/\/$/, ""), MODEL = flag("--model"), GLANCE = flag("--glance-model"), OUT = flag("--out"), SERVICE = flag("--service");
-const DAYS = Number(flag("--days", "2")), MAX_COST = Number(flag("--max-cost", "0.25")), MAX_CALLS = Number(flag("--max-calls", "400")), STEP = Number(flag("--step", "15"));
+const DAYS = Number(flag("--days", "2")), MAX_COST = Number(flag("--max-cost", "0.25")), MAX_CALLS = Number(flag("--max-calls", process.argv.includes("--pretend") ? "100000" : "400")), STEP = Number(flag("--step", "15"));
 const OPENCLAW = resolve(flag("--openclaw", join(REPO, "node_modules", "openclaw", "openclaw.mjs"))), PAINTER = flag("--painter");
-if (!URL_ || !MODEL || !OUT) { console.error("Usage: see the top of lab/some-days.mjs"); process.exit(2); }
+const PRETEND = process.argv.includes("--pretend"), TROUBLE = process.argv.includes("--trouble");
+if ((!PRETEND && (!URL_ || !MODEL)) || !OUT || (TROUBLE && !SERVICE)) { console.error("Usage: see the top of lab/some-days.mjs"); process.exit(2); }
 if ((process.env.HTTPS_PROXY || process.env.https_proxy) && process.env.NODE_USE_ENV_PROXY !== "1") {
   const local = [process.env.NO_PROXY ?? process.env.no_proxy, "127.0.0.1", "localhost"].filter(Boolean).join(",");
   process.exit(spawnSync(process.execPath, process.argv.slice(1), { stdio: "inherit", env: { ...process.env, NODE_USE_ENV_PROXY: "1", NO_PROXY: local, no_proxy: local } }).status ?? 1);
 }
 const KEY = process.env[flag("--model-key-env", "XANIMA_TRY_MODEL_KEY")];
-const PEOPLE = {
+const PEOPLE = PRETEND ? Object.fromEntries(["Ash", "Birch", "Clover", "Dill", "Elder", "Fern", "Gorse", "Hazel", "Ivy"].map((name, i) => [name.toLowerCase(), { name, coat: "#3d6b8e", hair: "#1d1d22", traits: [["social", "restless"], ["curious", "loner"], []][i % 3], soul: "You live here.\n" }])) : {
   juniper: { name: "Juniper", coat: "#d9a514", hair: "#5b3420", traits: ["social", "restless"], soul: "Warm and a little loud. Bad at sitting still. You moved into this village yesterday and know nobody yet.\n" },
   basil: { name: "Basil", coat: "#3d6b8e", hair: "#1d1d22", traits: ["curious", "loner"], soul: "Quiet, dry humour, notices small things. You moved into this village yesterday and know nobody yet.\n" },
 };
@@ -46,10 +51,39 @@ jump(0);
 
 // ─── the models, through here: the key stays here, and what it costs is counted ───
 const m = { calls: 0, glances: 0, open: 0, last: Date.now(), cost: 0, in: 0, cached: 0, out: 0, bad: 0, full: false, by: {} };
+/** What a pretend one answers. It speaks when spoken to, does what the place has, and lets some things pass. */
+let said_ = 0; const pick = (x) => x[Math.floor(Math.random() * x.length)];
+function pretend(text) {
+  const last = text.slice(-6000), near = [...last.matchAll(/^(?:- )?([A-Z][a-z]+) is here/gm)].map((x) => x[1]), talk = () => `Number ${++said_} is what I wanted to tell you.`;
+  if (/says to you: "/.test(last) && Math.random() < 0.75) return `"${talk()}"${Math.random() < 0.3 ? "\nDO: sit on the bench, because it's nice here" : ""}`;
+  if (Math.random() < 0.15) return "I'll let it pass.";
+  if (near.length && Math.random() < 0.5) return `There they are.\nDO: say to ${pick(near)}: "${talk()}"`;
+  return `Off I go.\nDO: ${pick(["go to the bakery, then buy a bun", "go to the hill, then fly the old kite", "go to the pond, then feed the ducks", "go to the workshop, then paint a picture of the pond", "go to the square, then read the notice board", "go home, then make tea"])}, because I feel like it`;
+}
+const trouble = { failed: 0, refused: 0, hung: 0, gateway: 0, service: 0, village: 0 };
+async function answerPretend(b, r, who) {
+  m.calls++; m.open++;
+  try {
+    const flat = b.messages.map((x) => (typeof x.content === "string" ? x.content : (x.content ?? []).map((p) => p.text ?? "").join("\n"))), dice = TROUBLE ? Math.random() : 1;
+    await sleep(100 + Math.random() * 500);
+    if (dice < 0.05) { trouble.failed++; return void r.writeHead(500).end('{"error":{"message":"pretend trouble"}}'); }
+    if (dice < 0.08) { trouble.refused++; return void r.writeHead(429).end('{"error":{"message":"pretend: too many"}}'); }
+    if (dice < 0.1) { trouble.hung++; await sleep(8000); return void r.destroy(); }
+    const words = pretend(flat.join("\n")), use = { prompt_tokens: Math.round(flat.join("").length / 4), completion_tokens: 20, total_tokens: 0 };
+    m.in += use.prompt_tokens; m.by[who] = (m.by[who] ?? 0) + 1;
+    appendFileSync(said, `${JSON.stringify({ at: now(), who, words, heard: [...flat.join("\n").matchAll(/Number (\d+) is what I/g)].map((x) => Number(x[1])) })}\n`);
+    const one = { id: "x", created: 1, model: who };
+    if (!b.stream) return void r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...one, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: words }, finish_reason: "stop" }], usage: use }));
+    r.writeHead(200, { "content-type": "text/event-stream" });
+    for (const d of [{ choices: [{ index: 0, delta: { role: "assistant", content: words }, finish_reason: null }] }, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }, { choices: [], usage: use }]) r.write(`data: ${JSON.stringify({ ...one, object: "chat.completion.chunk", ...d })}\n\n`);
+    r.end("data: [DONE]\n\n");
+  } finally { m.open--; m.last = Date.now(); }
+}
 const mind = createServer((q, r) => void (async () => {
   const all = []; for await (const c of q) all.push(c);
   const b = JSON.parse(Buffer.concat(all).toString("utf8") || "{}"), glance = b.model === "glance", who = glance ? "glance" : b.model;
   if (!b.messages) return void r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data: [] }));
+  if (PRETEND) return answerPretend(b, r, who);
   if (m.cost >= MAX_COST || m.calls >= MAX_CALLS) { m.full = true; return void r.writeHead(429, { "content-type": "application/json" }).end("{\"error\":{\"message\":\"the lab's limit\"}}"); }
   glance ? m.glances++ : (m.calls++, m.open++);
   try {
@@ -108,13 +142,26 @@ let g;
 try {
   const ALL = { SKIP_CLOCK_ALL: "1" }, serve = async () => { const s = start([SERVICE, "serve", "--root", join(root, "service"), "--port", String(sp), "--tailnet-ip", "none"], ALL); await sleep(3000); return s; };
   let service = SERVICE ? await serve() : null;
-  start([join(HERE, "pretend-village.mjs")], { PORT: String(wp), LOG: worldLog, ...ALL, PEOPLE: JSON.stringify(PEOPLE), ...(PAINTER ? { PAINTER } : {}) });
-  g = start([OPENCLAW, "--profile", "days", "gateway", "--port", String(gw)]);
-  if (!(await until(90, () => g.exitCode !== null || /"op":"gateway_start","outcome":"ready"/.test(g.out))) || g.exitCode !== null) throw new Error(`OpenClaw did not start:\n${g.out.slice(-3000)}`);
+  const settle = () => start([join(HERE, "pretend-village.mjs")], { PORT: String(wp), LOG: worldLog, ...ALL, PEOPLE: JSON.stringify(PEOPLE), ...(PAINTER ? { PAINTER } : {}) });
+  let village = settle();
+  const open = () => start([OPENCLAW, "--profile", "days", "gateway", "--port", String(gw)]), ready = () => until(90, () => g.exitCode !== null || /"op":"gateway_start","outcome":"ready"/.test(g.out));
+  g = open();
+  if (!(await ready()) || g.exitCode !== null) throw new Error(`OpenClaw did not start:\n${g.out.slice(-3000)}`);
   console.log(`${version}. ${IDS.join(" and ")} live in the village for ${DAYS} days.`);
   const day = (d) => first.getTime() + d * 86_400_000, calm = async (ms) => { while (!m.full && (m.open > 0 || Date.now() - m.last < ms)) await sleep(200); };
+  // One of the three dies, always in the middle of somebody's turn when there is one, and is back some seconds later.
+  let next = 25, turn_ = 0;
+  const strike = async () => {
+    if (!TROUBLE || m.calls < next) return;
+    next = m.calls + 25; await until(20, () => m.open > 0);
+    const what = ["gateway", "service", "village"][turn_++ % 3]; trouble[what]++;
+    const dead = { gateway: g, service, village }[what]; dead.kill("SIGKILL"); await until(10, () => dead.exitCode !== null || dead.signalCode);
+    if (what === "gateway") { globalThis.labLogs = (globalThis.labLogs ?? "") + g.out; g = open(); if (!(await ready()) || g.exitCode !== null) throw new Error(`OpenClaw did not come back:\n${g.out.slice(-3000)}`); }
+    else { await sleep(6000); if (what === "service") service = await serve(); else village = settle(); }
+    m.open = 0; m.last = Date.now();
+  };
   for (let d = 0; d < DAYS && !m.full; d++) {
-    while (!m.full && now() < day(d) + 15.5 * 3600_000 && g.exitCode === null) { m.last = Math.max(m.last, Date.now() - 500); await calm(4000); jump(STEP * 60_000); }
+    while (!m.full && now() < day(d) + 15.5 * 3600_000 && g.exitCode === null) { m.last = Math.max(m.last, Date.now() - 500); await strike(); await calm(4000); jump(STEP * 60_000); }
     console.log(`day ${d + 1} is over: ${m.calls} calls, ${m.glances} glances, $${m.cost.toFixed(4)}`);
     if (d === DAYS - 1 || m.full) break;
     jump(day(d) + 20.5 * 3600_000 - now()); // half past three at night: they sleep, as they do on a brain service
@@ -129,9 +176,34 @@ try {
 } finally {
   for (const p of kids) if (p.exitCode === null) p.kill("SIGTERM");
   await sleep(1500); stop(); mind.close(); mind.closeAllConnections(); await sleep(800);
-  writeFileSync(join(OUT, "gateway.log"), g?.out ?? "");
+  writeFileSync(join(OUT, "gateway.log"), (globalThis.labLogs ?? "") + (g?.out ?? ""));
   if (existsSync(brains)) cpSync(brains, join(OUT, "brains"), { recursive: true });
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }
 writeFileSync(join(OUT, "sum.json"), JSON.stringify(m, null, 1));
 console.log(`${m.calls} calls (${m.bad} failed), ${m.glances} glances, $${m.cost.toFixed(4)}, ${m.in} tokens in (${m.cached} cached), ${m.out} out${m.full ? ". It ended at the lab's limit" : ""}.`);
+
+if (PRETEND) {
+  const { default: Database } = await import("better-sqlite3"), lines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)), world = lines(worldLog), turns = lines(said);
+  let bad = 0; const check = (name, ok, detail = "") => { if (!ok) bad++; console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` (${detail})` : ""}`); };
+  console.log(JSON.stringify(trouble));
+  const acts = (a, d) => world.filter((e) => e.who === a && /does|goes|says/.test(e.kind) && e.at >= first.getTime() + d * 86_400_000 && e.at < first.getTime() + (d + 1) * 86_400_000).length;
+  const few = IDS.flatMap((a) => Array.from({ length: DAYS }, (_, d) => [a, d + 1, acts(a, d)])).filter((x) => x[2] < 3);
+  check("everybody does things every day", !few.length, few.map(([a, d, n]) => `${a} did ${n} on day ${d}`).join(", ") || `${world.filter((e) => /does|goes|says/.test(e.kind)).length} things`);
+  // Said in the last minutes of a village that was killed is lost with it, so then a few may be missing.
+  const spoke = world.filter((e) => e.kind === "says"), got = new Set(turns.flatMap((t) => t.heard.map((n) => `${t.who}:${n}`))), lost = spoke.filter((e) => !got.has(`${e.to}:${/\d+/.exec(e.says)?.[0]}`));
+  check("what is said to somebody reaches them", lost.length <= spoke.length * (TROUBLE ? 0.1 : 0.02), `${spoke.length - lost.length} of ${spoke.length}`);
+  const twice = spoke.length - new Set(spoke.map((e) => e.says)).size; check("nobody says the same thing twice", !twice, `${twice}`);
+  let wakes = 0; const wrong = [];
+  for (const a of IDS) {
+    const db = new Database(join(OUT, "brains", a, "brain.db"), { readonly: true }), one = (q) => Object.values(db.prepare(q).get() ?? {})[0];
+    wakes += one("SELECT COUNT(*) FROM inner_wakes");
+    if (db.pragma("quick_check", { simple: true }) !== "ok") wrong.push(`${a}: damaged`);
+    if (one("SELECT paused_at FROM inner_wake_state")) wrong.push(`${a}: paused, ${one("SELECT paused_reason FROM inner_wake_state")}`);
+    const again = one(`SELECT COUNT(*) FROM (SELECT key FROM inner_wakes WHERE key LIKE 'world-done:%' AND status IN ('acted', 'passed') GROUP BY key HAVING COUNT(*) > 1)`); if (again) wrong.push(`${a}: told ${again} things twice`);
+    db.close();
+  }
+  check("every brain is whole, and nobody was switched off by the trouble", !wrong.length, wrong.join("; ") || `${wakes} wakes`);
+  check("OpenClaw kept running", !/uncaught|unhandled|heap out of memory/i.test(readFileSync(join(OUT, "gateway.log"), "utf8")));
+  process.exit(bad ? 1 : 0);
+}

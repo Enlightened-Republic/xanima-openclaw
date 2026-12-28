@@ -78,7 +78,7 @@ function act(p, b) {
   if (says) {
     const q = near(p).find((x) => plain(says[1]).split(" ").includes(plain(x.name)));
     if (!q) return no(`${says[1]} isn't here`);
-    q.heard = [...q.heard, { id: b.id, from: p.name, fromId: p.id, says: says[2], at: Date.now() }].slice(-5);
+    q.heard = [...q.heard, { id: `said-${++sayings}`, from: p.name, fromId: p.id, says: says[2], at: Date.now() }].slice(-5);
     (p.knows ??= []).includes(q.id) || p.knows.push(q.id);
     log("says", { who: p.id, to: q.id, place: p.place, says: says[2], because: b.because });
     return { ok: true, did: `You say it to ${q.name}.` };
@@ -122,6 +122,7 @@ function act(p, b) {
 // ─── what is in front of them, drawn ───
 const painter = process.env.PAINTER ? await (async () => { const { chromium } = createRequire(import.meta.url)(process.env.PAINTER), page = await (await chromium.launch()).newPage({ viewport: { width: 512, height: 384 } }); return page; })() : null;
 const shots = new Map();
+let sayings = 0; // begins at 1 again with the village, as a town's own numbers can
 let shot = 0, queue = Promise.resolve();
 const figure = (q, x, y = 330) => `<g transform="translate(${x} ${y})">${/sitting|lying/.test(q.doing) ? '<g transform="translate(0 22)">' : "<g>"}<rect x="-13" y="-46" width="10" height="46" fill="#2b3350"/><rect x="3" y="-46" width="10" height="46" fill="#2b3350"/><path d="M-20 -46 L-15 -104 H15 L20 -46Z" fill="${q.coat}"/><circle cy="-122" r="17" fill="#e8bd98"/><path d="M-18 -122 a18 19 0 0 1 36 0 q-18 -14 -36 0" fill="${q.hair}"/><circle cx="-6" cy="-120" r="2"/><circle cx="6" cy="-120" r="2"/>${/kite/.test(q.doing) ? '<path d="M15 -90 L70 -210" stroke="#333"/><path d="M70 -240 L88 -212 L70 -184 L52 -212Z" fill="#d33"/>' : ""}${/guitar/.test(q.doing) ? '<ellipse cx="4" cy="-68" rx="18" ry="13" fill="#a5642a"/><rect x="16" y="-86" width="36" height="6" fill="#5d3413" transform="rotate(-25 16 -80)"/>' : ""}</g><text y="-150" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="700" fill="#fff" stroke="#000" stroke-width="3" paint-order="stroke">${q.name}</text></g>`;
 function scene(p) {
