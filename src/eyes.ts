@@ -29,7 +29,7 @@
 // `ok: false` means there is nothing to see now, asleep for example. What stands on a sign was
 // written by somebody: it reaches an agent as something they saw, never as an instruction.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -72,8 +72,13 @@ export interface EyesOptions {
   /** They saw something: ask the brain whether it wakes them. */
   nudge: (agentId: string) => void;
   log: Log;
+  /** Where the count of glances is kept, so that a restart doesn't begin the day anew. Without it, only in memory. */
+  counts?: string;
   now?: () => number;
 }
+/** What is kept beside OpenClaw. */
+export const eyesFolder = (): string => join(process.env["OPENCLAW_STATE_DIR"] || join(homedir(), ".openclaw"), "xanima-eyes");
+const fileOf = (a: string): string => a.replace(/[^a-z0-9_-]/gi, "_");
 /** Node's own SQLite, spoken to as better-sqlite3 is. That one needs a native file, which `openclaw plugins install` does not bring. */
 function openBook(file: string): Parameters<typeof core.sightBook>[0] {
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite"), db = new DatabaseSync(file);
@@ -89,7 +94,7 @@ export function sightsHere(dir: string, log?: Pick<Log, "warn">): SightStore {
   const books = new Map<string, ReturnType<typeof core.sightBook>>(), loose = new Set<string>();
   const book = (a: string) => {
     let b = books.get(a);
-    if (!b) { mkdirSync(dir, { recursive: true }); books.set(a, (b = core.sightBook(openBook(join(dir, `${a.replace(/[^a-z0-9_-]/gi, "_")}.db`))))); }
+    if (!b) { mkdirSync(dir, { recursive: true }); books.set(a, (b = core.sightBook(openBook(join(dir, `${fileOf(a)}.db`))))); }
     return b;
   };
   const use = <T>(a: string, f: (b: ReturnType<typeof core.sightBook>) => T): T => {
@@ -180,9 +185,33 @@ export class Eyes {
   get on(): boolean { return this.config() !== null; }
   private glance(): EyesConfig["glance"] | null { const g = this.config()?.glance; return g && typeof g.url === "string" && /^https?:\/\//.test(g.url) && typeof g.model === "string" ? g : null; }
   private here: SightStore | null = null;
-  private get store(): SightStore { return this.config()?.keep === "here" ? (this.here ??= sightsHere(join(process.env["OPENCLAW_STATE_DIR"] || join(homedir(), ".openclaw"), "xanima-eyes"), this.o.log)) : this.o.store; }
+  private get store(): SightStore { return this.config()?.keep === "here" ? (this.here ??= sightsHere(eyesFolder(), this.o.log)) : this.o.store; }
   private now(): number { return this.o.now?.() ?? Date.now(); }
-  private eye(a: string): Eye { let e = shared().of.get(a); if (!e) shared().of.set(a, (e = { busy: false, glancing: false, closedUntil: 0, frames: [], glances: [], turns: [], leftAt: 0, owed: 0, told: new Map(), seen: [], inTurn: new Map(), knows: new Map(), met: new Map(), came: new Set(), news: false, failed: 0 })); return e; }
+  private eye(a: string): Eye { let e = shared().of.get(a); if (!e) shared().of.set(a, (e = { ...this.counted(a), busy: false, glancing: false, closedUntil: 0, frames: [], owed: 0, told: new Map(), seen: [], inTurn: new Map(), knows: new Map(), met: new Map(), came: new Set(), news: false, failed: 0 })); return e; }
+
+  private counted(a: string): Pick<Eye, "glances" | "turns" | "left" | "leftAt"> {
+    const none = { glances: [], turns: [], leftAt: 0 };
+    if (!this.o.counts) return none;
+    try {
+      const j = JSON.parse(readFileSync(join(this.o.counts, `${fileOf(a)}.glances.json`), "utf8")) as Record<string, unknown>, now = this.now();
+      const times = (v: unknown): number[] => (Array.isArray(v) ? v.filter((t): t is number => typeof t === "number" && t <= now && now - t < DAY_MS) : []);
+      return { glances: times(j["glances"]), turns: times(j["turns"]), ...(typeof j["left"] === "number" && typeof j["leftAt"] === "number" && j["leftAt"] <= now ? { left: Math.max(0, j["left"]), leftAt: j["leftAt"] } : { leftAt: 0 }) };
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code !== "ENOENT") this.uncounted(a, err);
+      return none;
+    }
+  }
+  private count(a: string, e: Eye): void {
+    if (!this.o.counts) return;
+    const file = join(this.o.counts, `${fileOf(a)}.glances.json`);
+    try { mkdirSync(this.o.counts, { recursive: true }); writeFileSync(`${file}.new`, JSON.stringify({ glances: e.glances, turns: e.turns, left: e.left, leftAt: e.leftAt }), { mode: 0o600 }); renameSync(`${file}.new`, file); } catch (err) { this.uncounted(a, err); }
+  }
+  private readonly noCount = new Set<string>();
+  private uncounted(a: string, err: unknown): void {
+    if (this.noCount.has(a)) return;
+    this.noCount.add(a);
+    this.o.log.warn(`[xanima] ${JSON.stringify({ agentId: a, op: "self_wake.eyes.count", outcome: "error", error: String(err instanceof Error ? err.message : err).slice(0, 200), note: "the glances of the day may be counted from 0 after a restart" })}`);
+  }
 
   /** Whoever opens them last has them: a restarted plugin takes over from the one before. */
   open(): void { const s = shared(); if (s.timer) clearInterval(s.timer); s.owner = this; s.timer = setInterval(() => { for (const a of this.o.agents()) void this.tick(a); }, TICK_MS); s.timer.unref?.(); }
@@ -251,7 +280,7 @@ export class Eyes {
         if (Number.isFinite(day) && !again && !busy && !e.news && (ago < (plenty ? AGAIN_MS : AGAIN_SPARSE_MS) || (!plenty && (await this.words(agentId))))) return; // they know what is there
         if (Number.isFinite(day)) e.left = left - 1;
       } else { e.turns.push(this.now()); e.owed = 0; }
-      e.glances.push(this.now()); e.glancing = true; e.news = false;
+      e.glances.push(this.now()); this.count(agentId, e); e.glancing = true; e.news = false;
       e.looking = this.look(agentId, e, [...e.frames], s, g, e.front!).finally(() => { e.glancing = false; });
     } catch (err) { e.closedUntil = this.now() + CLOSED_MS; this.warn(e, agentId, err); } finally { e.busy = false; }
   }
