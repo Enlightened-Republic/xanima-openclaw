@@ -10,10 +10,11 @@ import jpeg from "jpeg-js";
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as core from "xanima-core";
+import * as zlib from "node:zlib";
 import plugin from "../src/index.js";
 import { Eyes, enlarge, greyOf, pictureType, sightsHere, type SightStore } from "../src/eyes.js";
 import { plain, things } from "../src/glance-words.js";
-import { bodyOf, eyesFor, makeWindow, spotFor, townFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
+import { bodyOf, eyesFor, makeWindow, quietPack, spotFor, townFor, turnBy, whoIn } from "../worlds/ether-hollow-window.mjs";
 import { remoteWakeStore } from "../src/self-wake.js";
 import { makeMockApi } from "./mock-api.js";
 
@@ -299,7 +300,7 @@ describe("what a small model says, as they would have seen it", () => {
 
 describe("the window on the town as it is now", () => {
   it("says who can be in view, better one too many", () => {
-    const crew = { cade: { x: 0, z: 0 }, wren: { x: 0, z: -30 }, mila: { x: 0, z: 40 }, gano: { x: 3, z: 3 }, gion: { x: 0, z: -90 }, tripp: {} };
+    const crew = { cade: { x: 0, z: 0 }, wren: { x: 0, z: -25 }, mila: { x: 0, z: 20 }, gano: { x: 3, z: 3 }, gion: { x: 0, z: -37 }, tripp: {} };
     expect(whoIn({ crew }, "cade", { x: 0, z: 0 }, 0)).toEqual({ who: ["Wren", "Gano"], names: ["Cade", "Wren", "Mila", "Gano", "Gion", "Tripp"] });
     expect(whoIn({ crew }, "cade", { x: 0, z: 0 }, 180).who).toEqual(["Mila", "Gano"]); expect(whoIn(null, "cade", { x: 0, z: 0 }, 0)).toEqual({ who: [], names: [] });
   });
@@ -338,6 +339,20 @@ describe("the window on the town as it is now", () => {
     const crew = { cade: { x: 1 }, wren: { x: 2, z: 3, activity: "looking around", since: "s" }, moss: { x: 4, activity: "asleep in the loft" }, neva: { x: 5, activity: "Painting a sign" }, gion: { x: 6 } };
     expect(townFor({ v: 1, crew }, "cade")).toEqual({ v: 1, crew: { wren: { x: 2, z: 3, activity: "on the way, working: looking around", since: "s" }, moss: crew.moss, neva: crew.neva, gion: { x: 6, activity: "on the way, working: " } } });
     expect(townFor(null, "cade")).toBe(null); expect(crew.wren.activity).toBe("looking around");
+  });
+
+  it("words that nobody said are taken from over people's heads", () => {
+    const num = (n: number) => { const b = Buffer.alloc(8); b.writeDoubleLE(n); return b; }, script = (...n: number[]) => Buffer.concat([Buffer.alloc(3000, "say "), ...n.map(num), Buffer.from("end")]);
+    const packed = (name: string, body: Buffer) => {
+      const file = Buffer.concat([Buffer.from("GDSC"), Buffer.alloc(8), zlib.zstdCompressSync(body, { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }), Buffer.alloc(40)]);
+      const head = Buffer.alloc(100), n = Buffer.alloc(24), e = Buffer.alloc(36), size = Buffer.alloc(4);
+      head.write("GDPC"); head.writeUInt32LE(2, 4); head.writeBigUInt64LE(164n, 24); head.writeUInt32LE(1, 96); size.writeUInt32LE(24); n.write(name); e.writeBigUInt64LE(BigInt(file.length - 40), 8);
+      return Buffer.concat([head, size, n, e, file]);
+    };
+    const name = "res://gion/pawn.gdc", pack = packed(name, script(1.7, 0.42)), before = Buffer.from(pack), out = quietPack(pack)!;
+    expect(pack.equals(before)).toBe(true); expect(out.length).toBe(pack.length);
+    expect(zlib.zstdDecompressSync(out.subarray(176, 164 + Number(out.readBigUInt64LE(136)))).equals(script(1.7, 100_000))).toBe(true);
+    for (const odd of [packed(name, script(1.7)), packed(name, script(0.42, 0.42)), packed("res://gion/other.gdc", script(0.42)), Buffer.from("<html>"), Buffer.alloc(0)]) expect(quietPack(odd)).toBe(null);
   });
 
   /** A page as the town's: it follows, turns, and says where it stands. It can freeze, and turn less than asked. */
