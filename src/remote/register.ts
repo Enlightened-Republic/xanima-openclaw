@@ -509,6 +509,9 @@ export function registerRemoteMode(
           // 0.7: continuity tools (brain_now, brain_plan, …) carry the conversation they belong to; the service keys
           // the current task by it. Older services ignore the argument.
           if (CONTINUITY_NAMES.has(name) && args["session_key"] === undefined && provKey(toolContext)) args["session_key"] = provKey(toolContext).slice(0, 200);
+          // The service may have self-waking on for more agents than are switched on here. A note nobody would act on is refused, not kept.
+          if (name === "brain_inner" && args["action"] === "wake_me" && !core.selfWakeOn({ innerLife: helpers.liveInner() } as Partial<core.BrainConfig>, who.agentId))
+            return brainToolResult("Error: waking up by yourself isn't switched on for you yet, so nothing would come of this note. Nothing was kept.", { isError: true });
           const r = await call(who.agentId, `tool.${name}`, name, args);
           if (r && !r.isError && name === IDENTITY_TOOL && identityCfg.identityMirror === true && ["add", "change", "remove"].includes(String(args["action"]))) {
             void mirrorIdentity(who.agentId, removedFieldOf(args));

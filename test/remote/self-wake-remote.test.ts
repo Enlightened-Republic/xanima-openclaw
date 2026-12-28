@@ -42,6 +42,16 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
     expect(woke).toEqual([]);
   });
 
+  test("a note to wake up is refused for somebody who isn't switched on here, though the service would keep it", async () => {
+    const m = await host({ selfWake: { enabled: true, pulseSeconds: 60, agents: ["labmoss"] } });
+    const ask = async (agentId: string) => (m.rec.tools.map((t: (c: unknown) => { name: string; execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }>; isError?: boolean }> }) => t({ agentId })).find((t: { name: string }) => t.name === "brain_inner")!).execute("1", { action: "wake_me", what: "water the fern", hours: 5 });
+    const notes = (a: string) => { const db = new Database(join(svc.root, "brains", a, "brain.db"), { readonly: true }); try { return (db.prepare("SELECT COUNT(*) AS n FROM inner_wake_notes").get() as { n: number }).n; } finally { db.close(); } };
+    const no = await ask("labfern"); expect(no.content[0]!.text).toContain("isn't switched on for you yet"); expect(notes("labfern")).toBe(0);
+    expect((await ask("labmoss")).content[0]!.text).not.toContain("Error"); expect(notes("labmoss")).toBe(1);
+    const db = new Database(join(svc.root, "brains", "labmoss", "brain.db")); db.prepare("DELETE FROM inner_wake_notes").run(); db.close();
+    await m.fire("gateway_stop", {}, {});
+  });
+
   test("a text reaches the right brain over the service, once", async () => {
     const f = join(svc.root, "phones.json");
     writeFileSync(f, JSON.stringify({ alerts: [{ to: "labfern", chat: "c1", kind: "text", from: "citizen", count: 2 }] }));
