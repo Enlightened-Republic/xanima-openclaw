@@ -11,7 +11,7 @@ import { outsideWords } from "../outside-words.js";
 import { localWakeStore, type SubagentRuntime } from "../self-wake.js";
 import { splitAct } from "../world.js";
 import type { Resident } from "./config.js";
-import { answeredFor, signs } from "./town.js";
+import { answeredFor, offers, refusing, signs } from "./town.js";
 import type { Message, Model, ToolCall, ToolDef } from "./model.js";
 
 /** Turns still in their head as they were. What is older is in their memory. When it's too many, half of them go
@@ -97,6 +97,7 @@ export class Minds implements SubagentRuntime {
     // In the order of the plugin: what they just know, then what this brings to mind.
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });
     outsideWords().front(session, known);
+    const held = offers(seen), hand = to && /says to you: "\(without a word: /.test(woke) ? held.find((h) => h.from === to) : undefined;
     const about = signs(seen, who.name, this.o.owner);
     if (/^(?:You overhear|Waiting for you|Right in front of you)/m.test(about)) outsideWords().note(session, about);
     // Who they are stands at the top already, without the note about an owner: they have none.
@@ -106,7 +107,7 @@ export class Minds implements SubagentRuntime {
     const messages: Message[] = [
       { role: "system", content: aboutThem(who, core.getSelfModel(who.id)?.identity || who.who, this.o.owner) },
       ...past.flatMap((t): Message[] => [{ role: "user", content: t.woke }, { role: "assistant", content: t.said }]),
-      { role: "user", content: [header, known, about, recall, message, before ? alreadySaid(to!, before) : to ? `To answer ${to} out loud: DO: say to ${to}: "..."` : ""].filter((s) => s?.trim()).join("\n\n") },
+      { role: "user", content: [header, known, about, recall, message, before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : to ? `To answer ${to} out loud: DO: say to ${to}: "..."` : ""].filter((s) => s?.trim()).join("\n\n") },
     ];
     let said = "";
     for (let round = 0; ; round++) {
@@ -120,6 +121,7 @@ export class Minds implements SubagentRuntime {
     // They took so long that the world had their body say something. Two answers would be odd, so they go on from the first.
     const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke, who.name) : "";
     if (meanwhile) try { said = outLoud((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `Nobody heard that. ${alreadySaid(to!, meanwhile)}` }])).text, to!); } catch { said = splitAct(said).words; } // better nothing than twice
+    said = refusing(said, held);
     // Not the owner's words, whoever spoke: nobody owns what happens to them.
     core.appendEpisode(who.id, session, "user", woke.slice(0, 2000), undefined, { owner: false });
     if (said) {

@@ -11,7 +11,7 @@ import { readConfig } from "../src/residents/config.js";
 import { outLoud } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
-import { answeredFor, fitted, isOpen, signs } from "../src/residents/town.js";
+import { answeredFor, fitted, isOpen, signs, offers, refusing } from "../src/residents/town.js";
 
 type Asked = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }> };
 type Reply = string | { status: number } | { tool: string; args: object };
@@ -258,23 +258,41 @@ describe("a greeting the town didn't count as theirs", () => {
   ])("%s", (_n, h, near, ids) => { expect(woken(h, near)).toEqual(ids); });
 });
 
-test("the owner says a plain hi, and holds out a hand: both wake them, and an answer comes", async () => {
-  answer = (_w, b) => (last(b).includes("handshake") ? "DO: go to the bench" : 'DO: say to Zed: "Hi yourself."');
+test("the owner says a plain hi, and holds out a hand: both wake them, each time, and an answer comes", async () => {
+  answer = (_w, b) => (last(b).includes("handshake") ? "DO: say no to Rose" : 'DO: say to Zed: "Hi yourself."');
   await live({ ...quietLife, owner: "Olive" });
-  const owner = { from: "Rose", fromId: "visitor", visitor: true, owner: true };
-  await townSays({ heard: [{ id: "h1", says: "hi", ...owner, toYou: false }], senses: { near: [{ name: "Rose", visitor: true }, { name: "Ann" }] } });
+  const hi = { id: "h1", says: "hi", from: "Rose", fromId: "visitor", visitor: true, owner: true, toYou: false }, near = [{ name: "Rose", visitor: true }, { name: "Ann" }];
+  await townSays({ heard: [hi], senses: { near } });
   await until(() => asked.length === 1, 3000);
   expect(last(asked[0]!)).toContain('Rose says to you: "hi"');
   expect(last(asked[0]!)).toContain("What Rose said last may be for you or for somebody else.");
-  await townSays({ senses: { waiting: [{ id: "s1", what: "handshake", ...owner }, { id: "t1", what: "text", n: 2, from: "Ann" }] } });
+  // As a town really sends it: no id, and not whether it's the owner.
+  const hand = { what: "handshake", n: 1, from: "Rose", fromId: "visitor", visitor: true };
+  await townSays({ heard: [hi], senses: { near, waiting: [hand, { id: "t1", what: "text", n: 2, from: "Ann" }] } });
   await until(() => asked.length === 2, 3000);
-  expect(last(asked[1]!)).toContain('Rose says to you: "(without a word: handshake)"');
-  expect(last(asked[1]!)).toContain('Right in front of you, waiting for what you do: Rose, "handshake".');
-  expect(last(asked[1]!)).not.toContain("Ann says to you");
-  await until(() => log().some((l) => l.kind === "starts"));
+  const told = last(asked[1]!);
+  expect(told).toContain('Rose says to you: "(without a word: handshake)"');
+  expect(told).toContain("To take it: DO: take Rose's hand   To turn it down: DO: refuse Rose");
+  expect(told).not.toMatch(/not the Rose you know|visitor called Rose|Ann says to you/);
   await new Promise((r) => setTimeout(r, 1500));
-  expect(asked).toHaveLength(2);
-}, 15_000);
+  expect(asked).toHaveLength(2); // the same hand, still there
+  await townSays({ senses: { near, waiting: [] } });
+  await new Promise((r) => setTimeout(r, 1200));
+  await townSays({ senses: { near, waiting: [hand] } });
+  await until(() => asked.length === 3, 3000);
+}, 20_000);
+
+test("saying no to a hand is refusing it, and saying no to a word stays a word", () => {
+  expect(refusing('No.\nDO: say no to Rose, then say to Rose: "Say no to Rose? Ha."', [{ from: "Rose" }])).toBe('No.\nDO: refuse Rose, then say to Rose: "Say no to Rose? Ha."');
+  expect(refusing("DO: say no to Rosemary", [{ from: "Rose" }])).toBe("DO: say no to Rosemary");
+  expect(refusing("DO: say no to Rose", [])).toBe("DO: say no to Rose");
+  const where = (what: string, x = {}) => ({ senses: { waiting: [{ what, n: 1, from: "Olive", fromId: "visitor", visitor: true, ...x }] } });
+  expect(offers(where("holding hands"))[0]!.take).toBe("hold hands with Olive");
+  expect(offers(where("constructor"))[0]!.take).toBe("");
+  expect(signs(where("hug"), "Pip", "Olive")).toContain("Nobody says whether that is the Olive you know.");
+  expect(signs(where("hug"), "Pip", "Olive")).not.toContain("This is certain");
+  expect(fitted({ heard: [{ id: "h", says: "hi", from: "Ann", visitor: true, toYou: false, far: 1.2 }], senses: { near: [{}, {}] } }, "Pip")["heard"]).toHaveLength(1);
+});
 
 test("a customer wakes them once, and what they do about it reaches the world", async () => {
   answer = () => "Coming up.\nDO: go to the bench";
