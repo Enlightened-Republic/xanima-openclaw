@@ -125,8 +125,10 @@ export interface Seen { id: string; /** How old the picture is, in ms, where it 
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
+  /** How long they stay with something before the next step, where the world only knows that they have begun: a smoke, a nap. In milliseconds. */
+  stays?: (act: string) => number;
   /** What `where` says, made to fit before anything reads it. */
-  fit?: (where: Record<string, unknown>) => Record<string, unknown>;
+  fit?: (where: Record<string, unknown>, agentId: string) => Record<string, unknown>;
   /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
   forgets?: true;
   moves: MoveStore;
@@ -173,7 +175,6 @@ export function splitSteps(what: string): { acts: string[]; tell: boolean } {
 const GO_ON = /^(?:carry on|go on|keep going|continue|finish)\b/i;
 
 /** ", then make tea" after a reason. "And then I want to find somebody" is still the reason. */
-const AFTER = /\s*[,;]\s*(?:and\s+)?then\s+(?!(?:[Ii](?:'\w+)?|we|we'll|you|he|she|it|it's|they|they'll|the|a|an|my|our|his|her|their|there|this|that|these|those|maybe|perhaps|who|what|when|nobody|somebody|everyone|one|[A-Z][a-z]+)\b)(\S.*)$/;
 /** What an answer says, and what it does. Only the first DO: counts. */
 export function splitAct(text: string): { words: string; act?: Act } {
   const m = /^[ \t>*_`]*DO:[*_`]*[ \t]*/im.exec(text);
@@ -192,10 +193,14 @@ export function splitAct(text: string): { words: string; act?: Act } {
   }
   const [first = "", ...others] = rest.split("\n");
   const { what, because } = aside(quoteWords(line(first.replace(/[*_`]+\s*$/, ""), 6000)), (said, back) => {
-    const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said);
-    // "..., because I'm curious, then tell me" and "..., because I'm cold, then make tea": what comes after the reason is one more thing to do.
-    const more = why ? AFTER.exec(why[2]!) : null, reason = why && (more ? why[2]!.slice(0, more.index) : why[2]!), next = more?.[1]!.replace(/[\s,;:.-]*\bbecause\b.*$/i, "");
-    return { what: back(`${(why ? why[1]! : said).replace(/[.!\s]+$/, "")}${next ? `, then ${next}` : ""}`), because: reason ? back(reason.trim()) : "" };
+    // The reason may stand in the middle: "smoke outside, because I need one, then go home". What follows is still to be done, unless it goes on with the reason ("then he left").
+    let because = "";
+    const acts = said.split(/\s*[,;]\s*(?:and\s+)?then\s+(?!(?:[Ii](?:'\w+)?|we|we'll|you|he|she|it|it's|they|they'll|the|a|an|my|our|his|her|their|there|this|that|these|those|maybe|perhaps|who|what|when|nobody|somebody|everyone|everybody|one|[A-Z][a-z]+)\b)/).map((part) => {
+      const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(part);
+      if (why) because ||= why[2]!.trim();
+      return (why ? why[1]! : part).replace(/[.!\s]+$/, "");
+    });
+    return { what: back(acts.filter(Boolean).join(", then ")), because: back(because) };
   });
   const words = `${before.trim()}\n${more(others.join("\n")).trim()}`.trim();
   return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(because ? { because } : {}) } };
@@ -298,7 +303,7 @@ export class World {
   async busy(agentId: string): Promise<{ ms?: number } | null> { const { runs, ms } = await this.now(agentId); return runs ? { ...(ms ? { ms } : {}) } : null; }
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
   private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean; ms?: number }> {
-    const said = await this.ask("where", agentId), j = said && this.o.fit ? this.o.fit(said) : said, f = j?.["finished"] as Record<string, unknown> | null | undefined;
+    const said = await this.ask("where", agentId), j = said && this.o.fit ? this.o.fit(said, agentId) : said, f = j?.["finished"] as Record<string, unknown> | null | undefined;
     if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
     const w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
@@ -327,6 +332,7 @@ export class World {
       delete w.unfinished; // something they left for this: no reason to ask about it while they are at it
       if (it.half && !done) { await this.o.intent.keep(agentId, null); return w; } // it was put down
       if (!it.todo && !done && (runs || (it.until ?? 0) > Date.now())) return w;
+      if (done && done.ok !== false && this.stays(agentId, id, it.acts[it.at]!)) { delete w.finished; return w; }
       if (done?.ok === false) await this.learn(agentId, { id, ok: false });
       if (done?.ok === false) { await this.o.intent.keep(agentId, { ...it, end: { id, ok: false, why: done.what } }); return w; }
       await this.steps(agentId, it.todo && !done ? it : next(it));
@@ -335,6 +341,16 @@ export class World {
       return after;
     });
   }
+  /** They have sat down with it. Is it too early to get up for what comes next? */
+  private stays(agentId: string, id: string, act: string): boolean {
+    const ms = this.o.stays?.(act) ?? 0, was = this.staying.get(agentId), since = was?.id === id ? was.since : Date.now();
+    if (!ms) return false;
+    this.staying.set(agentId, { id, since });
+    const left = since + ms - Date.now();
+    if (left > 0) this.o.later(agentId, left + 50);
+    return left > 0;
+  }
+  private readonly staying = new Map<string, { id: string; since: number }>();
   /** Do steps until one takes time, one can't be done, or there are none left. */
   private async steps(agentId: string, from: core.Intent): Promise<void> {
     for (let it = from; ; it = next(it)) {
