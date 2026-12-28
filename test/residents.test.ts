@@ -282,6 +282,24 @@ test("the owner says a plain hi, and holds out a hand: both wake them, each time
   await until(() => asked.length === 3, 3000);
 }, 20_000);
 
+test("the news of the shop comes along when the shop itself wakes them, once", async () => {
+  await townSays({ senses: { shop: "The bakery is closed" } });
+  await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
+  await until(() => asked.length === 1);
+  await new Promise((r) => setTimeout(r, 1500));
+  const now = asked.length;
+  await townSays({ senses: { shop: "The bakery is open", news: [{ id: "n5", what: "Olive opened The bakery." }] } });
+  await until(() => asked.length === now + 1, 4000);
+  expect(last(asked.at(-1)!)).toContain("Olive opened The bakery.");
+  expect(last(asked.at(-1)!)).not.toContain("Olive says to you");
+  await new Promise((r) => setTimeout(r, 2500));
+  expect(asked).toHaveLength(now + 1);
+  // After a restart of the town the numbers start over.
+  await townSays({ senses: { shop: "The bakery is closed", news: [{ id: "n5", what: "Olive closed The bakery. You are off work." }] } });
+  await until(() => asked.length === now + 2, 4000);
+  expect(last(asked.at(-1)!)).toContain("Olive closed The bakery.");
+}, 20_000);
+
 test("saying no to a hand is refusing it, and saying no to a word stays a word", () => {
   expect(refusing('No.\nDO: say no to Rose, then say to Rose: "Say no to Rose? Ha."', [{ from: "Rose" }])).toBe('No.\nDO: refuse Rose, then say to Rose: "Say no to Rose? Ha."');
   expect(refusing("DO: say no to Rosemary", [{ from: "Rose" }])).toBe("DO: say no to Rosemary");
@@ -334,7 +352,7 @@ test("half a sentence isn't said", () => {
 
 test("whoever sits down for a smoke stays for the smoke, and then the next step follows", async () => {
   let n = 0;
-  answer = () => (n++ ? "Fine." : "DO: go to the bench, because I need a break, then go to the cart");
+  answer = () => (n++ ? "Fine." : "DO: go to the bench, because I need a break, then go to the pond");
   const { r } = await live(quietLife), stays = vi.fn((act: string) => (act.includes("bench") ? 2500 : 0));
   (r.world as unknown as { o: { stays: typeof stays } }).o.stays = stays;
   await townSays({ heard: [{ id: "a", says: "hi", from: "Ann", fromId: "ann" }] });

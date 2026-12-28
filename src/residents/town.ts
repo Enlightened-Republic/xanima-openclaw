@@ -54,7 +54,7 @@ export class Waits {
   idOf(where: Obj): (w: Obj) => string {
     if (where["senses"] || where["heard"]) { // an answer without both says nothing about who is still there
       const there = new Map<string, { id: string; ago: number }>();
-      for (const w of [...wants(where), ...list(where["heard"]).filter((h) => plain(h["id"], 80))]) {
+      for (const w of [...wants(where), ...list(obj(where["senses"])["news"]).filter((x) => plain(x["id"], 80)), ...list(where["heard"]).filter((h) => plain(h["id"], 80))]) {
         const k = key(w), was = this.there.get(k), ago = typeof w["ago"] === "number" ? w["ago"] : 0;
         there.set(k, { id: was && ago >= was.ago ? was.id : `${k}-${this.now().toString(36)}${(this.n++).toString(36)}`, ago });
       }
@@ -82,10 +82,10 @@ export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, stra
   const mine = (o: Obj) => strangers || o["visitor"] !== true;
   const heard = sorted(where, me).filter((x) => x.to !== "no").map((x) => known(plain(x.h["id"], 80) && idOf !== key ? { ...x.h, id: idOf(x.h).slice(-100) } : x.h)).filter(mine), all = wants(where), senses = obj(where["senses"]);
   const waits = all.map((w) => known({ ...whose(where, w), id: `waiting-${idOf(w)}`.slice(-100), says: isOffer(w) ? `(without a word: ${wish(w)})` : `${wish(w)}, please` })).filter(mine);
-  const near = withNames(where);
+  const near = withNames(where), news = Array.isArray(senses["news"]) && idOf !== key ? list(senses["news"]).map((x) => (plain(x["id"], 80) ? { ...x, id: idOf(x).slice(-100) } : x)) : null;
   // What is held out is told by `signs`, with what to do about it: once is enough.
-  const rest = near || all.some(isOffer) ? { senses: { ...senses, ...(near ? { near } : {}), ...(!all.some(isOffer) ? {} : { waiting: list(senses["waiting"]).filter((w) => !all.includes(w) || !isOffer(w)) }) } } : {};
-  return heard.length || waits.length || near || where["heard"] ? { ...where, ...rest, ...(heard.length || waits.length || where["heard"] ? { heard: [...waits, ...heard] } : {}) } : where;
+  const rest = near || news || all.some(isOffer) ? { senses: { ...senses, ...(near ? { near } : {}), ...(news ? { news } : {}), ...(!all.some(isOffer) ? {} : { waiting: list(senses["waiting"]).filter((w) => !all.includes(w) || !isOffer(w)) }) } } : {};
+  return heard.length || waits.length || near || news || where["heard"] ? { ...where, ...rest, ...(heard.length || waits.length || where["heard"] ? { heard: [...waits, ...heard] } : {}) } : where;
 }
 
 /** Somebody holds something out to them: how to take it, and how not to. */
