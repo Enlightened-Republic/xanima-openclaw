@@ -92,7 +92,7 @@ export async function tryWorld({ url, agent, other, key, act, see = false, show 
       const lost = more.filter((m) => m.why || typeof m.j?.jpeg !== "string").length, slow = Math.max(...more.map((m) => m.ms ?? 0));
       say(lost ? "wrong" : "ok", "keeps seeing", lost ? `${lost} of 4 more had no picture` : `4 more pictures, ${slow} ms at most${slow > 1000 ? "; eyes ask about once a second, so they see that much less often" : ""}`);
       const names = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
-      say(names(p.j.who) && names(p.j.names) ? "ok" : "open", "who is in view", names(p.j.who) && names(p.j.names) ? `${p.j.who.length} who can be in view, of ${p.j.names.length} who live there${words(p.j.who)}` : "no `who` and `names`: whoever the small model thinks it recognizes is believed");
+      say(names(p.j.who) && names(p.j.names) ? "ok" : "open", "who is in view", names(p.j.who) && names(p.j.names) ? `${p.j.who.length} who can be in view and ${typeof p.j.strangers === "number" ? p.j.strangers : "no word of"} strangers, ${p.j.names.length} they could name${words(p.j.who)}` : "no `who` and `names`: whoever the small model thinks it recognizes is believed");
       const old = await ask("see", { again: p.j.id, sharp: true }, { ms: PICTURE_MS, max: MAX_PICTURE }), big = typeof old.j?.jpeg === "string" ? Buffer.from(old.j.jpeg, "base64") : null;
       say(old.why ? "wrong" : big?.[0] === 0xff ? "ok" : "open", "a closer look", old.why || (big?.[0] === 0xff ? `the same picture again, ${Math.round(big.length / 1024)} KB in ${old.ms} ms` : "that picture can't be had again: they look closer at a new one, not sharper"));
     }

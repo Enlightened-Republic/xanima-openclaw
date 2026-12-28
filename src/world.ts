@@ -39,11 +39,13 @@
 //                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
-//   see    { agent, up?, again?, sharp? }        -> { ok, id, jpeg, grey?, place?, walking?, turning?, blocked?, who?, names? }
+//   see    { agent, up?, again?, sharp? }        -> { ok, id, jpeg, grey?, place?, walking?, turning?, blocked?, who?, names?, strangers? }
 //                                                What is in front of them, as a JPEG in base64, asked about once a second. `up` is
 //                                                for someone in a turn, who isn't asleep. `again` with an `id` is that same picture,
 //                                                `sharp` a bigger one of it. `who` has everybody who can be in view and `names`
-//                                                everybody who lives there: a name that is in neither isn't believed. `do` with
+//                                                everybody they could name: someone who is only in `names` isn't believed. `strangers`
+//                                                is how many more can be in view whose names they were never told; that many people
+//                                                without a name are believed, and none when it is left out. `do` with
 //                                                `at: { picture, x, y }` (0 to 1) turns their eyes to a spot in a picture.
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn?, changed? }      the same id again is the same act, never a second one
 //                                                `changed: false` beside `ok: true`: they went through the motions, but what they were
@@ -103,7 +105,7 @@ export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; di
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
-export interface Seen { id: string; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[] }
+export interface Seen { id: string; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[]; /** How many more people can be in view, whose names this agent was never told. */ strangers?: number }
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
@@ -320,7 +322,7 @@ export class World {
     const j = await this.ask("see", agentId, o, MAX_PICTURE, PICTURE_MS);
     if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
     const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);
-    return id ? { id, jpeg: j["jpeg"], ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true, ...(Array.isArray(j["who"]) ? { who: lines(j["who"], 20, 40), names: lines(j["names"], 200, 40) } : {}) } : null;
+    return id ? { id, jpeg: j["jpeg"], ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true, ...(Array.isArray(j["who"]) ? { who: lines(j["who"], 20, 40), names: lines(j["names"], 200, 40), ...(typeof j["strangers"] === "number" && j["strangers"] > 0 ? { strangers: Math.floor(j["strangers"]) } : {}) } : {}) } : null;
   }
   private readonly due = new Map<string, number>();
   private expect(agentId: string, ms: unknown): void {
