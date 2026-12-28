@@ -726,7 +726,7 @@ model, and `innerLife` takes the settings under "Self-waking".
 - While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
 - While they think, the world hears it (`turn`, "on"). When it had their body answer in the meantime (`answered: "town"` in `heard`), they go on from that instead of answering twice.
 - What things cost and whether a shop is open can stand in `senses.prices` and `senses.shop`. They are told not to make up a price they don't see.
-- Somebody who works there is woken by customers too, and not by what they only overhear. `owner` in the settings is the name of the person the world belongs to: it counts only when the world itself says so. `ways` of a resident lists what they can do, in the world's words. The shapes are at the top of `src/residents/town.ts`.
+- Somebody who works there is woken by customers too, and not by what they only overhear. `owner` in the settings is the name of the person the world belongs to: it counts only when the world itself says so. `ways` of a resident lists what they can do, in the world's words. When `senses.shop` changes, such as from closed to open, they are up at once and decide what to do about it. The shapes are at the top of `src/residents/town.ts`.
 
 `windows/` puts all of it into one folder for a Windows PC, with a hidden task that is off until you start it.
 

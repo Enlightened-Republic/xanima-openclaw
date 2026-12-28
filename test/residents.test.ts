@@ -11,7 +11,7 @@ import { readConfig } from "../src/residents/config.js";
 import { outLoud } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
-import { answeredFor, fitted, signs } from "../src/residents/town.js";
+import { answeredFor, fitted, isOpen, signs } from "../src/residents/town.js";
 
 type Asked = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }> };
 type Reply = string | { status: number } | { tool: string; args: object };
@@ -254,6 +254,26 @@ test("a customer wakes them once, and what they do about it reaches the world", 
   await new Promise((r) => setTimeout(r, 2000));
   expect(asked).toHaveLength(1);
 });
+
+test("when the shop opens or closes they are up at once, in the middle of a rest too, and once for each time", async () => {
+  await townSays({ senses: { shop: "The bakery is closed" } });
+  const set = { innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] };
+  const { r } = await live(set);
+  await until(() => asked.length === 1); // the first look around, and then they rest for minutes
+  await new Promise((ok) => setTimeout(ok, 2500));
+  expect(asked).toHaveLength(1);
+  await townSays({ senses: { shop: "The bakery is open" } });
+  await until(() => asked.length === 2);
+  expect(last(asked[1]!)).toMatch(/The bakery is open\. It has\. What you wanted: go to work/);
+  await r.stop();
+  await live(set); // knows it already
+  await new Promise((ok) => setTimeout(ok, 2500));
+  expect(asked).toHaveLength(2);
+  await townSays({ senses: { shop: "The bakery is closed" } });
+  await until(() => asked.length === 3);
+  expect(last(asked[2]!)).toContain("What you wanted: finish up there");
+  expect(["The bakery is open", "open", "closed", "closed, open at noon", "It isn't open"].map(isOpen)).toEqual([true, true, false, false, false]);
+}, 25_000);
 
 test("the owner is known because the world says so, and nobody becomes it by a name", async () => {
   await live({ ...quietLife, owner: "Olive" });

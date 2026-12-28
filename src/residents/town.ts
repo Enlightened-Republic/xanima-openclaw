@@ -9,6 +9,7 @@
 //   senses.waiting: [{ id, what: "customer", from?, fromId?, visitor?, owner?, says }]     `says` is what they want: "a loaf"
 //       A customer wakes them like somebody who speaks to them. Other things that wait are for the brain, as before.
 //   senses.prices, senses.shop, senses.doing
+//       When `shop` changes ("The bakery is open"), it wakes them: that is when somebody with a shop goes to work, or is done.
 //
 // Everything in it is a description. Whoever is behind a word, it stays talk.
 
@@ -35,6 +36,13 @@ export function answeredFor(where: Obj | null, woke: string): string {
   const h = list(where?.["heard"]).filter((x) => { const s = letters(plain(x["says"], 2000)); return x["toYou"] !== false && s && (s.startsWith(told) || told.startsWith(s)); }).at(-1);
   return h?.["answered"] === "town" ? plain(h["answer"], 300) || "(a few words)" : "";
 }
+
+/** The shop, in the town's words: "The bakery is open". */
+export function shopOf(where: Obj | null): string {
+  const v = obj(where?.["senses"])["shop"];
+  return (typeof v === "boolean" ? (v ? "open" : "closed") : typeof v === "string" ? plain(v, 80) : "");
+}
+export const isOpen = (shop: string): boolean => /\bopen\b/i.test(shop) && !/\b(?:not|isn't|until|closed)\b/i.test(shop);
 
 /** What somebody who works there has before them: prices, the shop, who waits, what others say to each other. `me` and `owner` are names. */
 export function signs(where: Obj | null, me = "", owner = ""): string {

@@ -16,9 +16,9 @@ import { World } from "../world.js";
 import type { ResidentsConfig } from "./config.js";
 import { Minds } from "./mind.js";
 import { Model } from "./model.js";
-import { fitted } from "./town.js";
+import { fitted, isOpen, shopOf } from "./town.js";
 
-const BORN = "resident:born", SLEEP_CHECK_MS = 60 * 60_000, STOP_WAIT_MS = 15_000, AWAY_MS = 10_000;
+const BORN = "resident:born", SHOP = "resident:shop", SLEEP_CHECK_MS = 60 * 60_000, STOP_WAIT_MS = 15_000, AWAY_MS = 10_000;
 type Log = { info: (m: string) => void; warn: (m: string) => void };
 
 export class Residents {
@@ -38,7 +38,7 @@ export class Residents {
     this.cfg = { ...core.DEFAULT_CONFIG, innerLife: { ...o.innerLife, selfWake: { ...(o.innerLife["selfWake"] as object), world: o.world } } } as core.BrainConfig;
     const configFor = () => this.cfg, store = localWakeStore(configFor), ids = o.residents.map((r) => r.id);
     this.model = new Model(o.model, o.dataDir, log);
-    this.world = new World({ live: () => o.world, fit: fitted, forgets: true, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
+    this.world = new World({ live: () => o.world, fit: (w, a) => { this.shop(a, shopOf(w)); return fitted(w); }, forgets: true, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
     this.minds = new Minds({
       residents: o.residents, ...(o.owner ? { owner: o.owner } : {}), configFor, model: this.model, log, where: (a) => this.world.where(a), asSaid: (a) => this.world.asSaid(a), thinking: (a) => this.world.thinking(a),
       started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),
@@ -50,6 +50,21 @@ export class Residents {
       store: { ...store, claim: (a, busy, where) => { if (where.world) return store.claim(a, busy, where); this.away.set(a, Date.now() + AWAY_MS); return null; } },
     });
   }
+
+  /** The shop has opened or closed, at its hour or because somebody did it. It comes to mind at once, and what they do about it is theirs. */
+  private shop(id: string, now: string): void {
+    const was = this.shops.get(id) ?? core.getMeta(id, SHOP) ?? "";
+    if (!now || now === was) return;
+    this.shops.set(id, now);
+    core.setMeta(id, SHOP, now);
+    if (!was && !isOpen(now)) return; // the first they know of it, and there is nothing to do
+    const what = isOpen(now) ? "go to work, unless something matters more right now" : "finish up there, the time after that is yours";
+    void core.dispatchBrainTool("brain_inner", id, { action: "wake_me", what, on: now }, this.cfg, "residents")
+      .then(() => core.signalWake(id, this.cfg, now))
+      .then((n) => this.log.info(`[xanima] ${JSON.stringify({ agentId: id, op: "residents.shop", outcome: n ? "ok" : "refused" })}`))
+      .catch((err: unknown) => this.log.warn(`[xanima] ${JSON.stringify({ agentId: id, op: "residents.shop", outcome: "error", error: String(err).slice(0, 200) })}`));
+  }
+  private readonly shops = new Map<string, string>();
 
   /** First day for whoever is new. Throws when a brain in that folder is somebody else's. */
   async born(): Promise<void> {

@@ -109,7 +109,7 @@ export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
   /** What `where` says, made to fit before anything reads it. */
-  fit?: (where: Record<string, unknown>) => Record<string, unknown>;
+  fit?: (where: Record<string, unknown>, agentId: string) => Record<string, unknown>;
   /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
   forgets?: true;
   moves: MoveStore;
@@ -265,7 +265,7 @@ export class World {
   async busy(agentId: string): Promise<{ ms?: number } | null> { const { runs, ms } = await this.now(agentId); return runs ? { ...(ms ? { ms } : {}) } : null; }
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
   private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean; ms?: number }> {
-    const said = await this.ask("where", agentId), j = said && this.o.fit ? this.o.fit(said) : said, f = j?.["finished"] as Record<string, unknown> | null | undefined;
+    const said = await this.ask("where", agentId), j = said && this.o.fit ? this.o.fit(said, agentId) : said, f = j?.["finished"] as Record<string, unknown> | null | undefined;
     if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
     const w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
