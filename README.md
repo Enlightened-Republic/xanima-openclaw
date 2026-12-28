@@ -334,7 +334,8 @@ someone reaching out wakes them as well, like a phone that buzzes:
 - `alerts` also understands a phone service that lists phones:
   `{ "phones": [{ "who": "Moss", "chats": [{ "chat": "9f3c", "group": false, "from": "citizen", "unread": 2, "n": 1798300000000 }] }] }`.
   `n` only has to go up, so a time will do. `mayor` counts as the owner. One key may
-  cover every phone there: entries for anyone who is not switched on here are dropped,
+  cover every phone there. `who` is the agent's id or name, and may have more around it
+  ("Captain Moss") as long as only one agent fits. Entries for anyone who is not switched on here are dropped,
   and nothing about them is kept or logged. A chat's mark differs from phone to phone,
   so all groups of one service take turns as if they were one.
 - `feeds` are public pages with `{ "posts": [{ "author", "at", "body", "replies" }] }`.
@@ -493,7 +494,15 @@ start with, and what they cost.
 
 - **It is just there.** About once a second the world gives the picture from where they
   stand. The brain notices, for free, whether anything in it is new. Only then a small
-  model glances at the last three pictures. Every turn starts with what is in front of them.
+  model glances at the last three pictures.
+- **They see all the time, without deciding to.** Every turn starts with what is before
+  their eyes right now, and what they saw since the turn before. A free look at the picture
+  says whether the last words still hold. If not, the turn waits up to 6 seconds for new ones.
+- **What changes while they are busy reaches them by itself**, between two steps of a turn, at
+  most every 20 seconds and 8 times a turn. With OpenClaw's own runner this works from 2026.11.3
+  on. Agents that run through Claude Code need a newer OpenClaw for it (tried with
+  2026.11.35). Before that, what they saw comes with the next answer of a Xanima tool,
+  or else at the start of the next turn.
 - **Whoever thinks is awake.** A turn opens their eyes for five minutes, also when the world
   still has their body in bed.
 - **Something can catch their eye.** What a person would stop for wakes them, once.

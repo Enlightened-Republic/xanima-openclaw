@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--installed] [--only wants|contact|phone|own|together|world|eyes|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--installed] [--only wants|contact|phone|own|together|world|eyes|ongoing|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -42,9 +42,9 @@ const FAST = 3600; // one real second is an hour of need
 const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, HOME: root, USERPROFILE: root, DO_NOT_TRACK: "1", XANIMA_DATA_DIR: brains, OLLAMA_BASE_URL: "http://127.0.0.1:9", MODEL_LOG: modelLog, PORT: String(mp) };
 for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
 const VERSION = spawnSync(process.execPath, [OPENCLAW, "--version"], { env, encoding: "utf8" }).stdout.trim();
-const [year, month] = (/(\d{4})\.(\d+)/.exec(VERSION) ?? []).slice(1).map(Number);
-/** Heartbeats off where they exist. 2026.12 dropped them, and refuses a config that still has the key. */
-const HAS_HEARTBEAT = year * 12 + month < 2026 * 12 + 12, NO_HEARTBEAT = HAS_HEARTBEAT ? { heartbeat: { every: "0m" } } : {};
+const [year, month, patch] = (/(\d{4})\.(\d+)\.(\d+)/.exec(VERSION) ?? []).slice(1).map(Number);
+/** Heartbeats off where they exist. 2026.12 dropped them, as did the later 2026.11 (seen on .35), and refuses a config that still has the key. */
+const HAS_HEARTBEAT = year * 12 + month < 2026 * 12 + 12 && !(year === 2026 && month === 11 && patch >= 35), NO_HEARTBEAT = HAS_HEARTBEAT ? { heartbeat: { every: "0m" } } : {};
 const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, FAST]))) => ({
   update: { checkOnStart: false },
   gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
@@ -525,6 +525,33 @@ try {
   check("nothing new to see costs next to nothing", n() - n0 <= 2, `${n() - n0} glances in 8 seconds, ${n()} in all`);
   check("whoever has no eyes switched on sees nothing", sql("labfern", "SELECT * FROM inner_sights").length === 0);
   check("the glance key is in no log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-glance")));
+  await stop(g); await stop(m); await stop(world);
+  model = start([join(HERE, "pretend-model.mjs")]);
+  }
+  if (part("ongoing")) {
+  // They see all the time: what comes into view while they work reaches them between two steps, and what went by while they rested is there in the next turn.
+  await stop(model);
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const says = join(root, "glance.txt"), a0 = asked().length, mine = () => asked().slice(a0).filter((c) => c.who === "labmoss"), glances = () => asked().slice(a0).filter((c) => c.who === "glance").length;
+  const see = (what) => writeFileSync(says, what), fern = (what) => fetch(`${town}/do`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "do", agent: "labfern", id: randomUUID(), what }) }).then((r) => r.json());
+  see("A red cart stands next to a tall blue house.");
+  const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), LOG: join(root, "ongoing-world.log"), SIGHT: "1", SPEED: "400" });
+  await until("the world", 10, () => fetch(`${town}/state`, { method: "POST", body: "{}" }).then(() => true, () => false));
+  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-chores.mjs"), GLANCE_SAYS: says });
+  const g = await gateway({ enabled: true, unlimited: AGENTS, agents: ["labmoss"], world: { url: town }, eyes: { keep: "here", everySeconds: 2, perDay: 300, glance: { url: `http://127.0.0.1:${mp}/v1/chat/completions`, model: "pretend-glance" } } }, {}, Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, 0])));
+  const chores = async (during) => { const n0 = mine().length, turn = () => mine().slice(n0); call("chat.send", { sessionKey: "agent:labmoss:main", message: "Do your chores.", idempotencyKey: randomUUID() }); await until("a step", 60, () => turn().some((c) => c.tool)); await during?.(); await until("the last word", 60, () => turn().some((c) => /chores are done/.test(c.answer ?? ""))); await sleep(6000); return turn(); };
+  const one = await chores(async () => { see("Fern stands right there by the water, waving."); console.log(`      ${JSON.stringify(await fern("go to the pond"))}`.slice(0, 200)); }), told = one.findLast((c) => c.noticed)?.noticed ?? [];
+  check("a turn starts with what is there now", /right now[^]*A red cart/.test(one.find((c) => c.front)?.front ?? ""), one.find((c) => c.front)?.front);
+  check("who comes along during a turn is seen between two steps, once", told.length === 1 && /Fern stands right there/.test(told[0]), JSON.stringify(told));
+  check("and it asks for no answer of its own", one.filter((c) => c.answer && !c.tool).length === 1, one.filter((c) => c.answer).map((c) => c.tool ? "step" : c.answer).join(" | "));
+  // Their body strolls to the bench and back, past a dog, and nobody is thinking meanwhile.
+  const go = (what) => fetch(`${town}/do`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "do", agent: "labmoss", id: randomUUID(), what }) }), g1 = glances();
+  see("A tall dog trots along the empty shore."); await go("go to the bench"); await until("the dog", 30, () => glances() > g1); await sleep(1500);
+  see("Fern still waves by the water."); await go("go to the pond"); await sleep(6000);
+  const n0 = glances(), two = await chores(), front = two.findLast((c) => c.front)?.front ?? "";
+  check("the next turn knows what went by in between", /Before that you saw:[^]*dog/.test(front), front);
+  check("and nothing different costs nothing", glances() - n0 <= 1, `${glances() - n0} glances in the second turn, ${glances()} in all`);
+  if (process.argv.includes("--keep")) writeFileSync(join(root, "gateway.log"), g.out);
   await stop(g); await stop(m); await stop(world);
   model = start([join(HERE, "pretend-model.mjs")]);
   }
