@@ -546,3 +546,8 @@ describe("in a turn", () => {
     expect(m.rec.tools.map((t) => (typeof t === "function" ? t({ sessionKey: "agent:labfern:main" }).name : t.name))).not.toContain("brain_do");
   });
 });
+
+test("whose face is where in a picture, and nothing that isn't in it", async () => {
+  const ok = { x: 0.5, y: 0.2 }, reply = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ ok: true, id: "p1", jpeg: "eA==", people: [{ ...ok, name: "Moss" }, ok, { ...ok, name: 7 }, { x: 1.4, y: 0 }, { name: "Fern" }, null] })));
+  try { expect((await world().w.see("labmoss"))?.people).toEqual([{ ...ok, name: "Moss" }, ok, ok]); } finally { reply.mockRestore(); }
+});

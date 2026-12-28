@@ -271,6 +271,17 @@ describe("what can go wrong", () => {
     await come(["Moss", "Fern"], "Fern waves."); expect(w.nudge).toHaveBeenCalledTimes(1); expect(w.e.notice(id, "s")).toMatch(/Fern waves/); w.e.over(id, "s");
     await come(["Fern"], "Fern waves."); await come(["Moss", "Fern"], "Moss is back."); expect(w.nudge).toHaveBeenCalledTimes(1); // only gone for a moment
   });
+  it("a friend in a group wakes them where the world says whose face is where", async () => {
+    let who: string[] = [], people: object[] = [], what = "An empty bench."; answer = () => seen(2, what); const id = "group";
+    const w = make({}, { everySeconds: 0 });
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), who, names: ["Moss"], strangers: 2, people }) as never);
+    w.store.see.mockReturnValue({ look: true, why: "new", novelty: 1, change: 1, view: "v" } as core.Glimpse);
+    const come = async (t: string) => { w.on(1000); what = t; await w.e.tick(id); await w.e["eye"](id).looking; };
+    await come("An empty bench."); who = ["Moss"]; people = [{ x: 0.2, y: 0.4 }, { x: 0.8, y: 0.4 }];
+    await come("Two people talk."); expect(w.nudge).not.toHaveBeenCalled(); // Moss is behind a tree
+    people = [...people, { name: "Moss", x: 0.5, y: 0.4 }]; await come("A person waves.");
+    expect(w.nudge).toHaveBeenCalledTimes(1); expect(w.e.saw(id)).toMatchObject({ what: "A person waves. Moss is there." });
+  });
   it("a glance that failed is tried again while they are still there, less and less often", async () => {
     answer = () => ({ status: 402, text: "" });
     const w = make({}, { everySeconds: 0 }); await done("again", w, 1);
@@ -376,6 +387,18 @@ describe("what a small model says, as they would have seen it", () => {
     expect(plain("Two people talk.", { who: ["Mila", "Gano"], names: ["Mila", "Gano"], strangers: 0 })).toBe("Two people talk. They are Mila and Gano.");
     expect(plain("A few people walk by.", { who: [], names: ["Mila"], strangers: 0 })).toBe("");
     expect(plain("A person waves. A lamp.", { who: ["Mila"], names: ["Mila"] })).toBe("A lamp."); // names are written there, and this one had none
+  });
+  it("faces they know, where the world says who is visible and where", () => {
+    const at = (x: number, name?: string) => ({ ...(name ? { name } : {}), x, y: 0.4 }), s = { who: ["Mila", "Gano"], names: ["Mila", "Gano"], strangers: 3 };
+    const group = { ...s, people: [at(0.2, "Mila"), at(0.5), at(0.8)] };
+    expect(plain("A person waves near a pond.", group)).toBe("A person waves near a pond. Mila is there, on the left.");
+    expect(plain("Three people talk.", group)).toBe("Three people talk. Mila is there, on the left."); expect(plain("Six people talk.", group)).toBe("Mila is there, on the left.");
+    expect(things([{ what: "a woman in red", x: 0.21, y: 0.6 }, { what: "a man", x: 0.8, y: 0.6 }, { what: "a lamp", x: 0.2, y: 0.1 }], group).map((x) => x.what)).toEqual(["Mila in red", "a man", "a lamp"]);
+    expect(plain("A person sits. A lamp.", { who: ["Gano"], strangers: 0, people: [at(0.5, "Gano")] })).toBe("Gano sits. A lamp.");
+    expect(plain("A person sits. A lamp.", { ...s, people: [] })).toBe("A person sits. A lamp."); // a body without a face is somebody, but nobody they could name
+    expect(plain("A person sits. A lamp.", { who: [], strangers: 0, people: [] })).toBe("A lamp.");
+    expect(plain("A lamp.", { people: [at(0.5, "mila")] })).toBe("A lamp. Mila is there.");
+    const long = plain("A long wall. ".repeat(40), group); expect(long.length).toBeLessThanOrEqual(300); expect(long).toMatch(/wall\. Mila is there, on the left\.$/);
   });
   it("a world that doesn't know who is there changes nothing about people", () => {
     expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
