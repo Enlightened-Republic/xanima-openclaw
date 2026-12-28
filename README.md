@@ -428,7 +428,8 @@ can know:
   with no turn needed. People post because they want to be seen, and it matters to
   them what comes back: an answer warms, and a day and a half of silence stings a
   little. Only posts from after this was switched on count. A feed that can't be read,
-  or says `"offline": true`, is never taken for silence; with several feeds, all of
+  or says `"offline": true`, is never taken for silence, and neither is a post that
+  has dropped off the feed; with several feeds, all of
   them have to be readable. `innerLife.seen: { "where": "the Town Feed" }` tells them
   what the place is called, and `seen: false` turns the wish off. What was handed over
   is remembered in `<data dir>/feed-memory.json`, without anybody's words.
@@ -890,7 +891,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.15.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.16.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

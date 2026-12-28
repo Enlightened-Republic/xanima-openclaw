@@ -24,7 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
-import { FeedNews } from "./feed-news.js";
+import { FeedNews, type OwnPost } from "./feed-news.js";
 import { KeptFiles, changes } from "./kept.js";
 import { registerTalks, type Talked } from "./talks.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
@@ -53,7 +53,7 @@ export interface WakeStore {
   /** The agent and someone the host vouches for said something to each other. */
   talked(agentId: string, t: Talked): Awaitable<unknown>;
   /** They put something on a feed. null = the brain could not be told. */
-  posted(agentId: string, post: { id: string; text: string }): Awaitable<unknown>;
+  posted(agentId: string, post: OwnPost): Awaitable<unknown>;
   /** Moves they made up for their body in a world. */
   moves: MoveStore;
   stop(agentId: string, reason: string): Awaitable<unknown>;

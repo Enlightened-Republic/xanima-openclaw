@@ -32,12 +32,12 @@ export interface FeedPeople { /** Every name the agent goes by, its id first. */
 /** What is remembered for each agent between looks. */
 export interface FeedMemory {
   /** When looking began. Posts from before that are never reported as theirs. */ since: number;
-  /** Their own posts the brain knows about. */ posts: string[];
+  /** Their own posts the brain knows about, with when they were posted. */ posts: Record<string, number>;
   /** When each item was first handed over. It is handed over again for a day, in case it got lost on the way. */ given: Record<string, number>;
   /** How the reactions to a post grew: `n` more made `total`. */ counts: Record<string, Array<{ total: number; n: number; at: number }>>;
   /** The newest post by somebody else they were shown. */ read: number;
 }
-export const newMemory = (now: number): FeedMemory => ({ since: now, posts: [], given: {}, counts: {}, read: 0 });
+export const newMemory = (now: number): FeedMemory => ({ since: now, posts: {}, given: {}, counts: {}, read: 0 });
 
 const list = (v: unknown, max: number) => (Array.isArray(v) ? v.slice(0, max).filter((x): x is Item => !!x && typeof x === "object") : []);
 const time = (i: Item) => (typeof i.at === "string" ? Date.parse(i.at) : NaN);
@@ -49,11 +49,13 @@ const mineIn = (p: FeedPeople) => { const me = new Set(p.me.map((n) => n.toLower
 /** Whether this is a feed that was really read. One whose storage is down may still answer, with an empty list and `offline`. */
 export const readable = (feed: unknown): boolean => { const f = feed as { posts?: unknown; offline?: unknown } | null; return !!f && typeof f === "object" && Array.isArray(f.posts) && !f.offline; };
 
+/** `at`: when it was posted, in ms. `gone`: it is no longer on the feed, so nobody can see whether it was answered. */
+export interface OwnPost { id: string; text?: string; at?: number; gone?: boolean }
 /** Their own posts since looking began, the oldest first. */
-export function ownPosts(feed: unknown, p: FeedPeople, since: number, now: number): Array<{ id: string; text: string }> {
+export function ownPosts(feed: unknown, p: FeedPeople, since: number, now: number): OwnPost[] {
   const isMine = mineIn(p);
-  return list((feed as { posts?: unknown } | null)?.posts, 500).filter((x) => idOf(x.id) && isMine(x) && time(x) >= Math.max(since, now - 2 * DAY) && time(x) <= now + 60_000)
-    .sort((a, b) => time(a) - time(b)).map((x) => ({ id: idOf(x.id), text: words([x.title, x.body].filter((t) => typeof t === "string" && t).join(": "), 200) }));
+  return list((feed as { posts?: unknown } | null)?.posts, 500).filter((x) => idOf(x.id) && isMine(x) && time(x) >= Math.max(since, now - WEEK) && time(x) <= now + 60_000)
+    .sort((a, b) => time(a) - time(b)).map((x) => ({ id: idOf(x.id), text: words([x.title, x.body].filter((t) => typeof t === "string" && t).join(": "), 200), at: time(x) }));
 }
 
 /** What is new first, the newest first, and a few posts by others after what is about them. Writes down in `m` what it hands over. */
@@ -115,7 +117,7 @@ function openBook(file: string): Book {
   const agents: Record<string, FeedMemory> = Object.create(null);
   try {
     for (const [a, v] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, Partial<FeedMemory> | null>))
-      if (typeof v?.since === "number") agents[a] = { since: v.since, posts: v.posts ?? [], given: v.given ?? {}, counts: v.counts ?? {}, read: v.read ?? 0 };
+      if (typeof v?.since === "number") agents[a] = { since: v.since, posts: v.posts ?? {}, given: v.given ?? {}, counts: v.counts ?? {}, read: v.read ?? 0 };
   } catch { /* the first time, or not readable: begin now */ }
   books.set(file, b = { agents, going: new Set(), tries: new Map(), lines: new Map(), writing: Promise.resolve(), was: "" });
   return b;
@@ -128,7 +130,7 @@ export interface FeedNewsOptions {
   agents: () => string[];
   isOn?: (agentId: string) => boolean;
   nameOf?: (agentId: string) => string | undefined;
-  /** Tell the brain what they posted. null = it could not be told. */ posted?: (agentId: string, post: { id: string; text: string }) => Promise<unknown> | unknown;
+  /** Tell the brain what they posted. null = it could not be told. */ posted?: (agentId: string, post: OwnPost) => Promise<unknown> | unknown;
   /** Where it is remembered. */ file?: string;
   now?: () => number;
 }
@@ -160,17 +162,33 @@ export class FeedNews {
   private report(agentId: string, feed: unknown): Promise<void> {
     if (!this.o.posted) return Promise.resolve();
     const b = openBook(this.file()), now = this.now(), m = this.memory(b, agentId, now), key = (id: string) => `${agentId}\n${id}`;
-    const due = ownPosts(feed, this.people(agentId), m.since, now).filter(({ id }) => { const t = b.tries.get(key(id)); return !m.posts.includes(id) && !b.going.has(key(id)) && (!t || now >= t.at + Math.min(60, 2 ** t.n) * 60_000); });
+    const due = ownPosts(feed, this.people(agentId), m.since, now).filter(({ id }) => { const t = b.tries.get(key(id)); return m.posts[id] === undefined && !b.going.has(key(id)) && (!t || now >= t.at + Math.min(60, 2 ** t.n) * 60_000); });
     for (const x of due) b.going.add(key(x.id));
     const line = due.reduce((p, x) => p.then(async () => {
       let r: unknown = null;
       try { r = await this.o.posted!(agentId, x); } catch { /* as if it could not be told */ }
       b.going.delete(key(x.id));
       if (r === null) { b.tries.set(key(x.id), { n: (b.tries.get(key(x.id))?.n ?? -1) + 1, at: now }); return; } // away, or older than this: again later
-      b.tries.delete(key(x.id)); m.posts = [...m.posts, x.id].slice(-200);
+      b.tries.delete(key(x.id)); m.posts[x.id] = x.at!;
     }), b.lines.get(agentId) ?? Promise.resolve()).then(() => this.keep(b));
     b.lines.set(agentId, line);
     return line;
+  }
+
+  /**
+   * A feed only keeps so many posts. One that fell off can't be looked at any more, and the brain must hear that before
+   * it makes anything of the silence. false = it has not heard it yet.
+   */
+  private lost(agentId: string, b: Book, m: FeedMemory, feeds: unknown[]): Promise<boolean> | true {
+    const there = new Set(feeds.flatMap((f) => list((f as { posts?: unknown }).posts, 500).map((x) => idOf(x.id)))), gone = Object.keys(m.posts).filter((id) => !there.has(id));
+    if (!gone.length) return true;
+    return Promise.all(gone.map(async (id) => {
+      let r: unknown = null;
+      try { r = await this.o.posted?.(agentId, { id, gone: true }); } catch { /* the next time */ }
+      if (r === null) return false;
+      delete m.posts[id];
+      return true;
+    })).then((told) => { this.keep(b); return told.every(Boolean); });
   }
 
   /** Never fails a turn: when it can't be written, the worst is that something is handed over twice, and the brain counts it once. */
@@ -178,6 +196,7 @@ export class FeedNews {
     const now = this.now(), file = this.file();
     for (const m of Object.values(b.agents)) {
       for (const [id, at] of Object.entries(m.given)) if (at < now - 8 * DAY) delete m.given[id];
+      for (const [id] of Object.entries(m.posts).sort((x, y) => y[1] - x[1]).slice(200)) delete m.posts[id];
       for (const [id, s] of Object.entries(m.counts)) if ((s.at(-1)?.at ?? 0) < now - 15 * DAY) delete m.counts[id];
     }
     const text = JSON.stringify(b.agents);
@@ -204,6 +223,8 @@ export class FeedNews {
       const b = openBook(this.file()), m = this.memory(b, agentId, now), out: News = [];
       // The brain hears of a post before it hears what came back.
       await Promise.race([late, Promise.all(got.map((g) => this.report(agentId, g.r!.feed)))]);
+      const heard = this.lost(agentId, b, m, got.map((g) => g.r!.feed));
+      if (heard !== true && !(await Promise.race([heard, late.then(() => false)]))) return undefined;
       const hold = new Set([...b.going].filter((k) => k.startsWith(`${agentId}\n`)).map((k) => k.slice(agentId.length + 1)));
       for (const g of got) out.push(...newsFor(g.r!.feed, this.people(agentId), g.owners, now, m, { hold, room: MAX - out.length }));
       this.keep(b);

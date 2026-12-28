@@ -111,7 +111,7 @@ async function pretend(over: Partial<FeedNewsOptions> = {}) {
   server = createServer((_q, r) => { at.asked++; const { body, status } = at; setTimeout(() => { r.statusCode = status; r.end(typeof body === "string" ? body : JSON.stringify(body)); }, at.wait); });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const contact: Record<string, unknown> = { enabled: true, feeds: [{ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` }] };
-  const make = () => new FeedNews({ live: () => contact, agents: () => ["labmoss", "labgano", "labwren"], nameOf: (a) => known.get(a), now: () => at.now, file, posted: (a, x) => { told.push(`${a} ${x.id} ${x.text}`); return { noticed: true }; }, ...over });
+  const make = () => new FeedNews({ live: () => contact, agents: () => ["labmoss", "labgano", "labwren"], nameOf: (a) => known.get(a), now: () => at.now, file, posted: (a, x) => { told.push(`${a} ${x.id} ${x.gone ? "gone" : x.text}`); return { noticed: true }; }, ...over });
   return { at, told, contact, make, url: (contact["feeds"] as Array<{ url: string }>)[0]!.url };
 }
 
@@ -140,6 +140,19 @@ test("the brain hears of a post of theirs once, before what came back, and not o
   // Posted while this was off: found the next time.
   await f.settled(); closeBooks(); s.body = { posts: [post("p2", "labmoss", "Night.", { at: at(-11) }), mine] }; s.now += 61_000;
   await make().for("labmoss", 2000); expect(told[1]).toBe("labmoss p2 Night.");
+});
+
+test("a post that fell off the feed is said to be gone, once, before anything is made of the silence", async () => {
+  let up = true; const said: unknown[] = [];
+  const { at: s, make } = await pretend({ posted: (_a, x) => { if (!up) return null; said.push(x); return { noticed: true }; } }), f = make();
+  await f.for("labmoss", 2000);
+  s.now += 10 * 60_000; s.body = { posts: [post("p1", "labmoss", "Lamp.", { at: at(-5) })] };
+  expect(await f.for("labmoss", 2000)).toEqual([]); expect(said).toEqual([{ id: "p1", text: "Lamp.", at: T + 5 * 60_000 }]);
+  // Not when the feed can't be read, and no news at all until the brain has heard it.
+  s.now += 11 * 60_000; s.body = { posts: [], offline: true }; expect(await f.for("labmoss", 2000)).toBeUndefined(); expect(said).toHaveLength(1);
+  s.body = { posts: [] }; up = false; s.now += 61_000; expect(await f.for("labmoss", 2000)).toBeUndefined();
+  up = true; expect(await f.for("labmoss", 2000)).toEqual([]); expect(said[1]).toEqual({ id: "p1", gone: true });
+  s.now += 61_000; expect(await f.for("labmoss", 2000)).toEqual([]); expect(said).toHaveLength(2);
 });
 
 test("answers wait for a post that is still on its way to the brain; a brain that can't be told is asked again later, not all the time", async () => {
