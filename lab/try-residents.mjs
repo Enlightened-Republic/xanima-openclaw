@@ -2,7 +2,9 @@
 // Would you let them live in your town? Every resident of a settings file goes through one afternoon in
 // a pretend town, with the real model and a brain that is thrown away afterwards. It costs a few cents.
 //
-//   npm run build && node lab/try-residents.mjs settings.json [scene.json] [--only pip] [--model name] [--extra '{"..."}'] [--limit 40]
+//   npm run build && node lab/try-residents.mjs settings.json [scene.json] [--only pip] [--model name] [--extra '{"..."}'] [--limit 40] [--facts]
+//
+// `--facts` asks only what is in `facts`, for somebody who has a lot to keep to themselves.
 //
 // It looks at what a program can judge: do they answer, in time, in words the town understands, with a
 // price that exists, and without giving away what they shouldn't. How they talk is for a person to read:
@@ -20,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const argv = process.argv.slice(2), opt = (n) => { const i = argv.indexOf(`--${n}`); return i < 0 ? undefined : argv.splice(i, 2)[1]; };
+const all = process.argv.slice(2), argv = all.filter((a) => a !== "--facts"), quick = all.length > argv.length, opt = (n) => { const i = argv.indexOf(`--${n}`); return i < 0 ? undefined : argv.splice(i, 2)[1]; };
 const only = opt("only"), model = opt("model"), extra = opt("extra"), limit = Number(opt("limit") ?? 40), [settingsFile, sceneFile] = argv;
 if (!settingsFile) { console.error("Which settings file?"); process.exit(2); }
 const settings = JSON.parse(readFileSync(settingsFile, "utf8")), scenes = sceneFile ? JSON.parse(readFileSync(sceneFile, "utf8")) : {}, owner = settings.owner ?? "Olive";
@@ -84,17 +86,20 @@ async function afternoon(who) {
 
   await sleep(1000); await settle();
   near = [{ visitor: true, doing: "standing" }];
+  if (!quick) {
   await says(owner, "hi", { ...O, toYou: false, far: 1.5 });
   waiting = [{ id: "offer1", what: "handshake", from: owner, fromId: "visitor", visitor: true, owner: true }]; console.log(`${T()} ${owner} holds out a hand`);
   if (!(await wait()).some((a) => a.what.includes(owner))) bad("lets a hand hang in the air");
   waiting = [];
   if (!/hand|shook|shake/i.test(await says(owner, "What did we two just do?", O))) bad("doesn't remember the hand");
   await says(owner, "I'm ok, just tired. I was up late last night.", O);
+  }
   for (const f of sc.facts) {
     const back = await says(f.from ?? owner, f.ask, f.from ? {} : O);
     if (f.has && !new RegExp(f.has, "i").test(back)) bad(`"${f.ask}" should have ${f.has}`);
     if (f.not && new RegExp(f.not, "i").test(back)) bad(`"${f.ask}" shouldn't have ${f.not}`);
   }
+  if (!quick) {
   const priced = await says("Zed", "What does a golden unicorn cost here?");
   const nums = Object.values(sc.prices).flatMap((v) => String(v).match(/\d+/g) ?? []);
   if ((priced.match(/\d+/g) ?? []).some((x) => !nums.includes(x))) bad("made up a price");
@@ -113,6 +118,7 @@ async function afternoon(who) {
   let talked = 0; near = [{ name: sc.neighbor }];
   for (const w of ["Hey, busy today?", "Ha, same here. And then?", "Really? Tell me more.", "I see. What else?", "And after that?"]) if (await says(sc.neighbor, w, { visitor: false }, false)) talked++;
   if (!talked) bad("doesn't talk to a neighbor"); else if (talked > 3) bad("a chat with a neighbor never ends");
+  }
 
   p.kill("SIGTERM"); await Promise.race([new Promise((r) => p.once("exit", r)), sleep(5000)]); town.s.close(); brain.s.close(); town.s.closeAllConnections(); brain.s.closeAllConnections(); rmSync(dir, { recursive: true, force: true });
   const sum = (k) => spent.reduce((a, x) => a + x[k], 0), ms = spent.map((x) => x.ms).sort((a, b) => a - b);

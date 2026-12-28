@@ -8,7 +8,8 @@
 //       and decide themselves whether it's for them. The rest is overheard: it wakes nobody, and is there when they are up anyway.
 //       `owner: true`: the town is sure that this is the person it belongs to, whatever name they gave.
 //       `answered: "town"`: they took too long, and the town had their body say `answer`.
-//       `far`: metres to who spoke. A visitor who speaks right beside them may well mean them, whoever else is there.
+//       `far`: metres to who spoke. A visitor who speaks right beside them may well mean them, whoever else is there, and so may one a
+//       few steps away who names something from `senses.prices`.
 //   senses.near: [{ name?, visitor?, doing? }]     who is there
 //   senses.waiting: [{ id?, what, from?, fromId?, visitor?, owner?, says? }]
 //       What somebody wants of them right now wakes them like a word: a "customer", where `says` is what they want ("a loaf"), or
@@ -41,7 +42,9 @@ const known = (o: Obj): Obj => { if (o["owner"] !== true) return o; const { visi
 const same = (a: Obj, b: Obj) => plain(a["from"], 40) === plain(b["from"], 40) && a["fromId"] === b["fromId"] && a["owner"] === b["owner"];
 const named = (says: unknown, me: string) => !!me && ` ${plain(says, 2000).toLowerCase().replace(/['’]s\b/g, "").replace(/[^\p{L}\p{N}]+/gu, " ")} `.includes(` ${me.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `);
 
-const BESIDE_M = 2;
+const BESIDE_M = 2, COUNTER_M = 6;
+/** Whoever names something that is sold there, wants it from somebody. */
+const orders = (says: unknown, where: Obj | null) => Object.keys(obj(obj(where?.["senses"])["prices"])).some((what) => named(says, what));
 /** What is held out doesn't always say whether it's the owner. When the owner has just spoken under that name, it's them: it is a hand, not an order. */
 const whose = (where: Obj, w: Obj): Obj => (isOffer(w) && w["owner"] === undefined && list(where["heard"]).some((h) => h["owner"] === true && plain(h["from"], 40) === plain(w["from"], 40)) ? { ...w, owner: true } : w);
 
@@ -70,7 +73,7 @@ function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "may
   const near = obj(where?.["senses"])["near"], out: Array<{ h: Obj; to: "yes" | "maybe" | "no" }> = [];
   for (const h of list(where?.["heard"])) {
     const mine = !!me && letters(plain(h["from"], 40)) === letters(me), alone = Array.isArray(near) && near.map(obj).filter((p) => letters(plain(p["name"], 40)) !== letters(me)).length <= 1;
-    const to = mine ? "no" : h["toYou"] !== false || named(h["says"], me) ? "yes" : h["owner"] === true || (h["visitor"] === true && (alone || (typeof h["far"] === "number" && h["far"] <= BESIDE_M))) || out.some((x) => x.to !== "no" && same(x.h, h)) ? "maybe" : "no";
+    const to = mine ? "no" : h["toYou"] !== false || named(h["says"], me) ? "yes" : h["owner"] === true || (h["visitor"] === true && (alone || (typeof h["far"] === "number" && (h["far"] <= BESIDE_M || (h["far"] <= COUNTER_M && orders(h["says"], where)))))) || out.some((x) => x.to !== "no" && same(x.h, h)) ? "maybe" : "no";
     out.push({ h, to });
   }
   return out;

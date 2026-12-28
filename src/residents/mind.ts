@@ -57,6 +57,7 @@ export class Minds implements SubagentRuntime {
   private readonly recent = new Map<string, Array<{ woke: string; said: string }>>();
   private readonly running = new Set<Promise<unknown>>();
   private readonly voices = new Map<string, Said>();
+  private readonly owed = new Map<string, { to: string; at: number }>();
   private readonly leftOff;
   constructor(private readonly o: MindOptions) { this.leftOff = localWakeStore(o.configFor).leftOff; }
 
@@ -97,6 +98,8 @@ export class Minds implements SubagentRuntime {
     const stranger = /^A visitor\b.* says to you: "/m.test(woke) && !/^(?!A visitor\b).{1,40} says to you: "/m.test(woke);
     const from = [...woke.matchAll(/^(.{1,40}?) says to you: "/gm)].map((m) => m[1]!);
     if (from.length && from.every((n) => this.o.residents.some((r) => r.id !== who.id && r.name === n))) this.o.model.neighbor(who.id);
+    // What they set out to do for somebody didn't work, and that somebody has heard nothing yet.
+    const owed = this.owed.get(who.id), left = !to && owed && Date.now() - owed.at < OWED_MS && WRONG.exec(woke);
     const past = this.recent.get(session) ?? [], [world, seen] = await Promise.all([this.o.where(who.id), this.o.asSaid(who.id)]), before = to ? answeredFor(seen, woke, who.name) : "";
     // In the order of the plugin: what they just know, then what this brings to mind.
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });
@@ -113,7 +116,7 @@ export class Minds implements SubagentRuntime {
     const messages: Message[] = [
       { role: "system", content: aboutThem(who, core.getSelfModel(who.id)?.identity || who.who, this.o.owner) },
       ...past.flatMap((t): Message[] => [{ role: "user", content: t.woke }, { role: "assistant", content: t.said }]),
-      { role: "user", content: [header, clock(), voiced(known), about, recall, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."` : ""].filter((s) => s?.trim()).join("\n\n") },
+      { role: "user", content: [header, clock(), voiced(known), about, recall, voiced(faceToFace(message)), before ? alreadySaid(to!, before) : hand?.take ? `To take it: DO: ${hand.take}   To turn it down: DO: refuse ${to}   To say something with it, add: , then say to ${to}: "..."` : to ? `They are waiting for what you say to that. To answer ${to} out loud: DO: say to ${to}: "..."   Words alone don't do anything: what you say you'll do now, you also do, with: , then ... after it.` : left ? `${owed!.to} is still waiting, and has heard nothing from you. ${FAR.test(left[1]!) ? `They can't hear you from here: go over to them, or let it be.` : `Tell them how it is: DO: say to ${owed!.to}: "..."`}` : ""].filter((s) => s?.trim()).join("\n\n") },
     ];
     let said = "";
     for (let round = 0; ; round++) {
@@ -125,10 +128,13 @@ export class Minds implements SubagentRuntime {
     }
     said = whole(oneByOne(said));
     if (to) said = outLoud(said, to);
+    if (to && !hand) said = wordsFirst(said, to);
     // They took so long that the world had their body say something. Two answers would be odd, so they go on from the first.
     const meanwhile = to && !before && SPEAKS.test(said) ? answeredFor(await this.o.asSaid(who.id), woke, who.name) : "";
     if (meanwhile) try { said = outLoud((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `Nobody heard that. ${alreadySaid(to!, meanwhile)}` }], [], stranger)).text, to!); } catch { said = splitAct(said).words; } // better nothing than twice
     said = refusing(said, held);
+    if (to && DOES.test(said) && !SPEAKS.test(said)) this.owed.set(who.id, { to, at: Date.now() });
+    else if (to || left) this.owed.delete(who.id);
     // Not the owner's words, whoever spoke: nobody owns what happens to them.
     core.appendEpisode(who.id, session, "user", happened(woke).slice(0, 2000), undefined, { owner: false });
     if (said) {
@@ -166,7 +172,7 @@ export function happened(woke: string): string {
   return lines.map((l) => { const at = / says to you: "|^And: "/.test(l) ? -1 : l.lastIndexOf("Nobody asked you for anything. This came from you."); return at < 0 ? l : l.slice(0, at).trim(); }).filter(Boolean).join("\n") || "Nobody had asked for anything.";
 }
 /** What they do next, on the same line as what they say, would be heard as a part of it. */
-export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then "));
+export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then ").replace(/["”][ \t.,;—–-]*(?:and )?then\b[ \t,]*(?:then|still)?:[ \t]*["“]/gi, " ").replace(/(["”])[ \t.,;]*[—–-]+[ \t]*(?:and )?then[ \t]+/gi, "$1, then "));
 /** The model stopped in the middle of what they say. Better a sentence less than half of one. */
 export function whole(said: string): string {
   const m = /^([\s\S]*\bDO:[^\n"]*")([^"\n]*)$/i.exec(said);
@@ -176,6 +182,12 @@ export function whole(said: string): string {
 }
 const clock = (now = new Date()) => `It's ${now.toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}.`;
 
+const OWED_MS = 60_000, DOES = /^[ \t>*_`]*DO:/im, WRONG = /didn't go as you thought: (.*)/, FAR = /\b(?:close enough|too far|far away)\b/i;
+/** Somebody waits for an answer. What they do about it can take a while or go wrong, and the answer would be lost with it: the words come first. */
+export function wordsFirst(said: string, to: string): string {
+  const who = to.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return said.replace(new RegExp(`^([ \\t>*_\`]*DO:[*_\`]*[ \\t]*)([^"\\n]+?),? then ((?:say|tell|answer|reply)\\b[^":\\n]*\\b${who}\\b[^"\\n]*"[^"\\n]*")`, "im"), "$1$3, then $2");
+}
 const SPEAKS = /^[ \t>*_`]*DO:[^\n]*\b(?:say|tell|answer|reply|whisper|shout)\b/im;
 const alreadySaid = (to: string, answer: string) => `You were slow, and you already answered ${to} without thinking: "${answer}" They heard that. If there is something to add that follows on from it, and doesn't say it again, add it: DO: say to ${to}: "..." Otherwise let it be.`;
 

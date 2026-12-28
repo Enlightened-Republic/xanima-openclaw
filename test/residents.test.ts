@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import Database from "better-sqlite3";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { happened, oneByOne, outLoud, whole } from "../src/residents/mind.js";
+import { happened, oneByOne, outLoud, whole, wordsFirst } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
 import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
@@ -310,6 +310,10 @@ test("saying no to a hand is refusing it, and saying no to a word stays a word",
   expect(offers(where("constructor"))[0]!.take).toBe("");
   expect(signs(where("hug"), "Pip", "Olive")).toContain("Nobody says whether that is the Olive you know.");
   expect(signs(where("hug"), "Pip", "Olive")).not.toContain("This is certain");
+  const asks = (says: string, far: number) => fitted({ heard: [{ id: "h", says, from: "Ann", visitor: true, toYou: false, far }], senses: { near: [{}, {}], prices: { "rye bread": "2 coins" } } }, "Pip")["heard"];
+  expect(asks("can I get a rye bread?", 4)).toHaveLength(1);
+  expect(asks("can I get a rye bread?", 9)).toHaveLength(0);
+  expect(asks("nice weather", 4)).toHaveLength(0);
   expect(fitted({ heard: [{ id: "h", says: "hi", from: "Ann", visitor: true, toYou: false, far: 1.2 }], senses: { near: [{}, {}] } }, "Pip")["heard"]).toHaveLength(1);
 });
 
@@ -328,6 +332,9 @@ test("strangers can only take up their part of the day", async () => {
 
 test("a second DO on the line of what they say is the next thing they do, not a part of it", () => {
   expect(oneByOne('Tea, then.\nDO: say to Ann: "Sit down." DO: make tea')).toBe('Tea, then.\nDO: say to Ann: "Sit down.", then make tea');
+  expect(oneByOne('DO: say to Ann: "Sure." — then nod at Zed')).toBe('DO: say to Ann: "Sure.", then nod at Zed');
+  expect(oneByOne('DO: say to Ann: "No." Then, then: "Sit down."')).toBe('DO: say to Ann: "No. Sit down."');
+  expect(oneByOne('DO: say to Ann: "First this — then that."')).toBe('DO: say to Ann: "First this — then that."');
   expect(oneByOne('DO: say to Ann: "I wrote DO: on the wall."')).toBe('DO: say to Ann: "I wrote DO: on the wall."');
 });
 
@@ -382,6 +389,21 @@ test("a talk is kept as what was said, without the sentences that stand around e
   expect(happened("You're bored. Nobody asked you for anything. This came from you. What do you want to do, if anything?")).toBe("You're bored.");
   expect(happened("Nobody asked you for anything. This came from you. What do you want to do?")).toBe("Nobody had asked for anything.");
 });
+
+test("somebody who waits for an answer hears it before anything else is done", () => {
+  expect(wordsFirst('Sure.\nDO: make Rose\'s tea, because she asked, then say to Rose: "Two coins."', "Rose")).toBe('Sure.\nDO: say to Rose: "Two coins.", then make Rose\'s tea, because she asked');
+  expect(wordsFirst('DO: go to the oven, then say to Rose: "Here.", then wave', "Rose")).toBe('DO: say to Rose: "Here.", then go to the oven, then wave');
+  for (const as of ['DO: say to Rose: "Yes.", then go to the oven, then say to Rose: "Done."', 'DO: go to the oven, then say to Ann: "Look at Rose."', "DO: go to the oven", 'Then say to Rose: "x"']) expect(wordsFirst(as, "Rose")).toBe(as);
+});
+
+test("when it goes wrong for somebody who has heard nothing yet, they are told so", async () => {
+  await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
+  await until(() => asked.length === 1);
+  answer = (_who, b) => (last(b).includes("a loaf, please") ? "DO: go to the cart" : "Fine.");
+  await townSays({ heard: [{ id: "a", says: "a loaf, please", from: "Rose", fromId: "rose", toYou: true }] });
+  await until(() => asked.length === 3, 5000);
+  expect(last(asked[2]!)).toContain('Rose is still waiting, and has heard nothing from you. Tell them how it is: DO: say to Rose: "..."');
+}, 15_000);
 
 test("who speaks and who stands there are one person", () => {
   const near = [{ visitor: true, doing: "standing" }], heard = [{ id: "a", says: "nice oven, really nice", from: "Rose", fromId: "visitor", visitor: true, toYou: true }];
