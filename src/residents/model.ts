@@ -11,9 +11,11 @@ import type { ResidentsConfig } from "./config.js";
 export interface ToolCall { id: string; type: "function"; function: { name: string; arguments: string } }
 export type Message = { role: "system" | "user"; content: string } | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] } | { role: "tool"; tool_call_id: string; content: string };
 export interface ToolDef { type: "function"; function: { name: string; description: string; parameters: object } }
-interface Spent { day: string; calls: Record<string, number>; strangers: Record<string, number>; in: number; cached: number; out: number }
+interface Spent { day: string; calls: Record<string, number>; strangers: Record<string, number>; neighbors: Record<string, number>; in: number; cached: number; out: number }
 
 const TIMEOUT_MS = 60_000, REST_MS = 60_000, REST_MAX_MS = 30 * 60_000;
+/** A chat among themselves: so many answers, and then a rest. */
+const CHAT = 8, CHAT_MS = 20 * 60_000;
 const today = (now = new Date()) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 
 /** The model could not be asked. The code tells SelfWaker that nobody did anything wrong. */
@@ -38,6 +40,16 @@ export class Model {
 
   /** Is there anything left for people from outside today? */
   forStrangers(who: string): boolean { return (this.spent.strangers[who] ?? 0) < this.o.strangersPerDay; }
+
+  /** Do they have an answer for somebody else who lives here, or have the two talked enough for now? */
+  forNeighbors(who: string, now = Date.now()): boolean { return (this.spent.neighbors[who] ?? 0) < this.o.neighborsPerDay && (this.chats.get(who) ?? []).filter((t) => now - t < CHAT_MS).length < CHAT; }
+  /** They answer one of them. */
+  neighbor(who: string, now = Date.now()): void {
+    this.spent.neighbors[who] = (this.spent.neighbors[who] ?? 0) + 1;
+    this.chats.set(who, [...(this.chats.get(who) ?? []).filter((t) => now - t < CHAT_MS), now]);
+    this.save();
+  }
+  private readonly chats = new Map<string, number[]>();
 
   /** `stranger`: somebody from outside is the reason for this question. */
   async ask(who: string, messages: Message[], tools: ToolDef[] = [], stranger = false): Promise<{ text: string; calls: ToolCall[] }> {
@@ -81,4 +93,4 @@ export class Model {
   }
   private save(): void { writeFileSync(`${this.file}.new`, JSON.stringify(this.kept)); renameSync(`${this.file}.new`, this.file); }
 }
-const fresh = (): Spent => ({ day: today(), calls: {}, strangers: {}, in: 0, cached: 0, out: 0 });
+const fresh = (): Spent => ({ day: today(), calls: {}, strangers: {}, neighbors: {}, in: 0, cached: 0, out: 0 });

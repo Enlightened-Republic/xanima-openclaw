@@ -95,6 +95,8 @@ export class Minds implements SubagentRuntime {
     const cfg = this.o.configFor(who.id), cut = message.indexOf(SCENE), woke = (cut < 0 ? message : message.slice(0, cut)).trim();
     const to = [...woke.matchAll(/^(?:A visitor called )?(.{1,40}) says to you: "/gm)].at(-1)?.[1];
     const stranger = /^A visitor\b.* says to you: "/m.test(woke) && !/^(?!A visitor\b).{1,40} says to you: "/m.test(woke);
+    const from = [...woke.matchAll(/^(.{1,40}?) says to you: "/gm)].map((m) => m[1]!);
+    if (from.length && from.every((n) => this.o.residents.some((r) => r.id !== who.id && r.name === n))) this.o.model.neighbor(who.id);
     const past = this.recent.get(session) ?? [], [world, seen] = await Promise.all([this.o.where(who.id), this.o.asSaid(who.id)]), before = to ? answeredFor(seen, woke, who.name) : "";
     // In the order of the plugin: what they just know, then what this brings to mind.
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });

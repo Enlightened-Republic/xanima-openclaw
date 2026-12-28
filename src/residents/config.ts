@@ -35,6 +35,8 @@ export interface ResidentsConfig {
     /** How many of `perResidentPerDay` strangers can take up together, so they never use up the day of somebody who lives there.
         After that a visitor's words wake nobody, and the world answers them in its own way. */
     strangersPerDay: number;
+    /** And how many the others in this file can take up, when they talk to them. Two who always have an answer would never stop. */
+    neighborsPerDay: number;
     /** Goes along with every question, such as `{ "reasoning_effort": "low" }`. */
     extra: Record<string, unknown>;
   };
@@ -79,7 +81,7 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
     world: { url: link(w["url"], "world.url"), ...(tokenFile ? { tokenFile: path(tokenFile) } : {}), ...(tokenEnv ? { tokenEnv } : {}) },
     model: {
       url: link(m["url"], "model.url"), name: need(m["name"], "model.name"), ...(str(m["keyEnv"]) ? { keyEnv: str(m["keyEnv"]) } : {}), ...(str(m["keyFile"]) ? { keyFile: path(str(m["keyFile"])) } : {}),
-      maxTokens: count(m["maxTokens"], 1200, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
+      maxTokens: count(m["maxTokens"], 1200, "model.maxTokens"), perResidentPerDay: each, strangersPerDay: count(m["strangersPerDay"], Math.floor(each * 0.4), "model.strangersPerDay"), neighborsPerDay: count(m["neighborsPerDay"], Math.floor(each * 0.2), "model.neighborsPerDay"), perDay: count(m["perDay"], 1000, "model.perDay"), extra: obj(m["extra"]),
     },
     residents, ...(str(c["owner"]) ? { owner: str(c["owner"]).slice(0, 40) } : {}),
     pulseSeconds: Math.max(1, count(c["pulseSeconds"], 3, "pulseSeconds")),

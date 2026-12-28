@@ -77,9 +77,9 @@ function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "may
 }
 
 /** The same `where`, with what is or may be meant for them as said to them, and what somebody wants of them too.
-    Without `strangers`, what visitors say or want is left to the world. */
-export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, strangers = true): Obj {
-  const mine = (o: Obj) => strangers || o["visitor"] !== true;
+    Without `strangers`, what visitors say or want is left to the world, and so is what comes from `enough`, by name. */
+export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, strangers = true, enough: readonly string[] = []): Obj {
+  const mine = (o: Obj) => (o["visitor"] === true ? strangers : !enough.some((n) => letters(n) === letters(plain(o["from"], 40))));
   const heard = sorted(where, me).filter((x) => x.to !== "no").map((x) => known(plain(x.h["id"], 80) && idOf !== key ? { ...x.h, id: idOf(x.h).slice(-100) } : x.h)).filter(mine), all = wants(where), senses = obj(where["senses"]);
   const waits = all.map((w) => known({ ...whose(where, w), id: `waiting-${idOf(w)}`.slice(-100), says: isOffer(w) ? `(without a word: ${wish(w)})` : `${wish(w)}, please` })).filter(mine);
   const near = withNames(where), news = Array.isArray(senses["news"]) && idOf !== key ? list(senses["news"]).map((x) => (plain(x["id"], 80) ? { ...x, id: idOf(x).slice(-100) } : x)) : null;

@@ -325,6 +325,27 @@ test("strangers can only take up their part of the day", async () => {
   expect(readConfig(settings({ model: { url: "http://x", name: "m" } })).model.strangersPerDay).toBe(60);
 }, 20_000);
 
+test("two who live there don't talk each other's day away, and still hear everybody else", async () => {
+  await live({ ...quietLife, owner: "Olive", model: { url: modelUrl, name: "pretend", perResidentPerDay: 40, neighborsPerDay: 3 } });
+  const says = (id: string, from: string, x = {}) => townSays({ heard: [{ id, says: `hello ${id}`, from, fromId: from.toLowerCase(), toYou: true, ...x }] });
+  for (const [i, id] of ["a", "b", "c"].entries()) { await says(id, "Bee"); await until(() => asked.length === i + 1, 3000); }
+  await says("d", "Bee"); await new Promise((r) => setTimeout(r, 1800));
+  expect(asked).toHaveLength(3); // the town answers this one
+  await says("e", "Bee", { visitor: true, fromId: "visitor" }); await until(() => asked.length === 4, 3000); // only called Bee
+  await says("f", "Olive", { visitor: true, owner: true }); await until(() => asked.length === 5, 3000);
+  await says("g", "Ann"); await until(() => asked.length === 6, 3000); // an agent, who has limits of their own
+  expect(last(asked[5]!)).toContain("hello g");
+}, 30_000);
+
+test("after a while of back and forth they let it rest, long before the day's part is used up", () => {
+  const m = new Model(readConfig(settings({ model: { url: "http://x", name: "m" } })).model, join(dir, "m"), { warn: () => {} });
+  for (let i = 0; i < 8; i++) { expect(m.forNeighbors("pip", i * 1000)).toBe(true); m.neighbor("pip", i * 1000); }
+  expect(m.forNeighbors("pip", 10_000)).toBe(false);
+  expect(m.forNeighbors("bee", 10_000)).toBe(true);
+  expect(m.forNeighbors("pip", 21 * 60_000)).toBe(true);
+  expect(readConfig(settings({ model: { url: "http://x", name: "m" } })).model.neighborsPerDay).toBe(30);
+});
+
 test("they know what they know by heart and what time it is, and a visitor is somebody who stands there", async () => {
   await live({ ...quietLife, residents: [{ id: "pip", name: "Pip", who: "A baker.", knows: ["The oven is called Bertha.", "You open at six."] }] });
   await townSays({ heard: [{ id: "a", says: "hi", from: "Rose", fromId: "visitor", visitor: true, toYou: true }] });
