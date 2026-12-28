@@ -469,6 +469,9 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   glance is left out, and tried again after a minute if they are still there, then less and less often.
 - **What it costs.** A glance is a call to that model with three small pictures, at most
   `perHour` and `perDay` for each agent. The pictures go to whoever runs it.
+  With `perDay` they are spread over the day, so that nobody goes blind in the evening: up to a
+  tenth in a row where all is new, then at a steady pace, first for what and who is new. A fifth
+  is kept for turns. A view they know keeps its words, and those cost nothing.
 
 - **Ether Hollow as it is now** can't answer for itself. `node worlds/ether-hollow-window.mjs
   --agent cade` does it for one agent, with a hidden browser on the same computer, and only

@@ -172,6 +172,27 @@ describe("what can go wrong", () => {
     await done("day", w, 1); w.on(2 * 3600_000); await w.e.tick("day"); await wait(60); expect(glances).toHaveLength(1);
     w.on(23 * 3600_000); await done("day", w, 2); expect(glances).toHaveLength(2);
   });
+  it("the day's glances last all day, first for what is new, with some kept for turns", async () => {
+    answer = () => seen(1);
+    const told = new Set<string>(); let view = "v0", who = ["Wren"];
+    const w = make({}, { perDay: 300, everySeconds: 0 });
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), who, names: ["Wren", "Moss"] }) as never);
+    w.store.see.mockImplementation(() => ({ look: true, why: "changed", novelty: 0.5, change: 0.1, view }) as core.Glimpse);
+    w.store.keep.mockImplementation(((_a: string, s: core.SightInput) => { told.add(s.view!); return { ok: true, id: "s" }; }) as never);
+    w.store.inFront = (() => (told.has(view) ? { text: "In front of you: A lamp." } : null)) as never;
+    const spent = async (f: () => Promise<unknown>) => { const n = glances.length; await f(); await until(() => w.e["eye"]("all").glancing === false); return glances.length - n; }, tick = () => spent(() => w.e.tick("all"));
+    // A day on their feet: a turn of the head every 45 s, six views in each place, somewhere else every two hours, always something stirring.
+    const hours: number[] = [];
+    for (let h = 0; h < 24; h++) { let n = 0; for (let i = 0; i < 80; i++) { view = `${Math.floor(h / 2)}-${i % 6}`; n += await tick(); w.on(45_000); } hours.push(n); }
+    expect(hours.reduce((a, b) => a + b)).toBeLessThanOrEqual(240); expect(Math.min(...hours)).toBeGreaterThanOrEqual(4); expect(Math.max(...hours)).toBeLessThanOrEqual(45);
+    // Nothing but new things: that empties it, and a turn still has its own look, and starts with the words.
+    for (let i = 0; i < 60; i++) { view = `new-${i}`; await tick(); w.on(1000); }
+    view = "dark-corner"; expect(await tick()).toBe(0);
+    let said = ""; expect(await spent(async () => { said = await w.e.before("all"); })).toBe(1); expect(said).toMatch(/In front of you: A lamp\./);
+    expect(await spent(async () => { await w.e.before("all"); await w.e.tick("all"); })).toBe(0); // just seen
+    // Someone comes along where all is known: that is worth one.
+    w.on(3600_000); view = "0-1"; await tick(); w.on(6000); expect(await tick()).toBe(0); who = ["Wren", "Moss"]; expect(await tick()).toBe(1); expect(await tick()).toBe(0);
+  }, 30_000);
   it("a glance that failed is tried again while they are still there, less and less often", async () => {
     answer = () => ({ status: 402, text: "" });
     const w = make({}, { everySeconds: 0 }); await done("again", w, 1);
