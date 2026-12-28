@@ -122,6 +122,7 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
       feed["posts"] = [mine, { id: "p0", author: "labfern", at: new Date(t0 - 3600_000).toISOString(), body: "From before." }, { id: "p9", author: "labmoss", at: now(), body: "Who wants tea?" }];
       for (let i = 0; i < 50 && !seen().posts.length; i++) await sleep(100);
       expect(seen().posts.map((p) => [p.id, p.about])).toEqual([["p1", "I painted the bench green."]]); // no turn was needed
+      expect(seen().posts[0]!.at).toBe(Date.parse(mine.at));
       mine.replies.push({ id: "r1", author: "labmoss", at: now(), body: "It suits you" }); feed["reacts"] = { p1: { spoon: 3 } };
       await sleep(1500);
       const said = await turn();
@@ -130,12 +131,17 @@ describe.skipIf(!HAVE_SERVER)("self-waking over the brain service", () => {
       await turn(); (feed["reacts"] as Record<string, object>)["p1"] = { spoon: 5 }; await sleep(1500); await turn();
       expect(seen().posts[0]).toMatchObject({ replies: 1, reactions: 5 });
       // Two days on. As long as the feed can't be read, nothing is settled.
-      seen((k) => { k.posts[0]!.at -= 48 * 3600_000; }); feed["offline"] = true; feed["posts"] = [];
+      seen((k) => { k.posts[0]!.at -= 48 * 3600_000; }); const all = feed["posts"]; feed["offline"] = true; feed["posts"] = [];
       await m.fire("gateway_stop", {}, {}); closeBooks();
       const again = await host({ selfWake: { enabled: true, pulseSeconds: 60, contact: { enabled: true, feeds: [{ url: `http://127.0.0.1:${(page.address() as AddressInfo).port}/` }] } } });
       const later = () => again.fire("before_prompt_build", { prompt: "hi", messages: [] }, { agentId: "labfern", sessionKey: "agent:labfern:main" });
       await later(); expect(seen().posts[0]!.done).toBeUndefined();
-      delete feed["offline"]; await later(); expect(seen().posts[0]!.done).toBe(true);
+      feed["posts"] = all; delete feed["offline"]; await later(); expect(seen().posts[0]!.done).toBe(true);
+      // One that fell off the feed: the brain hears that it is gone.
+      seen((k) => { delete k.posts[0]!.done; k.posts[0]!.at = Date.now(); }); feed["posts"] = [];
+      await again.fire("gateway_stop", {}, {}); const last = await host({ selfWake: { enabled: true, pulseSeconds: 60, contact: { enabled: true, feeds: [{ url: `http://127.0.0.1:${(page.address() as AddressInfo).port}/` }] } } });
+      await last.fire("before_prompt_build", { prompt: "hi", messages: [] }, { agentId: "labfern", sessionKey: "agent:labfern:main" });
+      expect(seen().posts[0]!.done).toBe(true); await last.fire("gateway_stop", {}, {});
       await again.fire("gateway_stop", {}, {});
     } finally { page.closeAllConnections(); await new Promise((r) => page.close(r)); }
   }, 30_000);
