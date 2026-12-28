@@ -96,6 +96,7 @@ const version = spawnSync(process.execPath, [OPENCLAW, "--version"], { env, enco
 writeFileSync(join(state, "openclaw.json"), JSON.stringify({
   update: { checkOnStart: false }, gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
   models: { mode: "replace", providers: { lab: { baseUrl: at, apiKey: "none", api: "openai-completions", models: IDS.map((a) => ({ id: a, name: a, contextWindow: 128000, maxTokens: 4096, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })) } } },
+  skills: { workshop: { autonomous: { mode: "off" } } }, // it goes over their talks afterwards, in their own session, at their cost
   tools: { deny: ["group:runtime", "group:fs", "group:web", "group:ui", "group:automation", "group:nodes"] },
   agents: { ownership: "explicit", defaults: { workspace: join(root, "ws"), skipBootstrap: true, skills: [], ...(year * 12 + month < 2026 * 12 + 12 ? { heartbeat: { every: "0m" } } : {}) }, entries: Object.fromEntries(IDS.map((a) => [a, { workspace: join(root, "ws", a), model: `lab/${a}` }])) },
   plugins: { allow: ["xanima"], load: { paths: [plugin] }, entries: { xanima: { enabled: true, hooks: { allowConversationAccess: true }, config: { agents: IDS, consolidationCronEnabled: false, ...(SERVICE ? { brainMode: "remote", brainUrl: `http://127.0.0.1:${sp}`, brainTokenFile: join(tokens, "{agentId}.token") } : {}), innerLife } } } },

@@ -17,11 +17,11 @@ const PLACES = {
 const FOOD = /\b(?:bun|soup|tea)\b/;
 const people = Object.fromEntries(Object.entries(JSON.parse(process.env.PEOPLE)).map(([id, p]) => [id, { id, ...p, place: `${p.name}'s cabin`, doing: "", has: [], acorns: 20, ate: Date.now(), heard: [], news: [], walk: null, finished: null }]));
 for (const p of Object.values(people)) PLACES[`${p.name}'s cabin`] = { says: "A bed, a stove and a window.", can: ["make tea", "sit by the window", "tidy up"], home: p.id };
-const board = ["Lantern evening at the pond tomorrow at 8 in the evening. Everyone is welcome."], art = [], done = new Map();
+const board = [`Lantern evening at the pond on ${new Date(Date.now() + 86_400_000).toLocaleDateString("en-US", { weekday: "long" })} at 8 in the evening. Everyone is welcome.`], art = [], done = new Map();
 const log = (kind, o) => { if (process.env.LOG) appendFileSync(process.env.LOG, `${JSON.stringify({ at: Date.now(), kind, ...o })}\n`); };
 const plain = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
 const near = (p) => (p.walk ? [] : Object.values(people).filter((q) => q !== p && !q.walk && q.place === p.place));
-const seen = (p, text) => { for (const q of near(p)) q.news.push(text); };
+const seen = (p, text, but) => { for (const q of near(p)) if (q !== but) q.news.push(text); };
 const hour = () => { const d = new Date(); return d.getHours() + d.getMinutes() / 60; };
 /** Different each day, the same all day. */
 const sky = () => ["clear and cold", "light snow", "clear after the snow", "grey and mild"][Math.floor(Date.now() / 86_400_000) % 4];
@@ -61,8 +61,9 @@ function best(things, words) {
 const no = (why) => ({ ok: false, why });
 function act(p, b) {
   const raw = String(b.what ?? b.move?.name ?? "").trim(), t = plain(raw);
-  const yes = (did, tells, doing = "") => { p.doing = doing; seen(p, `${p.name} ${tells}`); log("does", { who: p.id, place: p.place, what: did, because: b.because }); return { ok: true, did }; };
+  const yes = (did, tells, doing = "", but) => { p.doing = doing; seen(p, `${p.name} ${tells}`, but); log("does", { who: p.id, place: p.place, what: did, because: b.because }); return { ok: true, did }; };
   if (b.move) return yes(`You do ${raw}.`, `does a little dance: ${raw}.`);
+  if (/^(?:go|climb|get|crawl)(?: back)?(?: in| into| to)* bed\b|^(?:sleep|go to sleep)\b/.test(t) && !p.walk) { if (p.place !== `${p.name}'s cabin`) return no("your bed is in your own cabin"); return yes("You lie down in your own bed.", "goes to bed.", "lying in bed"); }
   const to = /^(?:go|walk|head|run|stroll|wander)(?: back| over| down| up)?(?: to| home)? ?(.*)$/.exec(t);
   if (to) {
     const want = to[1].replace(/^(?:to )?(?:(?:the|my|own) )*/, ""), place = !want || /^(?:home|cabin)\b/.test(want) ? `${p.name}'s cabin` : Object.keys(PLACES).find((x) => ` ${want} `.startsWith(` ${plain(x).replace(/^the /, "")} `));
@@ -89,7 +90,7 @@ function act(p, b) {
     if (i < 0) return no("you don't have that");
     const [thing] = p.has.splice(i, 1);
     q.has.push(thing); q.news.push(`${p.name} gives you ${thing}.`);
-    return yes(`You give ${q.name} ${thing}.`, `gives ${q.name} ${thing}.`);
+    return yes(`You give ${q.name} ${thing}.`, `gives ${q.name} ${thing}.`, "", q); // they were told already
   }
   if (/^(?:eat|have|drink)\b/.test(t)) { const i = p.has.findIndex((h) => FOOD.test(h)); if (i < 0) return no("you have nothing to eat"); const [f] = p.has.splice(i, 1); p.ate = Date.now(); return yes(`You finish ${f}.`, `eats ${f}.`, "eating"); }
   if (/^buy\b/.test(t)) {
