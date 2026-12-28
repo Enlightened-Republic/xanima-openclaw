@@ -2,7 +2,7 @@
 //
 //   node ether-hollow-window.mjs --agent cade [--port 8130] [--site https://etherhollow.enlightenedrepublic.online]
 //        [--playwright <folder with playwright-core>] [--chrome <path>] [--every 3] [--fps 1] [--near 80]
-//        [--spare 3] [--ready]
+//        [--spare 3] [--ready] [--with-parent] [--trouble <folder>]
 //
 // It opens the town's own web page in a browser nobody sees, stands where the agent's body stands
 // (the crew snapshot the page shows everyone), and answers the world questions of src/world.ts and
@@ -16,24 +16,31 @@
 // It listens on this computer only. While the body sleeps the eyes are closed, and the browser too,
 // unless the question says they are up (`up: true`): someone who thinks or talks is awake.
 // To stay light it draws a few frames a second (--fps) and takes a picture every few seconds (--every).
-// Only while it turns or goes somewhere does it draw faster. Pictures are held in memory, never on disk.
+// Only while it turns or goes somewhere does it draw faster. Pictures are held in memory, never on disk,
+// but for one of a page that got stuck: the last five are in --trouble (a folder with the system's temporary files).
+// A page that got stuck is closed and opened anew, at once the first time and then with longer and longer pauses.
+// --with-parent: end when the program that started this one ends, for a start script under Windows' Task
+// Scheduler, which stops the script and leaves what it started.
 // The town page needs about 2 GB. The eyes stay closed while the computer has less than --spare GB free,
 // and close when it gets down to 1 GB.
 // Opening takes most of a minute. With --ready the page stays open while they sleep, hardly drawing,
 // with the eyes already where the body lies, so that they see the moment they are up. --near draws only what is that close, in metres.
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { freemem } from "node:os";
-import { resolve } from "node:path";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { freemem, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
 const W = 960, H = 720, CLIP = { x: 120, y: 55, width: 700, height: 490 }; // the part of the page without buttons
-const TURN = 60 / 260; // degrees for each pixel of dragging
+const TURN = (0.004 * 180) / Math.PI; // degrees for each pixel of dragging
 const VIEW = 75; // degrees from the left of a picture to the right
 const BACK = 1.4; // how far behind someone it follows
 const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000, UP_MS = 5 * 60_000, REST_MS = 60_000, FRESH_MS = 12 * 3600_000;
+const MISSES = 3, STUCK_MS = 120_000, PAUSES = [0, 1, 2, 5, 10, 20, 30].map((m) => m * 60_000), WELL_MS = 10 * 60_000;
+const CLOSE = 2, APART = 3; // metres: too close to see, and where the eyes go then
 const FAR = { x: 590, z: 590 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const round = (n) => Math.round(n * 10) / 10;
@@ -47,6 +54,16 @@ export function bodyOf(state, agent) {
 }
 /** Where the page has to follow someone to, for the eyes to end up at x, z while they look along `facing` (degrees, 0 = north, left is more). */
 export const spotFor = (x, z, facing) => ({ x: x - BACK * Math.sin((facing * Math.PI) / 180), z: z - BACK * Math.cos((facing * Math.PI) / 180) });
+/** Where the eyes go for a body at b. The town puts everyone who comes to one place on the same spot, so with
+ *  company that close they step back and look at them. */
+export function eyesFor(state, agent, b) {
+  const by = Object.entries(state?.crew ?? {}).filter(([id, c]) => id !== agent && typeof c?.x === "number" && typeof c?.z === "number" && Math.hypot(c.x - b.x, c.z - b.z) < CLOSE);
+  const own = b.yaw + 180; // a body with yaw 0 looks south
+  if (!by.length) return { x: b.x, z: b.z, facing: own, by: "" };
+  const x = by.reduce((n, [, c]) => n + c.x, 0) / by.length, z = by.reduce((n, [, c]) => n + c.z, 0) / by.length, dx = x - b.x, dz = z - b.z;
+  const facing = Math.hypot(dx, dz) < 0.7 ? own : (Math.atan2(-dx, -dz) * 180) / Math.PI, a = (facing * Math.PI) / 180;
+  return { x: x + APART * Math.sin(a), z: z + APART * Math.cos(a), facing, by: by.map(([id]) => id).sort().join() };
+}
 /** Who can be in view from x, z along `facing`: a good deal wider than the picture, because the snapshot is late and people walk about. */
 export function whoIn(state, agent, { x, z }, facing) {
   const names = [], who = [], STEP = 15;
@@ -62,8 +79,9 @@ export function whoIn(state, agent, { x, z }, facing) {
 /** The short way round, -180 to 180. */
 export const turnBy = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
 
-export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3, ready = false }) {
+export function makeWindow({ agent, site, port, launch, log = () => {}, every = 3, fps = 1, near: reach = 0, spare = 3, free = () => freemem() / 1024 ** 3, ready = false, trouble = join(tmpdir(), "xanima-eyes-trouble"), stuckMs = STUCK_MS, pauses = PAUSES }) {
   let spot = FAR, seenAt = null, body = null, town = null, stateAt = 0, page = null, browser = null, opening = null, facing = 0, stands = null, turning = false, walking = false, taking = false, sounds = "", used = 0, up = 0, opened = 0, resting = false, still = 0, shot = 0, line = Promise.resolve();
+  let misses = 0, heard = 0, asked = 0, since = 0, tries = 0, notBefore = 0, lost = "", goal = null, was = null, said = 0, plain = "", mending = false, errors = [];
   const shots = new Map(), here = `http://127.0.0.1:${port}`;
   const queue = (f) => (line = line.then(f, f)); // one thing at a time with one body
 
@@ -76,66 +94,118 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   /** How many frames a second the page may draw. */
   const pace = (n) => page?.evaluate((ms) => { window.__frameMs = ms; }, 1000 / n).catch(() => {});
   const asleep = (me) => !!me?.asleep && Date.now() - up > UP_MS;
-  async function close(why) { const b = browser; browser = page = stands = null; opening = null; shots.clear(); if (b) { log(`eyes closed: ${why}`); await b.close().catch(() => {}); } }
+  const soon = (p, ms = 10_000) => Promise.race([p, sleep(ms).then(() => { throw new Error("no answer"); })]); // a frozen page never answers
+  async function close(why) {
+    const b = browser; browser = page = stands = goal = null; opening = null; shots.clear();
+    line = Promise.resolve(); turning = walking = taking = false; // what waits for the old page may wait for ever
+    if (b) { log(`eyes closed: ${why}`); await soon(b.close()).catch((e) => log(`the browser did not close: ${e.message}`)); }
+  }
+  /** The next try comes at once, the ones after it later and later. */
+  const pause = () => { const ms = pauses[Math.min(tries++, pauses.length - 1)]; notBefore = Date.now() + ms; if (ms) log(`next try in ${Math.round(ms / 1000)} s`); };
+  /** Why this page is no use any more, or "". */
+  function stuck() {
+    if (!page) return "";
+    const now = Date.now();
+    return lost || (misses >= MISSES ? `did not get there ${misses} times` : now - Math.max(heard, opened) > stuckMs ? "the page says nothing any more" : since && now - since > stuckMs ? "no new picture" : "");
+  }
+  /** Say what is known about it, keep a picture of it, and start again. A new browser, because after lost graphics the old one keeps 3D switched off. */
+  async function mend(why) {
+    if (mending) return;
+    mending = true;
+    try {
+      const p = page, at = (o) => (o ? `${round(o.x)}, ${round(o.z)}` : "nowhere"), ago = heard ? `${Math.round((Date.now() - heard) / 1000)} s ago` : "never";
+      const alive = await soon(p.evaluate(() => `answers, ${window.ehBoot?.lost ? "graphics lost" : "graphics there"}, ${window.ehBoot?.last ?? "no steps"}`)).catch((e) => String(e.message).split("\n")[0]);
+      log(`stuck: ${why}. Page: ${alive}; it stands at ${at(seenAt)}, wanted ${at(goal)}, facing ${Math.round(facing)}, last heard ${ago}, open for ${Math.round((Date.now() - opened) / 60_000)} min${errors.length ? `; errors: ${errors.join(" | ")}` : ""}`);
+      try {
+        const jpeg = await p.screenshot({ type: "jpeg", quality: 80, timeout: 10_000 });
+        mkdirSync(trouble, { recursive: true });
+        const file = join(trouble, `${agent}-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`);
+        writeFileSync(file, jpeg); log(`its picture: ${file}`);
+        for (const f of readdirSync(trouble).filter((n) => n.startsWith(`${agent}-2`) && n.endsWith(".jpg")).sort().slice(0, -5)) rmSync(join(trouble, f));
+      } catch (e) { log(`no picture of it: ${String(e.message).split("\n")[0]}`); }
+      pause();
+      if (page === p) await close("stuck");
+    } finally { mending = false; }
+  }
   function open() {
     return (opening ??= (async () => {
       const t = Date.now();
-      browser = await launch();
-      browser.on("disconnected", () => { browser = page = stands = opening = null; });
-      const p = await browser.newPage({ viewport: { width: W, height: H } });
+      const b = browser = await launch();
+      lost = ""; errors = []; misses = heard = since = 0; seenAt = null; spot = FAR;
+      b.on("disconnected", () => { if (browser !== b) return; log("the browser ended by itself"); pause(); void close("gone"); });
+      const p = await b.newPage({ viewport: { width: W, height: H } });
       await p.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); let last = 0; window.__frameMs = 0; window.requestAnimationFrame = (f) => { const left = window.__frameMs - (performance.now() - last) - 8; const go = () => raf((t) => { last = performance.now(); f(t); }); return left > 4 ? setTimeout(go, left) : go(); }; });
+      const wrong = (m) => { m = String(m).split("\n")[0].slice(0, 160); if (!errors.includes(m)) errors = [...errors, m].slice(-5); };
+      p.on("console", (m) => { if (m.type() !== "error") return; if (m.text() === "eyes: graphics lost") lost = "the graphics were lost"; else wrong(m.text()); });
+      p.on("pageerror", (e) => wrong(e.message));
+      p.on("crash", () => { lost = "the page crashed"; });
+      await p.addInitScript(() => window.addEventListener("webglcontextlost", () => console.error("eyes: graphics lost"), true));
       await p.goto(`${here}/?3d&lite=1&pack=phone&follow=Eyes${reach ? `&near=${reach}` : ""}`, { waitUntil: "commit" });
       const up = Date.now() + 240_000;
-      while (!(await p.evaluate(() => window.ehBoot?.done).catch(() => false))) { if (Date.now() > up) throw new Error("the town's page did not open"); await sleep(500); }
+      while (!(await soon(p.evaluate(() => window.ehBoot?.done)).catch(() => false))) { if (Date.now() > up) throw new Error("the town's page did not open"); await sleep(500); }
       await sleep(1500);
-      await p.keyboard.press("v"); // from watching to walking
+      await soon(p.keyboard.press("v")); // from watching to walking
       await sleep(1500);
       facing = 0; page = p; opened = Date.now(); resting = false;
-      log(`eyes open after ${round((Date.now() - t) / 1000)} s, drawn by ${(await p.evaluate(() => window.ehLite?.renderer).catch(() => "")) || "an unknown card"}`); // SwiftShader or Basic Render here means the processor does the drawing
-    })().catch(async (e) => { log(`could not open: ${String(e.message).split("\n")[0]}`); await close("trouble"); }));
+      log(`eyes open after ${round((Date.now() - t) / 1000)} s, drawn by ${(await soon(p.evaluate(() => window.ehLite?.renderer)).catch(() => "")) || "an unknown card"}`); // SwiftShader or Basic Render here means the processor does the drawing
+    })().catch(async (e) => { log(`could not open: ${String(e.message).split("\n")[0]}`); pause(); await close("trouble"); }));
   }
   /** The page says every two seconds or so where it stands. */
   const near = (p, m = 0.8) => !!seenAt && Math.hypot(seenAt.x - p.x, seenAt.z - p.z) < m;
   const say = (what) => page.evaluate((m) => window.postMessage(m, "*"), what);
   /** The page follows a spot, and lets go of it there. */
   async function stand(x, z) {
+    const p = page, same = () => { if (page !== p) throw new Error("the page was closed"); };
     walking = true;
     await pace(20);
     try {
-      const at = spotFor(x, z, facing);
-      spot = at; seenAt = null;
+      spot = spotFor(x, z, facing);
       await say("eh-follow:Eyes");
-      for (let i = 0; i < 60 && !near({ x, z }); i++) await sleep(250);
+      // It stops BACK metres short of the spot, in the direction it faces. So where it stops shows which way that really is.
+      for (let i = 0; i < 2; i++) {
+        spot = spotFor(x, z, facing); seenAt = was = null; said = 0;
+        const beside = (o) => !!o && Math.abs(Math.hypot(o.x - spot.x, o.z - spot.z) - BACK) < 0.2, there = () => said > 2 && beside(was) && beside(seenAt) && Math.hypot(was.x - seenAt.x, was.z - seenAt.z) < 0.1;
+        for (let n = 0; n < 60 && !there(); n++) { await sleep(250); same(); }
+        if (!there()) break;
+        const really = (Math.atan2(seenAt.x - spot.x, seenAt.z - spot.z) * 180) / Math.PI, off = turnBy(facing, really);
+        if (Math.abs(off) > 3) { log(`faced ${Math.round(Math.abs(off))} degrees further ${off > 0 ? "left" : "right"} than it thought`); facing = ((really % 360) + 360) % 360; }
+        if (near({ x, z })) break;
+      }
       await say("eh-follow:");
       await sleep(2500); // it has to let go first, or it goes along
+      same();
       spot = FAR; // whoever was followed is not in the picture
       seenAt = null;
-      for (let i = 0; i < 60 && !seenAt; i++) await sleep(250);
-      await sleep(1500);
-      if (!near({ x, z })) { stands = null; log("did not get there, trying again"); return false; }
-      await page.keyboard.press("f"); // through their own eyes
-      await sleep(1000);
-      stands = { x, z };
+      for (let i = 0; i < 60 && !seenAt; i++) { await sleep(250); same(); }
+      await sleep(1500); same();
+      if (!near({ x, z })) { stands = null; misses++; log(`did not get there, trying again: ${seenAt ? `it stands at ${round(seenAt.x)}, ${round(seenAt.z)}` : "it doesn't say where it is"}, wanted ${round(x)}, ${round(z)}`); return false; }
+      await p.keyboard.press("f"); // through their own eyes
+      await sleep(1000); same();
+      stands = { x, z }; misses = 0; since = Date.now();
       log(`stands at ${round(x)}, ${round(z)}`);
       return true;
-    } finally { walking = false; }
+    } finally { if (page === p) walking = false; }
   }
   /** Degrees, left is more. */
   async function turn(by) {
+    const p = page;
     turning = true;
     await pace(20);
     try {
-      for (let left = by / TURN; Math.abs(left) > 2;) { const k = Math.max(-500, Math.min(500, left)), from = k > 0 ? 730 : 230; await page.mouse.move(from, 400); await page.mouse.down(); await page.mouse.move(from - k, 400, { steps: 8 }); await page.mouse.up(); left -= k; await sleep(150); }
-      facing = (((facing + by) % 360) + 360) % 360;
+      for (let left = Math.round(by / TURN); left;) { const k = Math.max(-500, Math.min(500, left)), from = k > 0 ? 730 : 230; await p.mouse.move(from, 400); await p.mouse.down(); await p.mouse.move(from - k, 400, { steps: 8 }); await p.mouse.up(); if (page !== p) return; left -= k; facing = (((facing + k * TURN) % 360) + 360) % 360; await sleep(150); }
       await sleep(400);
-    } finally { turning = false; still = Date.now(); await pace(fps); }
+    } finally { if (page === p) { turning = false; still = Date.now(); await pace(fps); } }
   }
-  /** The body and the eyes in the same place. */
+  /** The eyes where the body is, or a step back from whoever stands right there. */
   async function follow(b) {
-    if (stands && Math.hypot(stands.x - b.x, stands.z - b.z) < 0.5) return;
-    if (!(await stand(b.x, b.z))) return;
-    await turn(turnBy(facing, b.yaw + 180)); // a body with yaw 0 looks south
+    const g = plain && plain === `${round(b.x)},${round(b.z)}` ? { ...eyesFor(null, agent, b) } : eyesFor(town, agent, b), had = goal;
+    if (stands && had && Math.hypot(had.x - g.x, had.z - g.z) < (g.by && had.by ? 1 : 0.5)) { if (g.by !== had.by && g.by) { goal = { ...g, x: had.x, z: had.z }; await turn(turnBy(facing, g.facing)); } return; }
+    goal = g;
+    if (!(await stand(g.x, g.z))) { if (g.by) plain = `${round(b.x)},${round(b.z)}`; return; } // no room behind them: from the body's own place
+    await turn(turnBy(facing, g.facing));
   }
+  /** Nobody stares at one spot all day, and with company they look back at them. */
+  const glanceAbout = () => turn(goal?.by && Math.abs(turnBy(facing, goal.facing)) > 20 ? turnBy(facing, goal.facing) : 60);
   const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, who: s.who, names: s.names, jpeg: s.jpeg });
 
   async function see(b) {
@@ -146,18 +216,23 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
     used = Date.now();
     if (resting) { resting = false; still = Date.now(); await pace(fps); }
     if (!page && !opening && free() < spare) return { ok: false, why: "too little memory" };
-    if (!page) { void open(); return { ok: false, why: "waking up" }; }
+    if (Date.now() - asked > 30_000) since = Date.now(); // nobody asked, so no picture was missed
+    asked = Date.now();
+    if (!page) { since = asked; if (asked >= notBefore) void open(); return { ok: false, why: "waking up" }; }
+    const bad = stuck();
+    if (bad || mending) { if (bad) void mend(bad); return { ok: false, why: "waking up" }; }
     const last = [...shots.values()].at(-1);
     if (stands && !walking && seenAt && !near(stands, 3)) { log("was moved, going back"); stands = null; }
     if (stands && !walking && last && (turning || taking || (last.at > still && Date.now() - last.at < every * 1000))) return picture({ ...last, turning });
-    if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (Date.now() - still > STILL_MS) await turn(60); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`)); // nobody stares at one spot all day
+    if (!walking && !turning) void queue(async () => { if (!page) return; await follow(me); if (page && stands && Date.now() - still > STILL_MS) await glanceAbout(); }).catch((e) => log(`could not move: ${String(e.message).split("\n")[0]}`));
     if (walking || !stands) return { ok: false, why: "on the way" };
     const s = { id: `${agent}-${Date.now().toString(36)}-${++shot}`, at: Date.now(), place: `${Math.round(me.x / 4)},${Math.round(me.z / 4)}`, position: { x: round(me.x), z: round(me.z) }, facing: Math.round(facing), walking: false, turning, ...whoIn(town, agent, stands, facing), jpeg: "" };
     taking = true;
     try { s.jpeg = (await page.screenshot({ type: "jpeg", quality: 85, clip: CLIP, timeout: 10_000 })).toString("base64"); } finally { taking = false; }
     if (walking || !stands) return { ok: false, why: "on the way" }; // they left while it was taken
     s.turning ||= turning;
-    shots.set(s.id, s);
+    shots.set(s.id, s); since = s.at;
+    if (s.at - opened > WELL_MS) tries = 0;
     if (shots.size > 200) shots.delete(shots.keys().next().value);
     return picture(s);
   }
@@ -203,7 +278,7 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
         const r = await answer(JSON.parse(raw));
         return r ? json(r) : json({ error: "nobody by that name here" }, 404);
       }
-      if (u.pathname === "/api/visitors") { try { const v = JSON.parse(raw); if (typeof v.x === "number" && typeof v.z === "number") seenAt = v; } catch { /* not one */ } return json({ others: [{ sid: "aaaaaaaaaaaa", x: spot.x, y: 0, z: spot.z, h: 0, look: { cap: 0, backpack: 0, skin: 0, pants: 0 }, ai: { name: "Eyes", color: "cyan" } }], n: 2 }); }
+      if (u.pathname === "/api/visitors") { try { const v = JSON.parse(raw); if (typeof v.x === "number" && typeof v.z === "number") { was = seenAt; seenAt = v; said++; heard = Date.now(); } } catch { /* not one */ } return json({ others: [{ sid: "aaaaaaaaaaaa", x: spot.x, y: 0, z: spot.z, h: 0, look: { cap: 0, backpack: 0, skin: 0, pants: 0 }, ai: { name: "Eyes", color: "cyan" } }], n: 2 }); }
       if (req.method !== "GET" && req.method !== "HEAD") return json({});
       if (u.pathname === sounds) return json({ error: "eyes only" }, 404); // the town without its sounds, which are most of its weight
       const r = await fetch(site + u.pathname + u.search, { method: req.method, redirect: "follow" });
@@ -218,9 +293,11 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
   async function rest() {
     const me = await look(), idle = Date.now() - used;
     const why = free() < Math.min(1, spare) ? "too little memory" : ready ? (asleep(me) && page && Date.now() - opened > FRESH_MS ? "a fresh start" : "") : asleep(me) ? "asleep" : idle > IDLE_MS ? "nobody is looking" : "";
+    const bad = stuck();
+    if (bad) return mend(bad);
     if (page && why) await queue(() => close(why));
     if (!ready || !me) return;
-    if (!page) { if (!opening && free() >= spare) await open(); return; }
+    if (!page) { if (!opening && Date.now() >= notBefore && free() >= spare) await open(); return; }
     if (idle < REST_MS || turning || walking) return;
     await queue(async () => { if (page) await follow(me); }); // already there when they get up
     if (page && Date.now() - used >= REST_MS) { resting = true; await pace(0.5); }
@@ -238,8 +315,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (!agent || !/^[a-z0-9_-]+$/i.test(agent)) { console.error("--agent <id> is needed"); process.exit(1); }
   const lib = createRequire(pathToFileURL(resolve(flag("playwright", import.meta.dirname), "x.js")).href), pw = (() => { try { return lib("playwright-core"); } catch { return lib("playwright"); } })();
   const args = ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", ...(process.argv.includes("--software") ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] : [])];
-  const w = makeWindow({ agent, port, ready: process.argv.includes("--ready"), every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
+  const w = makeWindow({ agent, port, ready: process.argv.includes("--ready"), ...(flag("trouble") ? { trouble: resolve(flag("trouble")) } : {}), every: Math.max(1, Number(flag("every", 3)) || 3), near: Number(flag("near", 0)) || 0, spare: Math.max(0, Number(flag("spare", 3))), fps: Math.min(30, Math.max(1, Number(flag("fps", 1)) || 1)), site: flag("site", "https://etherhollow.enlightenedrepublic.online").replace(/\/+$/, ""), log: (m) => console.log(new Date().toISOString(), m), launch: () => pw.chromium.launch({ args, ...(chrome ? { executablePath: chrome } : process.platform === "win32" ? { channel: "msedge" } : {}) }) });
   await w.start();
   console.log(`eyes for ${agent} on http://127.0.0.1:${port}/world`);
-  for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => void w.stop().then(() => process.exit(0)));
+  let ending = false;
+  const end = () => { if (ending) return; ending = true; setTimeout(() => process.exit(1), 15_000); void w.stop().catch(() => {}).then(() => process.exit(0)); };
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) try { process.on(s, end); } catch { /* not on this system */ }
+  if (process.argv.includes("--with-parent")) { const pid = process.ppid; setInterval(() => { try { process.kill(pid, 0); } catch (e) { if (e.code === "ESRCH") { console.log(new Date().toISOString(), "what started this has ended"); end(); } } }, 3000); }
 }
