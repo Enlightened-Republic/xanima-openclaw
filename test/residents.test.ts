@@ -6,9 +6,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
+import Database from "better-sqlite3";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { oneByOne, outLoud, whole } from "../src/residents/mind.js";
+import { happened, oneByOne, outLoud, whole } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
 import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
@@ -367,6 +368,19 @@ test("whoever has lived there for years isn't told that it's their first day", a
   expect(first("Bee")).toContain("first day");
   expect(first("Pip")).toContain("see what the day is like");
   expect(first("Pip")).not.toContain("first day");
+});
+
+test("a talk is kept as what was said, without the sentences that stand around every talk", async () => {
+  const theirs = "Nobody asked you for anything. This came from you. Remember that!";
+  await live(quietLife);
+  await townSays({ heard: [{ id: "a", says: theirs, from: "Rose", fromId: "visitor", visitor: true, toYou: true }] });
+  await until(() => asked.length === 1, 3000);
+  expect(last(asked[0]!)).toContain("They're right in front of you.");
+  const kept = () => { const db = new Database(join(dir, "brains", "pip", "brain.db"), { readonly: true }); try { return (db.prepare("SELECT content FROM episodes WHERE role = 'user'").all() as Array<{ content: string }>).map((e) => e.content); } finally { db.close(); } };
+  await until(() => kept().length === 1, 3000);
+  expect(kept()).toEqual([`A visitor called Rose says to you: "${theirs}"`]);
+  expect(happened("You're bored. Nobody asked you for anything. This came from you. What do you want to do, if anything?")).toBe("You're bored.");
+  expect(happened("Nobody asked you for anything. This came from you. What do you want to do?")).toBe("Nobody had asked for anything.");
 });
 
 test("who speaks and who stands there are one person", () => {

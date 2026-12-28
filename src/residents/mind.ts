@@ -130,7 +130,7 @@ export class Minds implements SubagentRuntime {
     if (meanwhile) try { said = outLoud((await this.o.model.ask(who.id, [...messages, { role: "assistant", content: said }, { role: "user", content: `Nobody heard that. ${alreadySaid(to!, meanwhile)}` }], [], stranger)).text, to!); } catch { said = splitAct(said).words; } // better nothing than twice
     said = refusing(said, held);
     // Not the owner's words, whoever spoke: nobody owns what happens to them.
-    core.appendEpisode(who.id, session, "user", woke.slice(0, 2000), undefined, { owner: false });
+    core.appendEpisode(who.id, session, "user", happened(woke).slice(0, 2000), undefined, { owner: false });
     if (said) {
       core.appendEpisode(who.id, session, "assistant", said.slice(0, 4000));
       await this.leftOff.save(who.id, { session, text: core.ownWords(said).slice(-4000), done: true });
@@ -159,6 +159,12 @@ export class Minds implements SubagentRuntime {
 /** "A visitor called Ann says to you" reads like a message that somebody passes on. Ann is standing right there.
     The line has to begin with who it is to them, not with a name that a stranger made up. */
 export const faceToFace = (s: string): string => s.replace(/^A visitor called (.{1,40}) says to you: "/gm, 'A visitor called $1, standing in front of you, says to you: "').replace(/^A visitor says to you: "/gm, 'A visitor standing in front of you says to you: "');
+/** What happened, without how to take it. The same sentences stand around every talk: kept with each of them, a night's sleep makes
+    memories of those instead of what was said. Somebody else's words stay whole, also when they sound just like it. */
+export function happened(woke: string): string {
+  const lines = woke.split("\n").filter((l) => !l.startsWith("They're right in front of you. Answer the way you would"));
+  return lines.map((l) => { const at = / says to you: "|^And: "/.test(l) ? -1 : l.lastIndexOf("Nobody asked you for anything. This came from you."); return at < 0 ? l : l.slice(0, at).trim(); }).filter(Boolean).join("\n") || "Nobody had asked for anything.";
+}
 /** What they do next, on the same line as what they say, would be heard as a part of it. */
 export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then "));
 /** The model stopped in the middle of what they say. Better a sentence less than half of one. */
