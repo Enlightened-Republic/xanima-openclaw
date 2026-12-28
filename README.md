@@ -465,6 +465,13 @@ With a key for each agent, give `"tokenFile": "~/keys/world/{agentId}.token"` in
 `tokenEnv`. An agent without a file there stays out of the world. It never uses another
 one's key.
 
+A world where strangers can write should keep their words apart. Every question to it has `mark: true`. It can then
+answer with `[visitor 1]` in the place of their words, and `visitors: [{ "n": 1, "visitor": true, "says": "..." }]` beside it.
+The agent reads `a visitor's words "..."` there, so nothing they wrote can pass for the world itself. In `can`
+the mark stays, with a line that says what it stands for, and goes back to the world as the words that were there.
+`visitor: true` on something in `senses.news` or `senses.waiting` is shown as "from a visitor", whatever name they gave.
+A world that doesn't know `mark` needs no change.
+
 - **One answer.** Every turn they start says what is around them and what they can
   do. What they say and what they do come back together: `Cold out here.` and then
   `DO: sit on the bench, because my feet hurt`. In any turn the tool
@@ -652,7 +659,7 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `said`, `habits`, `eyes`, `visit`, `commands` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `said`, `habits`, `eyes`, `visit`, `commands`, `words` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -677,6 +684,14 @@ its output comes later. What this misses: programs that aren't text, a package's
 together while running, a script that is gone or changed right after it ran, commands on another machine or in a
 sandbox with other paths, and anything past 30 files or 256 KB a file. When a script saves what it
 fetched and the agent reads that file later, that is reading a file and doesn't count.
+
+**In a world** (`selfWake.world`) these count too: what `brain_do` and `brain_look` bring, what is around an
+agent at the start of a turn of its own, and what waits for it or is news at the start of any turn, also from a
+feed. The world's own words ("you sit on the bench") don't. Others' words are told apart by the marks below, by quotes
+of more than one word that the agent didn't just say itself, and by an answer to an act of more than 120 characters.
+A picture from the world always counts, because it can have writing in it. A short text by somebody else without quotes
+or a mark is missed, except when the agent repeats six words of it. `brain_identity` refuses changes in such a turn;
+when an owner started the turn, what stands at its start doesn't stop them.
 
 It is a mark, not a wall. The quarantine (`quarantine`) uses it: in its default mode it holds
 changes to who the agent is and what it values, and only notes goals.

@@ -869,13 +869,13 @@ export default definePluginEntry({
             const who = resolveToolAgent(toolContext);
             if ("error" in who) return brainToolResult(who.error, { isError: true });
             if (name === RESET_TOOL && !agentResetAllowed(config)) return brainToolResult(RESET_REFUSED_TEXT, { isError: true });
-            const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext)) : outside.stamp(provKey(toolContext), name, params ?? {});
+            const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext), outside.reading(provKey(toolContext))) : outside.stamp(provKey(toolContext), name, params ?? {});
             // brain_review accept / reject is the owner's decision (held identity proposals, quarantined
             // writes, imported changes). Core refuses it without an admin; in local mode the admin is the
             // owner in the conversation: an attested owner turn, or a clean turn on a box with no owner
             // list. Never a cron / heartbeat run, never a run that read tool / web output.
             if (name === "brain_review" && core.soulToolNeedsAdmin(name, args)) {
-              const origin = identityProv.attest(provKey(toolContext), []).origin;
+              const origin = identityProv.attest(provKey(toolContext), [], { ...outside.reading(provKey(toolContext)), inTurn: false }).origin;
               if (!ownerIsPresent(origin, api.runtime?.config?.current?.())) {
                 return brainToolResult(`brain_review ${String(args["action"])}: only the owner can accept or reject a review item, from a conversation with the agent (this run is ${origin === "reflection" ? "a reflection / cron run" : origin === "tool_output" ? "tainted by tool output" : origin === "untrusted_sender" ? "from a non-owner sender" : origin}). Ask your owner, or use xanima-server soul review on a brain service.`, { isError: true });
               }

@@ -7,6 +7,7 @@
 
 import * as core from "xanima-core";
 import { isHeartbeatSessionKey } from "./system-noise.js";
+import { outsideWords } from "./outside-words.js";
 import { remembered } from "./said-do.js";
 import { CONSOLIDATION_CRON_ID } from "./engram-graft.js";
 
@@ -52,6 +53,7 @@ export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => bool
     spoke.delete(s); endedWell.delete(s);
     if (e?.kind === "heartbeat" || isHeartbeatSessionKey(s)) return; // its own hook, below
     const text = await read(a, s, !e?.messages?.some((m) => m?.role === "assistant"), typeof e?.prompt === "string" ? e.prompt : "");
+    outsideWords().front(s, text);
     return text ? { prependContext: text } : undefined;
   }), { priority: 0, timeoutMs: 2000 });
 
@@ -60,6 +62,7 @@ export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => bool
     const a = who(ctx);
     if (a) { spoke.delete(ctx!.sessionKey!); endedWell.delete(ctx!.sessionKey!); }
     const text = a ? await read(a, ctx!.sessionKey!, true) : "";
+    if (a) outsideWords().front(ctx!.sessionKey!, text);
     return text ? { appendContext: text } : undefined;
   }), { priority: 0, timeoutMs: 2000 });
 

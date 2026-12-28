@@ -12,6 +12,7 @@
 //   - Once for each turn, when the turn has ended well.
 //   - They read next time, in the same conversation, what came of it.
 
+import { outsideWords } from "./outside-words.js";
 import { SELF_WAKE_SESSION } from "./system-noise.js";
 import { splitAct, type Act, type ActResult } from "./world.js";
 
@@ -147,6 +148,8 @@ export function registerSaidDo(api: Hooks, o: {
     try {
       const r = await o.act(a, session, act, `said:${id}`);
       o.log.info(`[xanima] ${JSON.stringify({ agentId: a, op: "said_do", outcome: r.ok ? "ok" : "refused", ...(r.ok ? {} : { why: r.why }) })}`);
+      const heard = [r.did, r.why, r.note].filter(Boolean).join("\n");
+      outsideWords().willRead(session, { text: heard, others: r.others === true });
       tell(r.ok ? `After your last answer here you did this: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `After your last answer here you tried "${what}". That didn't work: ${r.why}`);
     } catch (err) {
       o.log.warn(`[xanima] ${JSON.stringify({ agentId: a, op: "said_do", outcome: "error", error: String(err) })}`);

@@ -503,7 +503,7 @@ export function registerRemoteMode(
           await ensureAgent(who.agentId);
           const conn = conns.get(who.agentId);
           if (!conn?.client) return brainToolResult(`openwave (remote mode): no brain service connection for agent "${who.agentId}": ${conn?.lastError ?? "not configured"}`, { isError: true });
-          const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext)) : { ...outside.stamp(provKey(toolContext), name, params ?? {}) };
+          const args = name === IDENTITY_TOOL ? attestIdentityArgs(params ?? {}, identityProv, provKey(toolContext), outside.reading(provKey(toolContext))) : { ...outside.stamp(provKey(toolContext), name, params ?? {}) };
           if (name === IDENTITY_TOOL && args["attested_provenance"]) log.info(logFields({ op: "identity.attest", agentId: who.agentId, origin: (args["attested_provenance"] as { origin: string }).origin, session: provKey(toolContext) }));
           // 0.7: continuity tools (brain_now, brain_plan, …) carry the conversation they belong to; the service keys
           // the current task by it. Older services ignore the argument.

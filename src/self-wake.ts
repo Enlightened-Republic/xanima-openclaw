@@ -33,7 +33,9 @@ import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
 import { registerSaidDo } from "./said-do.js";
 import { onToolUsed } from "./tools-in-hand.js";
-import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
+import { outsideWords } from "./outside-words.js";
+import { othersSpeak, type Heard } from "./world-words.js";
+import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type ActResult, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
 
 export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
 
@@ -323,8 +325,11 @@ export class SelfWaker {
     }
   }
   private async run(rt: SubagentRuntime, agentId: string, wake: core.WakeOrder): Promise<core.FinishInput> {
-    const scene = this.o.world?.on ? await this.o.world.scene(agentId, wake.prompt) : "";
-    const { runId } = await rt.run({ sessionKey: selfWakeSessionKey(agentId, wake.session), message: scene ? `${wake.prompt}\n\n${scene}` : wake.prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
+    const { text: scene, heard } = this.o.world?.on ? await this.o.world.read(agentId, wake.prompt) : { text: "", heard: undefined }, session = selfWakeSessionKey(agentId, wake.session);
+    // What happened to them there, or what they saw, can have somebody's words in it too.
+    const woke = wake.kind === "world" ? { text: wake.prompt, others: othersSpeak(wake.prompt) } : undefined;
+    for (const h of [woke, heard]) outsideWords().willRead(session, h);
+    const { runId } = await rt.run({ sessionKey: session, message: scene ? `${wake.prompt}\n\n${scene}` : wake.prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
     for (const until = Date.now() + MAX_TURN_MS; Date.now() < until && !this.stopped;) {
       const r = await rt.waitForRun({ runId, timeoutMs: WAIT_MS });
       if (r.status === "error") return { ok: false, error: r.error || "the turn failed", interrupted: this.stopped || cutOff(r.error ?? "") };
@@ -343,20 +348,21 @@ export class SelfWaker {
   }
 
   /** `brain_do`: the same in any turn of theirs. */
-  async doTool(agentId: string, sessionKey: string | undefined, callId: string, p: { do?: unknown; because?: unknown; move?: unknown } | undefined): Promise<{ text: string; isError?: boolean }> {
+  async doTool(agentId: string, sessionKey: string | undefined, callId: string, p: { do?: unknown; because?: unknown; move?: unknown } | undefined): Promise<{ text: string; isError?: boolean; heard?: Heard }> {
     const world = this.o.world;
     if (!world?.on) return { text: "There is no world to do that in (innerLife.selfWake.world).", isError: true };
     if (!this.o.isOn(agentId)) return { text: "You have no body in this world.", isError: true };
     const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined), what = str(p?.do), because = str(p?.because);
     const act: Act | null = p?.move && typeof p.move === "object" ? { move: p.move as core.MoveInput, ...(because ? { because } : {}) } : what ? { what, ...(because ? { because } : {}) } : null;
     const r = act ? await world.act(agentId, act, `${sessionKey ?? ""}:${callId}`, sessionKey ?? "") : null;
-    const scene = await world.scene(agentId);
+    const { text: scene, heard: around } = await world.read(agentId);
     await world.told(agentId);
-    return { text: `${r ? (r.ok ? `Done: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
+    const heard: Heard = { text: [r?.did, r?.why, around?.text].filter(Boolean).join("\n"), others: r?.others === true || around?.others === true };
+    return { heard, text: `${r ? (r.ok ? `Done: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
   }
 
   /** The "DO:" line of a turn somebody else started, once that turn is over. */
-  async sayDo(agentId: string, sessionKey: string, act: Act, id: string): Promise<{ ok: boolean; did?: string; why?: string; note?: string }> {
+  async sayDo(agentId: string, sessionKey: string, act: Act, id: string): Promise<ActResult> {
     const world = this.o.world;
     if (!world?.on || !this.o.isOn(agentId)) return { ok: false, why: "you have no body in this world" };
     await world.turnOver(agentId, sessionKey, true); // what the tool began in that turn comes first
@@ -554,17 +560,19 @@ export function registerSelfWake(api: HostApi, o: {
       const a = o.resolveAgentId(ctx);
       if (!o.agents().includes(a)) return brainToolResult("No agent is known for this call.", { isError: true });
       const r = await w.doTool(a, ctx?.sessionKey, callId, params);
+      outsideWords().world(ctx?.sessionKey ?? "", r.heard, DO_TOOL);
       return brainToolResult(r.text, { isError: r.isError === true });
     },
   }), { name: DO_TOOL });
   if (eyes.on) {
-    api.on("before_prompt_build", async (_e, ctx: { sessionKey?: string }) => { const a = o.resolveAgentId(ctx), text = o.agents().includes(a) ? await eyes.before(a) : ""; return text ? { prependContext: text } : undefined; });
+    api.on("before_prompt_build", async (_e, ctx: { sessionKey?: string }) => { const a = o.resolveAgentId(ctx), text = o.agents().includes(a) ? await eyes.before(a) : ""; if (text && ctx?.sessionKey) { const seen = text.slice(text.indexOf("]") + 1).trim(); outsideWords().turnStarts(ctx.sessionKey); outsideWords().world(ctx.sessionKey, { text: seen, others: othersSpeak(seen) }); } return text ? { prependContext: text } : undefined; });
     api.registerTool?.((ctx: { sessionKey?: string; workspaceDir?: string } | undefined) => (idle(ctx) ? null : {
       name: LOOK_TOOL, ...LOOK_TOOL_DEF, catalogMode: "direct-only",
       async execute(callId: string, params: Record<string, unknown> | undefined) {
         const a = o.resolveAgentId(ctx);
         if (!o.agents().includes(a)) return brainToolResult("No agent is known for this call.", { isError: true });
         const r = await eyes.lookTool(a, ctx?.sessionKey, callId, params, ctx?.workspaceDir), t = brainToolResult(r.text, { isError: r.isError === true });
+        if (r.world) outsideWords().world(ctx?.sessionKey ?? "", { text: r.text, others: true }, LOOK_TOOL); // a picture can have writing in it, and nobody can say whose
         return r.image ? { ...t, content: [...t.content, { type: "image" as const, ...r.image }] } : t;
       },
     }), { name: LOOK_TOOL });

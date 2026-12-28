@@ -98,7 +98,7 @@ export function sightsHere(dir: string, log?: Pick<Log, "warn">): SightStore {
   };
   return { see: (a, v, o) => use(a, (b) => b.see(v, Date.now(), o)), keep: (a, s) => use(a, (b) => b.keep(s)), find: (a, about) => use(a, (b) => b.find(about)), inFront: (a) => use(a, (b) => b.inFront()) };
 }
-export interface Look { text: string; image?: { data: string; mimeType: string }; isError?: boolean }
+export interface Look { text: string; image?: { data: string; mimeType: string }; isError?: boolean; /** What is in the picture is the world, not a picture of their own. */ world?: true }
 
 const TICK_MS = 1000, CLOSED_MS = 10_000, UP_MS = 5 * 60_000, FIRST_MS = 1200, GLANCE_MS = 20_000, MAX_IMAGE = 8 * 1024 * 1024;
 /** From here on, out of ten, a person would stop for it. */
@@ -246,7 +246,7 @@ export class Eyes {
     for (let i = 0; turned && s?.moving && i < 100; i++) { await new Promise((r) => setTimeout(r, 300)); s = await this.o.world.see(agentId, this.awake(e)); } // a head takes a moment to turn, longer where several share one pair of eyes
     if (!s) return { text: `${turned}There is nothing to see right now.`.trim(), isError: true };
     const sharp = (await this.o.world.see(agentId, { again: s.id, sharp: true })) ?? s;
-    return { text: `${turned}This is what you see${s.blocked ? ". Something is right in front of your face; step back to see more" : ""}.`, image: { data: sharp.jpeg, mimeType: "image/jpeg" } };
+    return { text: `${turned}This is what you see${s.blocked ? ". Something is right in front of your face; step back to see more" : ""}.`, world: true, image: { data: sharp.jpeg, mimeType: "image/jpeg" } };
   }
   /** A picture of their own: from their workspace, or a folder the owner named. */
   private async own(agentId: string, file: string, workspace: string | undefined): Promise<Look> {

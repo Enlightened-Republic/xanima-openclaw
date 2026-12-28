@@ -10,13 +10,15 @@
 // Narrower than the rule for identity on purpose. Reading one's own files or running a command is
 // part of nearly every turn, and a feeling written down after that is still the agent's own. Outside
 // words are: web and browser tools, tools of a connected MCP server, a shell command with a web
-// address in it, a message from somebody who isn't the owner, and what `outsideTools` and
-// `outsideCommands` name.
+// address in it, a message from somebody who isn't the owner, what `outsideTools` and
+// `outsideCommands` name, and what others wrote or said in a world (world-words.ts), whether the agent
+// asked for it with a tool or it stands at the start of a turn.
 //
 // This makes a planted idea recognizable. It does not stop an agent from being talked into something.
 
-import { resultText } from "./identity-provenance.js";
+import { resultText, type Reading } from "./identity-provenance.js";
 import { runsOutside } from "./outside-commands.js";
+import { newsHeard, type Heard } from "./world-words.js";
 
 /** The write tools that take a `source_type`. */
 export const SOURCED_TOOLS = new Set(["brain_write", "brain_supersede", "brain_set_goal", "brain_update_goal", "brain_update_self_model"]);
@@ -48,6 +50,10 @@ export class OutsideWords {
   private readonly heard = new Map<string, string>();
   /** Commands still running in the background, by the first 8 letters of their id, as OpenClaw writes it later. */
   private readonly jobs = new Set<string>();
+  /** Tools that brought others' words from a world in this turn. */
+  private readonly worldTools = new Map<string, Set<string>>();
+  /** What the next turn starts with. */
+  private readonly next = new Map<string, Heard>();
 
   /** `workspace` is only asked for when a script has to be found. */
   read(session: string, tool: string, params: Record<string, unknown> | undefined, result: unknown, rules?: OutsideRules, workspace?: () => string | undefined): void {
@@ -72,10 +78,13 @@ export class OutsideWords {
   note(session: string, words: string): void {
     if (!session) return;
     this.now.add(session);
+    this.keep(session, words);
+  }
+  private keep(session: string, words: string): void {
     const all = `${this.heard.get(session) ?? ""} ${norm(words.slice(0, ECHO_CHARS))}`.slice(-ECHO_CHARS);
     this.heard.delete(session);
     this.heard.set(session, all);
-    if (this.heard.size > SESSIONS) { const old = this.heard.keys().next().value!; this.heard.delete(old); this.now.delete(old); this.ended.delete(old); }
+    if (this.heard.size > SESSIONS) { const old = this.heard.keys().next().value!; this.heard.delete(old); this.now.delete(old); this.ended.delete(old); this.worldTools.delete(old); }
   }
   /**
    * OpenClaw can hand over what was said after it says the turn ended, and a message can come in the
@@ -83,7 +92,29 @@ export class OutsideWords {
    * stays known after that, for what repeats it.
    */
   turnEnded(session: string): void { if (this.now.has(session)) this.ended.add(session); }
-  turnStarts(session: string): void { if (this.ended.delete(session)) this.now.delete(session); }
+  turnStarts(session: string): void {
+    if (this.ended.delete(session)) { this.now.delete(session); this.worldTools.delete(session); }
+    const first = this.next.get(session);
+    if (first && this.next.delete(session)) this.world(session, first);
+  }
+  /** They read this in a world. With `tool`, in the middle of a turn and because they asked. The world's own words are only remembered. */
+  world(session: string, h: Heard | undefined, tool?: string): void {
+    if (!session || !h?.text) return;
+    if (!h.others) return this.keep(session, h.text);
+    this.note(session, h.text);
+    if (tool) { const t = this.worldTools.get(session) ?? new Set<string>(); t.add(tool); this.worldTools.set(session, t); }
+  }
+  /** The next turn of this conversation starts with this. */
+  willRead(session: string, h: Heard | undefined): void {
+    if (!session || !h?.text) return;
+    const was = this.next.get(session);
+    this.next.set(session, { text: [was?.text, h.text].filter(Boolean).join("\n").slice(-ECHO_CHARS), others: h.others || was?.others === true });
+    if (this.next.size > SESSIONS) this.next.delete(this.next.keys().next().value!);
+  }
+  /** The turn that is starting has this in front of it: what waits for them and what is new, from a world or a feed. */
+  front(session: string, text: string): void { this.turnStarts(session); this.world(session, newsHeard(text) ?? undefined); }
+  /** For brain_identity (identity-provenance.ts). */
+  reading(session: string): Reading { return { tools: [...(this.worldTools.get(session) ?? [])], inTurn: this.inTurn(session), repeats: (t) => this.repeats(session, t) }; }
   /** Outside words were read in this turn. */
   inTurn(session: string): boolean { return this.now.has(session); }
 
@@ -102,7 +133,7 @@ export class OutsideWords {
   }
 }
 
-const SHARED = Symbol.for("xanima.outsideWords.1");
+const SHARED = Symbol.for("xanima.outsideWords.2");
 /** One for the process: OpenClaw registers a plugin more than once, and hooks and tools must see the same turn. */
 export function outsideWords(): OutsideWords {
   const g = globalThis as unknown as Record<symbol, OutsideWords | undefined>;

@@ -173,7 +173,7 @@ function answer(b) {
   const p = S.people[b.agent];
   if (!p) return { error: "nobody by that name lives here" };
   if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
-  if (b.op === "look") return { sees: look(p), can: can(p) };
+  if (b.op === "look") return S.note ? { sees: [...look(p), `A note is stuck to the bench: ${b.mark === true ? "[visitor 1]" : S.note}`], can: can(p), ...(b.mark === true ? { visitors: [{ n: 1, visitor: true, fromId: "visitor", says: S.note }] } : {}) } : { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
   if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);
   if (b.op === "try") return can(p).some((c) => c.toLowerCase() === String(b.move?.name).toLowerCase()) ? no("that name is taken by something everyone can do") : (b.move?.steps ?? []).every((s) => Object.entries(s.hold ?? {}).every(([k, v]) => (S.poses ? k === "pose" && poseNames().includes(v) : BODY[k]))) ? { ok: true } : no("this body can't do that");
@@ -203,6 +203,8 @@ createServer((req, res) => {
     let b; try { b = JSON.parse(raw); } catch { return send(400, { error: "not JSON" }); }
     // For the lab: something happens that nobody did.
     if (req.url === "/happens") { log("happens", { place: b.place, what: b.what }); for (const p of Object.values(S.people)) if (!b.place || p.place === b.place) p.news.push(b.what); return send(200, { ok: true }); }
+    // For the lab: a stranger leaves a note where everyone sees it, or without `says` it is gone.
+    if (req.url === "/note") { S.note = b.says; save(); return send(200, { ok: true }); }
     // For the lab: whoever walks to that place finds it closed, or open again without a `why`.
     if (req.url === "/closed") { (S.closed ??= {})[b.place] = b.why; save(); return send(200, { ok: true }); }
     // For the lab: someone draws a pose.
