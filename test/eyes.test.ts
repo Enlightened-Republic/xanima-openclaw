@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PNG } from "pngjs";
 import jpeg from "jpeg-js";
+import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
@@ -158,6 +159,10 @@ describe("what can go wrong", () => {
     expect(glances).toHaveLength(2); expect(w.store.see).toHaveBeenCalledTimes(3); expect(w.store.see.mock.calls[2]!.at(-1)).toEqual({ lookEvery: 1e9 });
     w.on(3600_001); await done("lim", w, 3); expect(glances).toHaveLength(3);
   });
+  it("a store that breaks never breaks the start of a turn", async () => {
+    const w = make(); w.store.inFront = () => { throw new Error("Could not locate the bindings file"); };
+    expect(await w.e.before("broken")).toMatch(/^\[Your eyes are open|^$/); await done("broken", w, 1); // or its glance lands in the next test
+  });
   it("eyes that are closed are not said to be open", async () => {
     const w = make(); w.see.mockResolvedValue(null as never); expect(await w.e.before("dark")).toBe("");
   });
@@ -227,6 +232,19 @@ it("a brain that can't hold sights yet is never opened: a small file does", () =
   expect(g.look).toBe(true); s.keep("cade", { view: g.view, what: "A lamp.", things: [{ what: "a lamp", x: 0.5, y: 0.5 }], picture: "p" });
   expect(sightsHere(join(d, "eyes")).find("cade", "lamp")).toMatchObject({ picture: "p" });
   expect(sightsHere(join(d, "eyes")).find("wren", "lamp")).toBeNull();
+});
+
+it("the small file is the same one as before, and nobody is blind without it", () => {
+  const grey = new Array(768).fill(0).map((_, i) => (i * 37) % 255), d = mkdtempSync(join(tmpdir(), "xanima-book-")), warn = vi.fn();
+  const old = new Database(join(d, "cade.db")), was = core.sightBook(old), g = was.see({ grey }); // as better-sqlite3 left it
+  was.keep({ view: g.view!, what: "A lamp.", things: [{ what: "a lamp", x: 0.5, y: 0.5 }], picture: "p" }); old.close();
+  const now = sightsHere(d, { warn }); expect(now.find("cade", "lamp")).toMatchObject({ picture: "p" }); expect(now.see("cade", { grey })).toMatchObject({ view: g.view }); expect(warn).not.toHaveBeenCalled();
+  writeFileSync(join(d, "a-file"), "x"); writeFileSync(join(d, "wren.db"), "this is no database, whatever its name says".repeat(200));
+  for (const [dir, who] of [[join(d, "a-file", "eyes"), "cade"], [d, "wren"]] as const) {
+    warn.mockClear(); const s = sightsHere(dir, { warn }), v = s.see(who, { grey }) as core.Glimpse;
+    expect(v.look).toBe(true); s.keep(who, { view: v.view, what: "A pond.", things: [], picture: "p" });
+    expect(s.inFront(who)).toMatchObject({ text: "In front of you: A pond." }); expect(warn).toHaveBeenCalledTimes(1);
+  }
 });
 
 describe("what a small model says, as they would have seen it", () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Try self-waking in a real OpenClaw gateway without going near a real agent.
 //
-//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--only wants|contact|phone|own|together|world|eyes|failures]
+//   npm run build && node lab/self-wake-lab.mjs [--openclaw <path to openclaw.mjs>] [--claude <path to claude>] [--service <path to xanima-server's cli.js>] [--keep] [--drawn] [--installed] [--only wants|contact|phone|own|together|world|eyes|failures]
 //
 // Everything lives in one new temp folder: its own HOME, OpenClaw profile, port, token and
 // brains, two throwaway citizens, no channels, and a pretend model on localhost. Time runs
@@ -31,8 +31,10 @@ const fingerprint = () => JSON.stringify(REAL.map((d) => (existsSync(d) ? readdi
 
 const root = mkdtempSync(join(tmpdir(), "xanima-lab-")), SERVICE = flag("--service"), brains = SERVICE ? join(root, "service", "brains") : join(root, "brains"), state = join(root, ".openclaw-xanimalab"), modelLog = join(root, "model.log");
 for (const d of [brains, state, join(root, "plugin")]) mkdirSync(d, { recursive: true });
-for (const f of ["dist", "openclaw.plugin.json", "package.json", "brain-docs"]) cpSync(join(REPO, f), join(root, "plugin", f), { recursive: true });
-symlinkSync(join(REPO, "node_modules"), join(root, "plugin", "node_modules"), "junction");
+const INSTALLED = process.argv.includes("--installed"); // packed, and installed by OpenClaw itself, as people get it. One glance and nothing else. Needs --service and the network.
+if (INSTALLED && !SERVICE) { console.error("--installed needs --service"); process.exit(1); }
+if (!INSTALLED) for (const f of ["dist", "openclaw.plugin.json", "package.json", "brain-docs"]) cpSync(join(REPO, f), join(root, "plugin", f), { recursive: true });
+if (!INSTALLED) symlinkSync(join(REPO, "node_modules"), join(root, "plugin", "node_modules"), "junction");
 writeFileSync(modelLog, "");
 
 const [gw, mp, tp] = [await port(), await port(), await port()], town = `http://127.0.0.1:${tp}`;
@@ -48,7 +50,7 @@ const config = (selfWake, needRates = Object.fromEntries(["social", "fun", "insp
   gateway: { mode: "local", port: gw, bind: "loopback", auth: { mode: "token", token: "lab-only" } },
   models: { mode: "replace", providers: { lab: { baseUrl: `http://127.0.0.1:${mp}/v1`, apiKey: "pretend", api: "openai-completions", models: [{ id: "pretend", name: "pretend", contextWindow: 128000, maxTokens: 4096, input: ["text", "image"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } },
   agents: { ownership: "explicit", defaults: { ...(CLAUDE ? { model: "anthropic/claude-sonnet-5-5", models: { "anthropic/claude-sonnet-5-5": { agentRuntime: { id: "claude-cli" } } } } : { model: "lab/pretend" }), workspace: join(root, "ws"), ...NO_HEARTBEAT }, entries: Object.fromEntries(AGENTS.map((a) => [a, { workspace: join(root, "ws", a) }])) },
-  plugins: { allow: ["xanima", ...(CLAUDE ? ["anthropic"] : [])], load: { paths: [join(root, "plugin")] }, entries: { xanima: { enabled: true, hooks: { allowConversationAccess: true }, config: {
+  plugins: { allow: ["xanima", ...(CLAUDE ? ["anthropic"] : [])], ...(INSTALLED ? {} : { load: { paths: [join(root, "plugin")] } }), entries: { xanima: { enabled: true, hooks: { allowConversationAccess: true }, config: {
     agents: AGENTS, consolidationCronEnabled: false,
     ...(SERVICE ? { brainMode: "remote", brainUrl: `http://127.0.0.1:${sp}`, brainTokenFile: join(tokens, "{agentId}.token") } : {}),
     ...(selfWake ? { innerLife: {
@@ -119,7 +121,26 @@ try {
   console.log(`${VERSION} · lab folder ${root}\n`);
 
   let g, w = null, calls = [], t0 = 0;
-  const part = (n) => (flag("--only") ?? n) === n;
+  const part = (n) => !INSTALLED && (flag("--only") ?? n) === n;
+  if (INSTALLED) {
+    const net = Object.fromEntries(Object.entries(process.env).filter(([k]) => /proxy|_ca_|cafile|cert|^npm_config_/i.test(k))), run = (cmd, args, more = {}) => spawnSync(cmd, args, { encoding: "utf8", timeout: 300_000, ...more });
+    const npm = join(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js"), tgz = join(root, JSON.parse(run(process.execPath, [npm, "pack", "--ignore-scripts", "--json", "--pack-destination", root], { cwd: REPO }).stdout)[0].filename);
+    save(config(null)); const put = run(process.execPath, oc("plugins", "install", tgz, "--force", "--accept-capabilities"), { cwd: root, env: { ...net, ...env } });
+    check("OpenClaw installs the packed plugin", put.status === 0, put.status === 0 ? "" : `${put.stdout}${put.stderr}`.slice(-1500));
+    const sql3 = readdirSync(root, { recursive: true }).map(String).filter((f) => /node_modules[\\/]better-sqlite3[\\/]/.test(f));
+    console.log(`      better-sqlite3 there: ${sql3.length > 0}, with its native file: ${sql3.some((f) => f.endsWith(".node"))}`);
+    const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), LOG: join(root, "eyes-world.log"), SIGHT: "1" });
+    await until("the world", 10, () => fetch(`${town}/state`, { method: "POST", body: "{}" }).then(() => true, () => false));
+    await stop(model); model = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-eyes.mjs") });
+    const g = await gateway({ enabled: true, unlimited: AGENTS, agents: ["labmoss"], world: { url: town }, eyes: { keep: "here", glance: { url: `http://127.0.0.1:${mp}/v1/chat/completions`, model: "pretend-glance" } } }, {}, Object.fromEntries(["social", "fun", "inspiration", "autonomy", "competence", "relatedness"].map((n) => [n, 0])));
+    await until("a glance", 40, () => asked().some((c) => c.who === "glance")); await sleep(1500);
+    call("chat.send", { sessionKey: "agent:labmoss:main", message: "Hello there.", idempotencyKey: randomUUID() });
+    const c = await until("a turn", 40, () => asked().find((x) => x.front));
+    check("they see, and it is kept in a small file beside OpenClaw", !!c && existsSync(join(state, "xanima-eyes", "labmoss.db")), c?.front);
+    const bad = g.out.split("\n").filter((l) => /bindings file|"outcome":"error"/.test(l));
+    check("nothing asks for a native file", bad.length === 0, bad.slice(0, 4).join("\n      ").slice(0, 1200));
+    await stop(g); await stop(world);
+  }
   if (part("wants")) {
   g = await gateway(null);
   await sleep(6000);
