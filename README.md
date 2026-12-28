@@ -561,7 +561,15 @@ start with, and what they cost.
 
 - **It is just there.** About once a second the world gives the picture from where they
   stand. The brain notices, for free, whether anything in it is new. Only then a small
-  model glances at the last three pictures. Every turn starts with what is in front of them.
+  model glances at the last three pictures.
+- **They see all the time, without deciding to.** Every turn starts with what is before
+  their eyes right now, and what they saw since the turn before. A free look at the picture
+  says whether the last words still hold. If not, the turn waits up to 6 seconds for new ones.
+- **What changes while they are busy reaches them by itself**, between two steps of a turn, at
+  most every 20 seconds and 8 times a turn. With OpenClaw's own runner this works from 2026.11.3
+  on. Agents that run through Claude Code need a newer OpenClaw for it (tried with
+  2026.11.35). Before that, what they saw comes with the next answer of a Xanima tool,
+  or else at the start of the next turn.
 - **Whoever thinks is awake.** A turn opens their eyes for five minutes, also when the world
   still has their body in bed.
 - **Something can catch their eye.** What a person would stop for wakes them, once.
@@ -1203,7 +1211,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.21.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.23.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

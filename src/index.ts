@@ -48,6 +48,7 @@ import { NoisePairTracker, classifySystemTurn, isHeartbeatSessionKey, resolveSys
 import { remembered } from "./said-do.js";
 import { inHand } from "./tools-in-hand.js";
 import { localWakeStore, registerSelfWake } from "./self-wake.js";
+import { withNotice } from "./eyes.js";
 import { registerRemoteMode, type RemoteRuntime } from "./remote/register.js";
 import { AgentRoster, isDynamicAgents, listConfiguredAgents, type AutoAgentsConfig, type AgentsSpec } from "./remote/agents.js";
 import { BRAIN_TOOL_OUTPUT_SCHEMA, brainToolResult } from "./tool-result.js";
@@ -890,7 +891,7 @@ export default definePluginEntry({
             // Mirror only an APPLIED change: a held proposal (owner policy) changes nothing in the brain, and a
             // held `remove` must not drop the field from IDENTITY.md.
             if (!r.isError && name === IDENTITY_TOOL && config.identityMirror === true && /^Identity updated/.test(r.text) && ["add", "change", "remove"].includes(String(args["action"]))) void mirrorIdentityLocal(who.agentId, removedFieldOf(args));
-            return brainToolResult(r.text, { isError: r.isError });
+            return withNotice(brainToolResult(r.text, { isError: r.isError }), toolContext?.sessionKey);
           },
         }, () => { const w = resolveToolAgent(toolContext); return "agentId" in w ? w.agentId : undefined; }),
         { name },

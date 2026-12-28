@@ -19,7 +19,7 @@ let n = 0;
 const outs = {}, hang = {};
 const play = process.env.PLAY ? (await import(pathToFileURL(process.env.PLAY).href)).play : null;
 createServer((req, res) => {
-  let raw = "", claude = null, shown = 0;
+  let raw = "", claude = null, shown = 0, read = "";
   if (req.url.startsWith("/hang")) { const q = new URL(req.url, "http://x").searchParams; hang[q.get("who")] = Number(q.get("secs")); return res.end("ok"); }
   req.on("data", (d) => { raw += d; }).on("end", async () => {
     const whole = raw; // as it was sent, before it is put in one shape below
@@ -29,6 +29,7 @@ createServer((req, res) => {
       shown = raw.match(/"type":"image"/g)?.length ?? 0;
       const b = JSON.parse(raw), str = (c) => (typeof c === "string" ? c : (c ?? []).map((x) => x.text ?? "").join("\n"));
       claude = b.tools?.map((t) => t.name) ?? [];
+      read = b.messages.map((m) => (typeof m.content === "string" ? m.content : m.content.map((x) => x.text ?? (Array.isArray(x.content) ? x.content.map((y) => y.text ?? "").join("\n") : typeof x.content === "string" ? x.content : "")).join("\n"))).join("\n"); // Claude Code brings what a plugin adds in messages of its own
       raw = JSON.stringify({ tools: claude.map((name) => ({ function: { name: name.replace(/^mcp__openclaw__/, "") } })), messages: [{ role: "system", content: str(b.system) }, ...b.messages.filter((m) => m.role !== "system").flatMap((m) => {
         const c = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
         const used = c.filter((x) => x.type === "tool_use"), back = c.filter((x) => x.type === "tool_result"), said = c.filter((x) => x.type === "text");
@@ -44,7 +45,7 @@ createServer((req, res) => {
     if (away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "visitor", tools: (body.tools ?? []).map((t) => t.function.name), all: whole }) + "\n");
     const aside = !away && claude && !claude.length; // OpenClaw asks for a title or a recap on the side
     if (aside && spied) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "aside", spied }) + "\n");
-    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), ...(/Nobody reads that line/.test(all) ? { hint: true } : {}), ...(/leave it out and use brain_do/.test(sent) ? { web: true } : {}), ...(/After your last answer here you did this/.test(sent) ? { told: true } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(whole)?.[0], front: /\[What you see right now[^\]]*\]\n[^\n]*/.exec(all)?.[0], own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
+    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), ...(/Nobody reads that line/.test(all) ? { hint: true } : {}), ...(/leave it out and use brain_do/.test(sent) ? { web: true } : {}), ...(/After your last answer here you did this/.test(sent) ? { told: true } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(whole)?.[0], front: [...(read || all).matchAll(/\[(?:This is before your eyes right now|Your eyes are open)[^\]]*\]\n[^\n]*(?:\nBefore that you saw:(?:\n- [^\n]*)+)?/g)].at(-1)?.[0], noticed: [...(read || all).matchAll(/Before your eyes now[^\]]*\]/g)].map((x) => x[0]), own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
     if (!aside && process.env.THINK) await new Promise((r) => setTimeout(r, Number(process.env.THINK)));
@@ -61,9 +62,9 @@ createServer((req, res) => {
     const set = look || last?.role === "tool" ? null : act ? JSON.stringify(act) : now.map((t) => /Set this: (\{.*\})\s*(?:\n\nRuntime: .*)?$/.exec(t)?.[1]).find(Boolean);
     // A picture from a tool can come behind it, in a message of its own.
     const back = body.messages.slice(body.messages.findLastIndex((m) => m.role === "assistant") + 1), tool_ = last?.role === "tool" ? last : real ? back.findLast((m) => m.role === "tool") : null;
-    const acted = away ? null : !aside && play?.({ who, now: now.join("\n"), after: tool_ ? text(tool_) : null, pictures: shown || real });
+    const acted = away ? null : !aside && play?.({ who, now: now.join("\n"), after: tool_ ? text(tool_) : null, pictures: shown || real, has });
     if (!aside && last?.role === "tool" && hang[who]) { const s = hang[who]; hang[who] = 0; await new Promise((r) => setTimeout(r, s * 1000)); }
-    const named = (name, args) => (has(name) ? { name, arguments: JSON.stringify(args) } : { name: "dispatch_action", arguments: JSON.stringify({ id: name, args }) }); // 2026.11 keeps plugin tools behind its tool search
+    const named = (name, args) => (has(name) || name.startsWith("mcp__") ? { name, arguments: JSON.stringify(args) } : { name: "dispatch_action", arguments: JSON.stringify({ id: name, args }) }); // 2026.11 keeps plugin tools behind its tool search
     const gone = away ? visitor() : null;
     const tool = gone ? gone.tool ?? null : acted ? (acted.tool ? named(...acted.tool) : null) : look ? { name: "exec", arguments: JSON.stringify({ command: look }) } : !set ? null
       : has("brain_inner") ? { name: "brain_inner", arguments: set }

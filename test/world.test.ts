@@ -523,6 +523,12 @@ describe("in a turn", () => {
     expect((await tool.execute("c1", { do: "sit on the bench", because: "it's free" })).content[0].text).toMatch(/Done: sits down on the bench\.[^]*You're sitting on the bench/);
     expect((await tool.execute("c2", {})).content[0].text).toMatch(/^\[Around you/);
     expect((await tool.execute("c3", { do: "sit" })).content[0].text).toMatch(/didn't work: you're sitting already/);
+    // Somebody comes over and talks to them while that turn goes on: they hear it now, once.
+    await raw({ op: "do", agent: "labivy", id: "ivy-go", what: "go to the bench" });
+    for (let i = 0; i < 50 && (await raw({ op: "where", agent: "labivy" })).place !== "the bench"; i++) await wait(50);
+    expect(await raw({ op: "do", agent: "labivy", id: "ivy-1", what: 'say to labfern: "Is that seat free?"' })).toMatchObject({ ok: true });
+    expect((await tool.execute("c4", {})).content[0].text).toMatch(/says to you: "Is that seat free\?"\n\[Around you/i);
+    expect((await tool.execute("c5", {})).content[0].text).not.toContain("says to you");
   });
   it("any turn of theirs starts with where they are, who is there and what they have, but never what else there is", async () => {
     process.env.LAB_WORLD_KEY = "k3y";
