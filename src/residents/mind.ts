@@ -185,6 +185,8 @@ export function happened(woke: string): string {
 }
 /** What they do next, on the same line as what they say, would be heard as a part of it. */
 export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then ").replace(/["”][ \t.,;—–-]*(?:and )?then\b[ \t,]*(?:then|still)?:[ \t]*["“]/gi, " ").replace(/(["”])[ \t.,;—–-]*(?:and then|then|and)[ \t]+(?=[a-z])/gi, "$1, then ")
+  // "then tell me" only means something at the very end. In the middle, what follows would be heard as what they tell.
+  .replace(/^((?:[^"]|"[^"]*")*?)\bthen tell me[.,;][ \t]*(?:then[ \t]+)?(\S)/i, (_m, before: string, c: string) => `${before}then ${c.toLowerCase()}`)
   // "smoke outside. Then what, a nap? No, first this": that is them thinking.
   .replace(/^([^"“”]*?)[ \t.,;]*\bthen\b[^"“”?]*\?[^"“”]*$/i, "$1"));
 /** The model stopped in the middle of what they say. Better a sentence less than half of one. */
