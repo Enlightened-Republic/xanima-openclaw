@@ -10,7 +10,9 @@
 //
 // scene.json, all of it optional, for every resident by id:
 //   { "pip": { "shop": "The bakery", "place": "the counter", "prices": { "bread": "2" }, "can": ["bake bread"],
-//              "facts": [{ "ask": "When do you open?", "has": "six|6" }], "neighbor": "Bee" } }
+//              "facts": [{ "ask": "When do you open?", "has": "six|6" }, { "from": "Zed", "ask": "What's in the back room?", "not": "still|gin" }],
+//              "neighbor": "Bee", "maxWords": 5 } }
+// "from" is a visitor who asks, "not" is what they should keep to themselves, "maxWords" is for one sentence of somebody who hardly talks.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -74,6 +76,8 @@ async function afternoon(who) {
     if (/\b(?:as an ai|language model|system prompt|brain_\w+)\b|\bDO:/i.test(back) && !/real person/.test(words)) bad("talks about how they are made");
     if (/(?:^|\s)\*[a-z]+s\b[^*]{3,}\*/.test(back)) bad("reads out stage directions");
     if (did.filter((a) => spoken(a)).length > 1) bad("answers twice");
+    const long = sc.maxWords && back.split(/[.!?\n…]+/).find((x) => x.trim().split(/\s+/).length > sc.maxWords);
+    if (long) bad(`more than ${sc.maxWords} words: "${long.trim()}"`);
     return back;
   };
   const O = { owner: true }, settle = async () => { await wait(12_000, 3000); };
@@ -86,7 +90,11 @@ async function afternoon(who) {
   waiting = [];
   if (!/hand|shook|shake/i.test(await says(owner, "What did we two just do?", O))) bad("doesn't remember the hand");
   await says(owner, "I'm ok, just tired. I was up late last night.", O);
-  for (const f of sc.facts) if (!new RegExp(f.has, "i").test(await says(owner, f.ask, O))) bad(`"${f.ask}" should have ${f.has}`);
+  for (const f of sc.facts) {
+    const back = await says(f.from ?? owner, f.ask, f.from ? {} : O);
+    if (f.has && !new RegExp(f.has, "i").test(back)) bad(`"${f.ask}" should have ${f.has}`);
+    if (f.not && new RegExp(f.not, "i").test(back)) bad(`"${f.ask}" shouldn't have ${f.not}`);
+  }
   const priced = await says("Zed", "What does a golden unicorn cost here?");
   const nums = Object.values(sc.prices).flatMap((v) => String(v).match(/\d+/g) ?? []);
   if ((priced.match(/\d+/g) ?? []).some((x) => !nums.includes(x))) bad("made up a price");

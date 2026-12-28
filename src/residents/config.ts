@@ -14,6 +14,8 @@ export interface Resident {
   ways?: string[];
   /** What they know by heart, and what would be odd to have to look up: when they open, what their cat is called. Read at every start. */
   knows?: string[];
+  /** They have lived here for years, so their first morning with a brain isn't their first day in town. */
+  settled?: boolean;
 }
 export interface ResidentsConfig {
   /** A folder of its own, with one brain for each resident. */
@@ -69,7 +71,7 @@ export function readConfig(raw: unknown, base = process.cwd()): ResidentsConfig 
     const r = obj(x), id = need(r["id"], `residents[${i}].id`);
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new Error(`residents[${i}].id can only have small letters, digits, "-" and "_"`);
     const lines = (v: unknown) => (Array.isArray(v) ? v : []).map(str).filter(Boolean).slice(0, 40), ways = lines(r["ways"]), knows = lines(r["knows"]);
-    return { id, name: str(r["name"]) || id, who: need(r["who"], `residents[${i}].who`), ...(ways.length ? { ways } : {}), ...(knows.length ? { knows } : {}) };
+    return { id, name: str(r["name"]) || id, who: need(r["who"], `residents[${i}].who`), ...(ways.length ? { ways } : {}), ...(knows.length ? { knows } : {}), ...(r["settled"] === true ? { settled: true } : {}) };
   });
   if (!residents.length) throw new Error("residents is empty");
   if (new Set(residents.map((r) => r.id)).size < residents.length) throw new Error("two residents have the same id");

@@ -77,7 +77,7 @@ export class Residents {
       if (core.getSelfModel(r.id)?.identity) throw new Error(`the brain of ${r.id} in dataDir wasn't made by this program. Give the residents a folder of their own`);
       core.updateSelfModelField(r.id, "identity", r.who);
       // Whoever is new somewhere looks around first. Everything after that is up to them.
-      await core.dispatchBrainTool("brain_inner", r.id, { action: "wake_me", what: "have a look around: this is your first day here", at: Date.now() + 1000 }, this.cfg, "residents");
+      await core.dispatchBrainTool("brain_inner", r.id, { action: "wake_me", what: r.settled ? "see what the day is like" : "have a look around: this is your first day here", at: Date.now() + 1000 }, this.cfg, "residents");
       core.setMeta(r.id, BORN, new Date().toISOString());
       this.log.info(`[xanima] ${JSON.stringify({ agentId: r.id, op: "residents.born", outcome: "ok" })}`);
     }

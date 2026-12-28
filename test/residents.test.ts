@@ -360,6 +360,15 @@ test("they know what they know by heart and what time it is, and a visitor is so
   expect(last(asked[0]!)).toMatch(/It's \w+day, \w+ \d+(?:,| at) \d+:\d\d [AP]M\./);
 });
 
+test("whoever has lived there for years isn't told that it's their first day", async () => {
+  await live({ residents: [{ id: "pip", name: "Pip", who: "A baker.", settled: true }, { id: "bee", name: "Bee", who: "A painter." }] });
+  await until(() => asked.length >= 2, 6000);
+  const first = (name: string) => last(asked.find((a) => a.messages[0]!.content.includes(`You are ${name}.`))!);
+  expect(first("Bee")).toContain("first day");
+  expect(first("Pip")).toContain("see what the day is like");
+  expect(first("Pip")).not.toContain("first day");
+});
+
 test("who speaks and who stands there are one person", () => {
   const near = [{ visitor: true, doing: "standing" }], heard = [{ id: "a", says: "nice oven, really nice", from: "Rose", fromId: "visitor", visitor: true, toYou: true }];
   const nearOf = (w: object) => (fitted(w as Record<string, unknown>, "Pip")["senses"] as { near: object[] }).near;
