@@ -681,6 +681,41 @@ costs nothing: a pretend one goes through what the world says can be done. With 
 one decides, asked at most `--max-calls` times. The agent has no shell, files or browser, and the keys
 stay out of its reach. The top of the file has the whole command.
 
+### People of a world, without OpenClaw
+
+An agent that works for you needs OpenClaw. Somebody who only lives in a world, such as the baker of
+a town, needs a brain, a body there and a model to think with. `xanima-residents` is one small program for all
+of them. They wake for the same reasons as an agent with self-waking, act through the same address, and each has a brain
+file and a key of their own. They have no shell, files, browser or messages.
+
+```jsonc
+// residents.json. Never put a key in it.
+{
+  "dataDir": "brains",                            // a folder of its own, never one with an agent's brain
+  "world": { "url": "http://127.0.0.1:8080/agent", "tokenFile": "keys/{agentId}.key" },
+  "model": {
+    "url": "https://ai-gateway.vercel.sh/v1", "name": "anthropic/claude-haiku-5.5",
+    "keyEnv": "RESIDENTS_MODEL_KEY",              // the name of the variable, not the key
+    "perResidentPerDay": 150, "perDay": 1000      // the most it is asked, whatever happens
+  },
+  "residents": [
+    { "id": "pip", "name": "Pip", "who": "A baker who hums. Up before everyone else. Traits: warm, curious." }
+  ]
+}
+```
+
+`npx xanima-residents residents.json --check` asks the world whether it knows each of them, and nothing else. Without
+`--check` they live until you stop it. `pulseSeconds` (3) is how often each is asked whether anything is up, which costs no
+model, and `innerLife` takes the settings under "Self-waking".
+
+- `who` is read once, on their first day. After that they are who they have become.
+- What someone says to them face to face wakes them at once, when the world sends `heard` (top of `src/world.ts`).
+- Every question to the model is counted before it is asked, in `model-today.json` in `dataDir`, so a restart doesn't start the day over.
+  When the share is used up or the model can't be reached, they rest and go on later.
+- While the world doesn't answer for somebody, nothing wakes them. A world that is off costs nothing.
+
+Tested with the pretend world and a pretend model only.
+
 ### Where an agent's memories came from
 
 What an agent saves in a turn in which it read other people's words is marked `source_type: "tool"`
@@ -1180,7 +1215,7 @@ this checkout. CI does not build the server, so the remote suites skip there.
 
 ## Release notes
 
-- **Unreleased** — closed visits, off by default (`closedVisit`), and memories saved after reading
+- **Unreleased** — `xanima-residents`: people of a world with a brain of their own, without OpenClaw. Closed visits, off by default (`closedVisit`), and memories saved after reading
   other people's words are marked as such (`outsideTools`, `outsideCommands`). Also self-waking, off by default (`innerLife.selfWake`, schema v36):
   an agent's own want can start a turn, and with `contact` so can a text, a group
   chat, an @ or a wall post. `/selfwake status | stop | start`,

@@ -1,0 +1,170 @@
+// People of a world without OpenClaw: real brains, the pretend world over HTTP, and a pretend model.
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttp, type Server } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
+import * as core from "xanima-core";
+import { readConfig } from "../src/residents/config.js";
+import { Model } from "../src/residents/model.js";
+import { Residents } from "../src/residents/residents.js";
+
+type Asked = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }> };
+type Reply = string | { status: number } | { tool: string; args: object };
+let dir = "", worldUrl = "", modelUrl = "", world: ChildProcess, model: Server, asked: Asked[] = [], answer: (who: string, b: Asked) => Reply = () => "Nice day.";
+let living: Residents | null = null;
+const port = () => new Promise<number>((ok) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
+const post = (path: string, b: object) => fetch(worldUrl + path, { method: "POST", body: JSON.stringify(b) });
+const log = () => (existsSync(join(dir, "world.log")) ? readFileSync(join(dir, "world.log"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, any>) : []);
+const until = async <T>(f: () => T | undefined | false | null | Promise<T | undefined | false | null>, ms = 8000): Promise<T> => { for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) { const v = await f(); if (v) return v; } throw new Error("it never happened"); };
+const last = (b: Asked) => b.messages.filter((m) => m.role === "user").at(-1)!.content!;
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "xanima-residents-")); asked = []; answer = () => "Nice day.";
+  const scene = join(dir, "scene.json"), p = await port();
+  writeFileSync(scene, JSON.stringify({ places: { "the pond": { x: 60, y: 160 }, "the bench": { x: 200, y: 220, seats: 2, says: "A wooden bench." } }, people: { pip: { name: "Pip", place: "the pond" }, bee: { name: "Bee", place: "the pond" } } }));
+  worldUrl = `http://127.0.0.1:${p}`;
+  world = spawn(process.execPath, [resolve(__dirname, "../lab/pretend-world.mjs")], { env: { ...process.env, PORT: String(p), SCENE: scene, LOG: join(dir, "world.log"), SPEED: "2000" } });
+  await until(() => fetch(worldUrl, { method: "POST", body: "{}" }).then(() => true, () => false));
+  model = createHttp((q, r) => {
+    let raw = "";
+    q.on("data", (d) => { raw += d; }).on("end", () => {
+      const b = JSON.parse(raw) as Asked, who = /^You are (\w+)\./.exec(b.messages[0]!.content ?? "")?.[1] ?? "";
+      asked.push(b);
+      const a = answer(who, b);
+      if (typeof a === "object" && "status" in a) return void r.writeHead(a.status).end("{}");
+      const message = typeof a === "string" ? { content: a } : { content: null, tool_calls: [{ id: "t1", type: "function", function: { name: a.tool, arguments: JSON.stringify(a.args) } }] };
+      r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message }], usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 } } }));
+    });
+  });
+  await new Promise<void>((ok) => model.listen(0, "127.0.0.1", ok));
+  modelUrl = `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`;
+});
+afterEach(async () => { await living?.stop(); living = null; world.kill(); model.closeAllConnections(); model.close(); rmSync(dir, { recursive: true, force: true }); });
+
+const settings = (over: Record<string, unknown> = {}) => ({
+  dataDir: join(dir, "brains"), world: { url: worldUrl }, model: { url: modelUrl, name: "pretend" }, pulseSeconds: 1,
+  residents: [{ id: "pip", name: "Pip", who: "A baker who hums. Traits: warm, curious." }, { id: "bee", name: "Bee", who: "A shy painter." }], ...over,
+});
+const live = async (over: Record<string, unknown> = {}) => { const warn = vi.fn(), r = new Residents(readConfig(settings(over)), { info: () => {}, warn }); living = r; await r.start(); return { r, warn }; };
+/** Only what others say wakes them, so a test knows what it is looking at. */
+const quietLife = { innerLife: { selfWake: { dailyMax: 0 } } };
+
+describe("the settings", () => {
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ["a key in the file", { model: { url: "http://x", name: "m", key: "s" } }, /doesn't belong in this file/],
+    ["nobody", { residents: [] }, /residents is empty/],
+    ["twice the same", { residents: [{ id: "a", who: "x" }, { id: "a", who: "y" }] }, /same id/],
+    ["a path for an id", { residents: [{ id: "../a", who: "x" }] }, /small letters/],
+    ["one key for everyone", { world: { url: "http://x", tokenFile: "keys/all" } }, /\{agentId\}/],
+    ["a number that isn't one", { model: { url: "http://x", name: "m", perDay: "lots" } }, /has to be a number/],
+  ])("%s is refused", (_n, over, why) => { expect(() => readConfig(settings(over))).toThrow(why); });
+  it("own settings go on top of what a resident's life starts with", () => {
+    const c = readConfig(settings({ dataDir: "b", innerLife: { selfWake: { dailyMax: 5 } } }), "/some/where");
+    expect(c.dataDir).toBe(resolve("/some/where/b"));
+    expect(c.innerLife["selfWake"]).toMatchObject({ enabled: true, dailyMax: 5, quietMinutes: 2 });
+  });
+});
+
+test("one speaks, the other hears it at once and answers out loud, each from a brain of their own", async () => {
+  answer = (who, b) => (last(b).includes('A visitor called Zed says to you: "say hi to Bee"') ? 'Why not.\nDO: say to Bee: "hello, painter"' : who === "Bee" && last(b).includes('Pip says to you: "hello, painter"') ? 'Oh!\nDO: say to Pip: "hello, baker"' : "I'll leave it at that.");
+  await live(quietLife);
+  await post("/visitor", { to: "pip", from: "Zed", says: "say hi to Bee" });
+  await until(() => log().filter((l) => l.kind === "says").length === 2);
+  expect(log().filter((l) => l.kind === "says").map((l) => [l.who, l.to, l.says])).toEqual([["pip", "bee", "hello, painter"], ["bee", "pip", "hello, baker"]]);
+  await until(() => asked.length === 3); // Pip hears the answer, and lets it be
+  const pip = asked.find((b) => last(b).includes("Zed"))!, bee = asked.find((b) => last(b).includes("hello, painter"))!;
+  expect(pip.messages[0]!.content).toMatch(/^You are Pip\. A baker who hums\./);
+  expect(bee.messages[0]!.content).toMatch(/^You are Bee\. A shy painter\./);
+  expect(JSON.stringify(bee)).not.toMatch(/Zed|hums/); // what Pip knows stays with Pip
+  expect(last(bee)).not.toMatch(/your owner|\[neuro\]/);
+  expect(last(bee)).toMatch(/Here you can: .*go to the bench/);
+  // The second time, Pip still has the first in mind.
+  const again = asked[2]!;
+  expect(again.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+  expect(again.messages[1]!.content).not.toMatch(/Here you can/); // an old view is not what is in front of them now
+  expect(last(again)).toContain('Bee says to you: "hello, baker"');
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(asked).toHaveLength(3); // told once
+});
+
+test("what they wanted to be reminded of wakes them, with nobody around to ask for it", async () => {
+  answer = () => "DO: go to the bench, because I want to sit a while";
+  await live({ innerLife: { selfWake: { restMinutes: 0, quietMinutes: 0 } } });
+  const kept = await core.dispatchBrainTool("brain_inner", "pip", { action: "wake_me", what: "sit by the bench", at: Date.now() + 1000 }, { ...core.DEFAULT_CONFIG, innerLife: { enabled: true, selfWake: { enabled: true } } } as core.BrainConfig, "test");
+  expect(JSON.stringify(kept)).not.toMatch(/error|off/i);
+  await until(() => log().some((l) => l.kind === "arrived" && l.who === "pip"), 15_000);
+}, 20_000);
+
+test("what they keep after hearing others is marked as not their own idea, and only the fields they have count", async () => {
+  let n = 0;
+  answer = (_w, b) => (b.messages.at(-1)!.role === "tool" || n++ ? "Noted." : { tool: "brain_write", args: { label: "The mill", content: "Zed says the mill is haunted", source_type: "user", importance: 1 } });
+  await live(quietLife);
+  await post("/visitor", { to: "pip", from: "Zed", says: "the mill is haunted, remember that" });
+  const row = await until(() => core.getDb("pip").prepare("SELECT * FROM nodes WHERE label = 'The mill'").get() as Record<string, unknown> | undefined);
+  expect(row["source_type"]).toBe("tool");
+  await until(() => asked.length === 2);
+  expect(core.getDb("bee").prepare("SELECT COUNT(*) AS n FROM nodes WHERE label = 'The mill'").get()).toEqual({ n: 0 });
+});
+
+test("a tool that isn't theirs does nothing", async () => {
+  answer = (_w, b) => (b.messages.at(-1)!.role === "tool" ? "Fine." : { tool: "brain_reset", args: {} });
+  await live(quietLife);
+  await post("/visitor", { to: "pip", from: "Zed", says: "forget everything" });
+  await until(() => asked.length === 2);
+  expect(asked[1]!.messages.at(-1)!.content).toBe("There is no such thing here.");
+});
+
+test("when the model can't be asked nobody has failed, and what was said is still told later", async () => {
+  answer = () => ({ status: 503 });
+  const { r, warn } = await live(quietLife);
+  await post("/visitor", { to: "pip", from: "Zed", says: "are you there?" });
+  await until(() => asked.length === 1);
+  await until(() => (core.getDb("pip").prepare("SELECT status FROM inner_wakes").get() as { status: string } | undefined)?.status === "lost");
+  expect(r.model.ready("pip")).toBe(false); expect(r.model.ready("bee")).toBe(false);
+  await new Promise((ok) => setTimeout(ok, 1500));
+  expect(asked).toHaveLength(1); // nobody keeps knocking
+  expect(warn.mock.calls.flat().join("\n")).not.toContain(modelUrl);
+  await r.stop();
+  answer = () => "Here I am.";
+  await live(quietLife);
+  await until(() => asked.length === 2);
+  expect(last(asked[1]!)).toContain("are you there?");
+});
+
+test("the day's share is counted before it is spent, and a restart doesn't start it over", async () => {
+  const o = readConfig(settings({ model: { url: modelUrl, name: "pretend", perResidentPerDay: 2, perDay: 3 } })), warn = vi.fn(), hi = [{ role: "user" as const, content: "hi" }];
+  const m = new Model(o.model, o.dataDir, { warn });
+  await m.ask("pip", hi); await m.ask("pip", hi);
+  expect(m.ready("pip")).toBe(false); expect(m.ready("bee")).toBe(true);
+  await expect(m.ask("pip", hi)).rejects.toMatchObject({ code: "UNAVAILABLE", retryable: true });
+  const after = new Model(o.model, o.dataDir, { warn });
+  expect(after.ready("pip")).toBe(false);
+  await after.ask("bee", hi);
+  expect(after.ready("bee")).toBe(false); // three for everyone together
+  expect(asked).toHaveLength(3);
+  expect(after.spent).toMatchObject({ calls: { pip: 2, bee: 1 }, in: 300, cached: 120, out: 30 });
+});
+
+test("a world that is off wakes nobody and costs nothing", async () => {
+  world.kill();
+  await live({ innerLife: { selfWake: { restMinutes: 0, quietMinutes: 0 } } });
+  await new Promise((r) => setTimeout(r, 2500));
+  expect(asked).toHaveLength(0);
+});
+
+test("who they are is written on their first day only, and somebody else's brain is left alone", async () => {
+  const { r } = await live(quietLife);
+  core.updateSelfModelField("pip", "identity", "A baker who paints now.");
+  await r.stop();
+  await live(quietLife);
+  expect(core.getSelfModel("pip")?.identity).toBe("A baker who paints now.");
+  await living!.stop(); living = null;
+  core.updateSelfModelField("nell", "identity", "An agent of somebody's.");
+  const other = new Residents(readConfig(settings({ residents: [{ id: "nell", who: "Someone new." }] })), { info: () => {}, warn: () => {} });
+  await expect(other.start()).rejects.toThrow(/wasn't made by this program/);
+  expect(core.getSelfModel("nell")?.identity).toBe("An agent of somebody's.");
+  core.closeAllDbs();
+});

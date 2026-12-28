@@ -1,0 +1,101 @@
+// People of a world who each have a Xanima brain of their own, without OpenClaw.
+//
+// An agent that works for somebody needs a gateway, channels and tools. Somebody who only lives in a
+// world needs a brain, a body and a model to think with. So this is one small program for all of
+// them. It uses the same SelfWaker and World as the plugin: they wake for the same reasons, act
+// through the same door, and the world can't tell the difference.
+//
+//   - Every resident has their own brain file, their own key for the world, and wants of their own.
+//   - Nobody is woken while the world doesn't answer for them. A world that is switched off costs nothing.
+//   - The brains belong in a folder of their own. A brain that wasn't born here is never touched.
+
+import { randomUUID } from "node:crypto";
+import * as core from "xanima-core";
+import { SelfWaker, localWakeStore } from "../self-wake.js";
+import { World } from "../world.js";
+import type { ResidentsConfig } from "./config.js";
+import { Minds } from "./mind.js";
+import { Model } from "./model.js";
+
+const BORN = "resident:born", SLEEP_CHECK_MS = 60 * 60_000, STOP_WAIT_MS = 15_000;
+type Log = { info: (m: string) => void; warn: (m: string) => void };
+
+export class Residents {
+  readonly model: Model;
+  readonly waker: SelfWaker;
+  readonly world: World;
+  private readonly minds: Minds;
+  private timer: NodeJS.Timeout | null = null;
+  private sleeping: Promise<void> | null = null;
+  private stopped = false;
+  private readonly cfg: core.BrainConfig;
+
+  constructor(private readonly o: ResidentsConfig, private readonly log: Log) {
+    process.env["XANIMA_DATA_DIR"] = o.dataDir;
+    this.cfg = { ...core.DEFAULT_CONFIG, innerLife: { ...o.innerLife, selfWake: { ...(o.innerLife["selfWake"] as object), world: o.world } } } as core.BrainConfig;
+    const configFor = () => this.cfg, store = localWakeStore(configFor), ids = o.residents.map((r) => r.id);
+    this.model = new Model(o.model, o.dataDir, log);
+    this.world = new World({ live: () => o.world, moves: store.moves, intent: store.intent, habits: store.habits, say: store.say, later: (a, ms) => this.waker.later(a, ms), log });
+    this.minds = new Minds({
+      residents: o.residents, configFor, model: this.model, log, where: (a) => this.world.where(a),
+      started: (a, s) => this.waker.turnStarted(a, s), ended: (a, s, well) => this.waker.noteTurn(a, { sessionKey: s }, well),
+    });
+    this.waker = new SelfWaker({
+      agents: () => ids, nameOf: (a) => o.residents.find((r) => r.id === a)?.name, isOn: (a) => !this.stopped && this.model.ready(a), log, world: this.world, runtime: () => this.minds,
+      host: { id: `residents:${o.dataDir}`.slice(0, 200), run: randomUUID() }, pulseMs: o.pulseSeconds * 1000,
+      // Without a body in the world there is nothing to wake up to.
+      store: { ...store, claim: (a, busy, where) => (where.world ? store.claim(a, busy, where) : null) },
+    });
+  }
+
+  /** First day for whoever is new. Throws when a brain in that folder is somebody else's. */
+  async born(): Promise<void> {
+    for (const r of this.o.residents) {
+      core.getDb(r.id);
+      if (core.getMeta(r.id, BORN)) continue;
+      if (core.getSelfModel(r.id)?.identity) throw new Error(`the brain of ${r.id} in dataDir wasn't made by this program. Give the residents a folder of their own`);
+      core.updateSelfModelField(r.id, "identity", r.who);
+      // Whoever is new somewhere looks around first. Everything after that is up to them.
+      await core.dispatchBrainTool("brain_inner", r.id, { action: "wake_me", what: "have a look around: this is your first day here", at: Date.now() + 1000 }, this.cfg, "residents");
+      core.setMeta(r.id, BORN, new Date().toISOString());
+      this.log.info(`[xanima] ${JSON.stringify({ agentId: r.id, op: "residents.born", outcome: "ok" })}`);
+    }
+  }
+  async start(): Promise<void> {
+    await this.born();
+    core.setSubagentRunner(async ({ message }) => ({ text: (await this.model.ask(this.asleep, [{ role: "user", content: message }])).text }));
+    // Stopped after failures of an earlier run: whoever starts this again has looked at it.
+    for (const { id } of this.o.residents) if (core.wakeStatus(id, this.cfg)?.paused) core.resumeWakes(id);
+    this.waker.arm();
+    this.timer = setInterval(() => void this.sleep(), SLEEP_CHECK_MS);
+  }
+  private asleep = "";
+  /** What a night does for a memory. The brain says who needs it: at most every few hours, and only after something happened. One at a time. */
+  sleep(): Promise<void> {
+    return (this.sleeping ??= (async () => {
+      for (const { id } of this.o.residents) {
+        if (this.stopped) return;
+        try { this.asleep = id; if (core.shouldConsolidate(id, this.cfg)) await core.runConsolidation(id, this.cfg, this.log); }
+        catch (err) { this.log.warn(`[xanima] ${JSON.stringify({ agentId: id, op: "residents.sleep", outcome: "error", error: String(err).slice(0, 200) })}`); }
+      }
+    })().finally(() => { this.sleeping = null; }));
+  }
+  /** Lets whoever is thinking finish, for a moment, and closes the brains. */
+  async stop(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.stopped = true;
+    let t: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled([this.minds.quiet(), this.sleeping]).then(() => new Promise((r) => setTimeout(r, 100))), new Promise((r) => { t = setTimeout(r, STOP_WAIT_MS); })]);
+    clearTimeout(t);
+    this.waker.disarm();
+    core.setSubagentRunner(null);
+    core.closeAllDbs();
+  }
+  /** Does the world answer for each of them? Asks no model, and nobody does anything. */
+  async check(): Promise<Array<{ id: string; there: boolean }>> {
+    const out = [];
+    for (const { id } of this.o.residents) out.push({ id, there: (await this.world.where(id)) !== undefined });
+    return out;
+  }
+}

@@ -39,6 +39,19 @@ await build({
 });
 console.log("xanima-openclaw-upgrade built to dist/upgrade.js");
 
+// People of a world, without OpenClaw (the engine is inside, like in the plugin).
+await build({
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  entryPoints: ["src/residents/cli.ts"],
+  outfile: "dist/residents.js",
+  external: ["better-sqlite3", "sqlite-vec", "sqlite-vec-*", "node:*"],
+  banner: { js: `#!/usr/bin/env node\nimport { createRequire as __createRequire } from "node:module";\nconst require = __createRequire(import.meta.url);\n` },
+});
+console.log("xanima-residents built to dist/residents.js");
+
 // Native Control UI bundle (the persona settings page).
 //
 // We build this ourselves and declare it in openclaw.plugin.json.controlUi,

@@ -32,6 +32,9 @@
 //                                                It may stay here until the next `do`: they are told once.
 //                                                `unfinished` is for what was cut off, not for what they left themselves: they are
 //                                                asked about it, and going on sends that same id again.
+//                                                `heard?: [{ id, says, from?, fromId?, visitor? }]`: said to them, face to face. It wakes them at once.
+//                                                Each id is told once, so it may stay here for a while. `fromId` only when the world is sure
+//                                                who it is, `visitor: true` for somebody from outside. What they only overhear goes in `sees`.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }

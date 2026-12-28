@@ -38,6 +38,9 @@ const spot = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().r
 const near = (p) => Object.values(S.people).filter((q) => q !== p && p.place && q.place === p.place);
 /** Everyone there sees it. */
 const seen = (p, text, place = p.place) => { for (const q of Object.values(S.people)) if (q !== p && place && q.place === place) q.news.push(text); };
+/** Said to them, face to face. It stays in `where` for a while: whoever asks keeps to the ids. */
+const hears = (q, o) => { q.heard = [...(q.heard ?? []), { ...o, at: Date.now() }].slice(-5); };
+const heard = (p) => (p.heard ?? []).filter((h) => Date.now() - h.at < 60_000).map(({ at, ...h }) => h);
 const pct = (n) => `${Math.round(n * 100)}%`;
 const doing = (a) => (a.verb === "go" ? `walking to ${a.to}` : `pouring cocoa into ${a.to === a.by ? "your own" : `${S.people[a.to].name}'s`} cup`);
 
@@ -127,6 +130,15 @@ function act(p, b) {
   }
   if (/^look at/.test(text) && b.at) { if (!pictures.has(b.at.picture)) return no("that picture is too long ago"); p.eyes = { x: b.at.x, y: b.at.y }; log("looks", { who: p.id, what: b.what, at: b.at }); return { ok: true, did: b.what }; }
   const now_ = (did, tells) => { p.now = { what: did, why: b.because ?? null, since: now }; seen(p, tells); log("does", { who: p.id, what: did, because: b.because }); return { ok: true, did }; };
+  const says = /^(?:say|call out|shout|whisper) to ([^:]+): ([^]+)$/i.exec(String(b.what ?? "").trim());
+  if (says) {
+    const q = near(p).find((x) => spot(x.name) === spot(says[1]) || x.id === spot(says[1]));
+    if (!q) return no(`${says[1]} isn't here`);
+    hears(q, { id: b.id, from: p.name, fromId: p.id, says: says[2] });
+    for (const x of near(p)) if (x !== q) x.news.push(`${p.name} says to ${q.name}: "${says[2]}"`);
+    log("says", { who: p.id, to: q.id, says: says[2] });
+    return { ok: true, did: `says it to ${q.name}` };
+  }
   if (/^sit/.test(text)) {
     if (p.seat) return no("you're sitting already");
     if (!can(p).some((c) => c.startsWith("sit"))) return no(p.place ? "there is no free seat here" : "you're still on your way");
@@ -173,7 +185,7 @@ function answer(b) {
   tick();
   const p = S.people[b.agent];
   if (!p) return { error: "nobody by that name lives here" };
-  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
+  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(heard(p).length ? { heard: heard(p) } : {}), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return S.note ? { sees: [...look(p), `A note is stuck to the bench: ${b.mark === true ? "[visitor 1]" : S.note}`], can: can(p), ...(b.mark === true ? { visitors: [{ n: 1, visitor: true, fromId: "visitor", says: S.note }] } : {}) } : { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
   if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);
@@ -206,6 +218,8 @@ createServer((req, res) => {
     if (req.url === "/happens") { log("happens", { place: b.place, what: b.what }); for (const p of Object.values(S.people)) if (!b.place || p.place === b.place) p.news.push(b.what); return send(200, { ok: true }); }
     // For the lab: a stranger leaves a note where everyone sees it, or without `says` it is gone.
     if (req.url === "/note") { S.note = b.says; save(); return send(200, { ok: true }); }
+    // For the lab: a visitor says something to one of them.
+    if (req.url === "/visitor") { hears(S.people[b.to], { id: `v-${Date.now()}`, from: b.from, visitor: true, says: b.says }); save(); return send(200, { ok: true }); }
     // For the lab: whoever walks to that place finds it closed, or open again without a `why`.
     if (req.url === "/closed") { (S.closed ??= {})[b.place] = b.why; save(); return send(200, { ok: true }); }
     // For the lab: someone draws a pose.
