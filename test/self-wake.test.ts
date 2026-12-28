@@ -167,6 +167,45 @@ test("a turn that is aborted every single time is broken and not stopped by anyo
   expect(h.woke.length).toBeLessThanOrEqual(6);
 });
 
+const SIGNED_OUT = "All models failed (2): anthropic/claude-sonnet-5-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth) | anthropic/claude-opus-5-5: Failed to authenticate: OAuth session expired and could not be refreshed (auth)";
+test("a lost sign-in never switches self-waking off: they rest longer and longer, and wake again once it is back", async () => {
+  let signedIn = false;
+  const a = id("labmoss"), h = await host([a], ON({ unlimited: ["*"], restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), () => (signedIn ? { text: "I went and did it." } : { status: "error", error: SIGNED_OUT }));
+  await h.pass(48);
+  const tries = h.woke.length, s = core.wakeStatus(a, h.live as never)!;
+  expect(s).toMatchObject({ paused: false, failures: 0 });
+  expect(tries).toBeGreaterThan(3);
+  expect(h.woke.at(-1)!.atH - h.woke.at(-2)!.atH).toBeGreaterThanOrEqual(2);
+  expect(h.warned.filter((w) => /self_wake\.signed_out/.test(w))).toHaveLength(1);
+  signedIn = true;
+  await h.pass(3);
+  expect(h.woke.length).toBeGreaterThan(tries);
+  expect(core.wakeStatus(a, h.live as never)!.recent.at(-1)!.status).toBe("acted");
+});
+
+test("signed out does not hold up the others, and a turn that works ends the rest at once", async () => {
+  let signedIn = false;
+  const [a, b] = [id("labmoss"), id("labfern")], h = await host([a, b], ON({ unlimited: ["*"], restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), (p) => (p.sessionKey.includes(a) && !signedIn ? { status: "error", error: SIGNED_OUT } : { text: "I went and did it." }));
+  await h.pass(48);
+  const n = (x: string) => h.woke.filter((w) => w.agent === x).length;
+  expect(n(b)).toBeGreaterThan(n(a) * 2);
+  const tried = n(a);
+  for (let i = 0; i < 12 && n(a) === tried; i++) await h.pass(0.5); // just tried, so a long rest begins
+  signedIn = true;
+  const before = n(a);
+  await h.pass(0.5);
+  expect(n(a)).toBe(before);
+  await h.fire("agent_end", { success: true }, { agentId: a, sessionKey: `agent:${a}:main`, trigger: "user" });
+  await h.pass(0.5);
+  expect(n(a)).toBeGreaterThan(before);
+});
+
+test.each(["Not logged in · Please run /login", "OAuth token refresh failed for anthropic: 401. Please try again or re-authenticate."])("other words for signed out: %s", async (error) => {
+  const a = id("labmoss"), h = await host([a], ON({ unlimited: ["*"], restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), () => ({ status: "error", error }));
+  await h.pass(48);
+  expect(core.wakeStatus(a, h.live as never)!).toMatchObject({ paused: false, failures: 0 });
+});
+
 test("a gateway that is closing down does not use up one want after another: the pulse waits a minute after a cut-off", async () => {
   const a = id("labmoss"), h = await host([a], ON({ unlimited: ["*"], pulseSeconds: 1, restMinutes: 0, sameWantHours: 0, quietMinutes: 0 }), () => ({ status: "error", error: "agent run aborted for restart" }));
   await h.pass(48);
