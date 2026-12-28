@@ -35,7 +35,7 @@ import { registerSaidDo } from "./said-do.js";
 import { onToolUsed } from "./tools-in-hand.js";
 import { outsideWords } from "./outside-words.js";
 import { othersSpeak, type Heard } from "./world-words.js";
-import { DO_TOOL, DO_TOOL_DEF, World, hostRun, splitAct, type Act, type ActResult, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
+import { DO_TOOL, DO_TOOL_DEF, World, hostRun, saidAloud, splitAct, type Act, type ActResult, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
 
 export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
 
@@ -318,6 +318,12 @@ export class SelfWaker {
         const { words, act } = splitAct(r.text ?? "");
         r.text = words;
         await world.told(agentId);
+        const to = /^spoken to by (?:.*, )?(?:A visitor called )?(.+)$/.exec(wake.kind === "world" ? wake.reason : "")?.[1], aloud = to && saidAloud(words, act);
+        if (aloud) {
+          const a = await world.aloud(agentId, to === "A visitor" || to === "Someone you don't know" ? "them" : to, aloud, `${wake.id}:said`);
+          this.o.log.info(fields({ agentId, op: "self_wake.said", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));
+          if (a.ok) r.did = true;
+        }
         if (act) {
           const a = await world.act(agentId, act, wake.id);
           this.o.log.info(fields({ agentId, op: "self_wake.do", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));

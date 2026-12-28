@@ -182,10 +182,23 @@ export function splitAct(text: string): { words: string; act?: Act } {
   const [first = "", ...others] = rest.split("\n");
   const { what, because } = aside(quoteWords(line(first.replace(/[*_`]+\s*$/, ""), 6000)), (said, back) => {
     const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said);
-    return { what: back((why ? why[1]! : said).replace(/[.!\s]+$/, "")), because: why ? back(why[2]!.trim()) : "" };
+    const asks = !!why && TELL.test(why[2]!); // "..., because I'm curious, then tell me": wanting to hear is no part of the reason
+    return { what: back(`${(why ? why[1]! : said).replace(/[.!\s]+$/, "")}${asks ? ", then tell me" : ""}`), because: why ? back(why[2]!.replace(TELL, "").trim()) : "" };
   });
   const words = `${before.trim()}\n${more(others.join("\n")).trim()}`.trim();
   return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(because ? { because } : {}) } };
+}
+
+const SPOKEN = /"([^"\n]+)"|“([^”\n]+)”/g, ALOUD = /\b(?:say|tell|answer|reply|whisper|shout|call out)\b/i;
+/**
+ * Somebody talks to them face to face, and their answer starts between quotes: that is them talking. The
+ * one in front of them hears it, without a line for it. Null when they said nothing, or say it with their "DO:".
+ */
+export function saidAloud(words: string, act?: Act): string | null {
+  if (!/^\s*["“]/.test(words) || ALOUD.test(act?.what?.replace(SPOKEN, "").replace(TELL, "") ?? "")) return null;
+  // "Hello," I say. "Sit down." A name or a title further on ("The Hill") isn't something they say.
+  const all = [...words.matchAll(SPOKEN)].map((m) => (m[1] ?? m[2])!.trim()).filter((t, i) => t && (!i || /[.!?…,]$/.test(t)));
+  return all.length ? all.join(" ").replace(/["“”]/g, "'").slice(0, 1000) : null;
 }
 
 /** This process, for the brain: turns of an earlier one are over. */
@@ -430,6 +443,14 @@ export class World {
   cameOf(agentId: string, r: ActResult): void { if (r.ok && ((r.did?.length ?? 0) > LONG || r.others)) this.notes.set(agentId, { text: [`What you did last: ${r.did}`, r.note].filter(Boolean).join(" "), others: r.others === true }); }
   /** Do it. `id` makes it one act however often it is sent. With `session`, a turn is still running and holds on to what it starts. */
   act(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> { return this.inLine(agentId, () => this.begin(agentId, a, id, session)); }
+  /** Something they say to somebody in front of them. It is no step of a plan and no habit, and what they are in the middle of goes on. */
+  aloud(agentId: string, to: string, says: string, id: string): Promise<ActResult> {
+    return this.inLine(agentId, async () => {
+      const r = await this.send(agentId, { what: `say to ${to}: ${says}` }, id);
+      if (!r.ok) this.notes.set(agentId, { text: `${to} didn't hear what you said: ${r.why}`, others: r.others === true });
+      return r.ok ? { ok: true, did: r.did } : { ok: false, why: r.why };
+    });
+  }
   private async begin(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
     const fail = (why: string, others = false): ActResult => { if (!session) this.notes.set(agentId, { text: `What you tried last didn't work: ${why}`, others }); return { ok: false, why, ...(others ? { others } : {}) }; };
     if (a.error) return fail(a.error);

@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, test, vi } from "vitest";
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
-import { World, hostRun, splitAct, splitSteps, type MoveStore } from "../src/world.js";
+import { World, hostRun, saidAloud, splitAct, splitSteps, type MoveStore } from "../src/world.js";
 import { SelfWaker } from "../src/self-wake.js";
 import { inHand, onToolUsed, setInHand } from "../src/tools-in-hand.js";
 import { brainToolResult } from "../src/tool-result.js";
@@ -502,6 +502,34 @@ test("a world that is off, wrong or unreachable never stops a turn, and its addr
   expect(await gone.w.scene("labmoss")).toBe(""); expect(await gone.w.where("labmoss")).toBeUndefined(); expect(await gone.w.act("labmoss", { what: "sit" }, "x")).toMatchObject({ ok: false });
   expect(gone.warn).toHaveBeenCalledTimes(1); expect(gone.warn.mock.calls[0]![0]).not.toMatch(/secret-path|k3y/);
   process.env.WRONG = "nope"; expect(await world({ tokenEnv: "WRONG" }).w.scene("labmoss")).toBe("");
+});
+
+describe("spoken to face to face", () => {
+  it.each([
+    ["an answer between quotes is said", '"Hi! I\'m Moss."', undefined, "Hi! I'm Moss."],
+    ["with something they do beside it", '"Yes, sit."\nThat was easy.', "pour tea, then tell me", "Yes, sit."],
+    ["in two parts", '"Hello," I say. I think of "The Hill". "Sit down."', undefined, "Hello, Sit down."],
+    ["thinking is not saying", 'Not now. They said "hello" though.', undefined, null],
+    ["said with the line already", '"Hello."', 'say to Moss: "Hello."', null],
+  ])("%s", (_n, words, what, out) => { expect(saidAloud(words, what ? { what } : undefined)).toBe(out); });
+  it("wanting to hear about it is no part of the reason", () => {
+    expect(splitAct("DO: sit on the bench, because my feet hurt, then tell me").act).toEqual({ what: "sit on the bench, then tell me", because: "my feet hurt" });
+  });
+  it("the one in front of them hears it, and what they do goes on", async () => {
+    process.env.LAB_WORLD_KEY = "k3y";
+    const pc = { agents: ["labfern"], consolidationCronEnabled: false, innerLife: { selfWake: { enabled: true, unlimited: ["*"], pulseSeconds: 1, restMinutes: 0, world: { url, tokenEnv: "LAB_WORLD_KEY" } } } };
+    const at = async (a: string) => (await raw({ op: "where", agent: a })).place, here = await at("labfern");
+    if (await at("labmoss") !== here) { await raw({ op: "do", agent: "labmoss", id: "moss-near", what: `go to ${here}` }); for (let i = 0; i < 160 && await at("labmoss") !== here; i++) await wait(50); }
+    const m = makeMockApi(pc, { configFile: { plugins: { entries: { xanima: { enabled: true, config: pc } } } } }), asked: string[] = [];
+    (m.api.runtime as Record<string, unknown>)["subagent"] = { async run(p: { message: string }) { asked.push(p.message); return { runId: String(asked.length) }; }, async waitForRun() { return { status: "ok", terminalReply: { text: /Fine evening/.test(asked.at(-1)!) ? '"It is, isn\'t it?"\nI like them.\nDO: wave, because I do' : "Nothing." } }; } };
+    plugin.register(m.api as never); await m.fire("gateway_start", {}, {});
+    try {
+      await raw({ op: "do", agent: "labmoss", id: "moss-talk", what: "say to labfern: Fine evening, no?" });
+      const heard = () => log().find((e) => e.who === "labfern" && e.kind === "says");
+      for (let i = 0; i < 80 && !heard(); i++) await wait(100);
+      expect(heard()).toMatchObject({ to: "labmoss", says: "It is, isn't it?" });
+    } finally { await m.fire("gateway_stop", {}, {}); }
+  }, 20_000);
 });
 
 test("one run of this process is one host", () => { expect(hostRun("a").run).toBe(hostRun("b").run); expect(hostRun("a").id).not.toBe(hostRun("b").id); });
