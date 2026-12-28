@@ -120,12 +120,12 @@ export class ContactWatch {
    * whoever is in any of them answers one after the other instead of all at once.
    */
   private fromPhones(phones: unknown[], on: string[], i: number): Array<{ agentId: string; alert: core.ContactAlert }> {
-    const who = this.byName(on), out = new Map<string, { agentId: string; alert: core.ContactAlert & { messages: number } }>();
+    const out = new Map<string, { agentId: string; alert: core.ContactAlert & { messages: number } }>();
     type Phone = { who?: unknown; chats?: unknown } | null;
     type Chat = { chat?: unknown; group?: unknown; from?: unknown; unread?: unknown; n?: unknown } | null;
     for (const p of phones.slice(0, MAX_ALERTS) as Phone[]) {
-      const agentId = typeof p?.who === "string" ? who.get(p.who.trim().toLowerCase()) : undefined;
-      if (!agentId || !Array.isArray(p!.chats)) continue;
+      const agentId = typeof p?.who === "string" ? this.whosePhone(p.who) : undefined;
+      if (!agentId || !on.includes(agentId) || !Array.isArray(p!.chats)) continue;
       for (const c of p!.chats.slice(0, 100) as Chat[]) {
         if (typeof c?.chat !== "string" || !c.chat || c.chat.length > 60 || !Number.isSafeInteger(c.n) || (c.n as number) < 1) continue;
         const n = c.n as number, unread = Number.isSafeInteger(c.unread) && (c.unread as number) > 0 ? (c.unread as number) : 1;
@@ -209,6 +209,17 @@ export class ContactWatch {
     return [...latest.values()];
   }
 
+  /**
+   * The name on a phone can be longer than the agent's, with a title in front. An exact name goes first,
+   * then the one agent whose name is a word in it. Every agent counts here, also those that are switched
+   * off, so that nobody gets another's texts. For phones only: on a feed anybody can pick a name.
+   */
+  private whosePhone(who: string): string | undefined {
+    const name = who.trim().slice(0, 200), all = this.o.agents(), exact = this.byName(all).get(name.toLowerCase());
+    if (exact) return exact;
+    const fit = all.filter((a) => this.names(a).some((n) => new RegExp(`(?<![\\p{L}\\p{N}_-])${escape(n)}(?![\\p{L}\\p{N}_'’-])`, "iu").test(name)));
+    return fit.length === 1 ? fit[0] : undefined;
+  }
   private byName(on: string[]): Map<string, string> { return new Map(on.flatMap((a) => this.names(a).map((n) => [n.toLowerCase(), a] as const))); }
   private names(agentId: string): string[] { return [agentId, this.o.nameOf?.(agentId)?.trim()].filter((n): n is string => !!n); }
 }
