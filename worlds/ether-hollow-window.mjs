@@ -33,6 +33,7 @@ import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
+import * as zlib from "node:zlib";
 
 const W = 960, H = 720, CLIP = { x: 120, y: 55, width: 700, height: 490 }; // the part of the page without buttons
 const TURN = (0.004 * 180) / Math.PI; // degrees for each pixel of dragging
@@ -41,6 +42,7 @@ const BACK = 1.4; // how far behind someone it follows
 const STILL_MS = 45_000, IDLE_MS = 5 * 60_000, STATE_MS = 15_000, UP_MS = 5 * 60_000, REST_MS = 60_000, FRESH_MS = 12 * 3600_000;
 const MISSES = 3, STUCK_MS = 120_000, PAUSES = [0, 1, 2, 5, 10, 20, 30].map((m) => m * 60_000), WELL_MS = 10 * 60_000;
 const CLOSE = 2, APART = 4.5; // metres: too close to see, and where the eyes go then. From there the whole of them is in the picture
+const READ = 30; // metres: from about 20 a name over a head is too small to read
 const FAR = { x: 590, z: 590 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const round = (n) => Math.round(n * 10) / 10;
@@ -73,6 +75,31 @@ export function townFor(state, agent) {
   const crew = Object.entries(state?.crew ?? {}).filter(([id]) => id !== agent).map(([id, c]) => [id, c && !AT_IT.test(c.activity ?? "") ? { ...c, activity: `on the way, working: ${c.activity ?? ""}` } : c]);
   return state?.crew ? { ...state, crew: Object.fromEntries(crew) } : state;
 }
+/** The page's own file without the words over people's heads. The page makes those up by chance from lists; the town
+ *  sends no speech at all, so nobody ever said them, and whoever reads them in a picture would think they did. They hang
+ *  on one label, 0.42 m above a head (gion/pawn.gd, the only 0.42 in it): here that is far out of sight. The name stays.
+ *  Null when the file is not as expected: then it goes to the page as it is. */
+export function quietPack(pack) {
+  try {
+    if (pack.toString("latin1", 0, 4) !== "GDPC" || pack.readUInt32LE(4) !== 2) return null;
+    const base = Number(pack.readBigUInt64LE(24)), was = Buffer.alloc(8), far = Buffer.alloc(8);
+    was.writeDoubleLE(0.42); far.writeDoubleLE(100_000);
+    for (let at = 100, n = pack.readUInt32LE(96); n > 0; n--) {
+      const end = at + 4 + pack.readUInt32LE(at), name = pack.toString("utf8", at + 4, end).replace(/\0+$/, "");
+      at = end + 36; // where it is, how long, its md5, flags
+      if (name !== "res://gion/pawn.gdc") continue;
+      const from = base + Number(pack.readBigUInt64LE(end)), size = Number(pack.readBigUInt64LE(end + 8)), script = zlib.zstdDecompressSync(pack.subarray(from + 12, from + size)), i = script.indexOf(was);
+      if (i < 0 || script.indexOf(was, i + 1) >= 0) return null;
+      far.copy(script, i);
+      const small = zlib.zstdCompressSync(script, { params: { [zlib.constants.ZSTD_c_compressionLevel]: 19 } });
+      if (small.length + 12 > size) return null;
+      const out = Buffer.from(pack);
+      small.copy(out, from + 12); out.writeBigUInt64LE(BigInt(small.length + 12), end + 8);
+      return out;
+    }
+  } catch { /* not a file this knows */ }
+  return null;
+}
 /** Who can be in view from x, z along `facing`: a good deal wider than the picture, because the snapshot is late and people walk about. */
 export function whoIn(state, agent, { x, z }, facing) {
   const names = [], who = [], STEP = 15;
@@ -81,7 +108,7 @@ export function whoIn(state, agent, { x, z }, facing) {
     if (id === agent || typeof c?.x !== "number" || typeof c?.z !== "number") continue;
     const dx = c.x - x, dz = c.z - z, far = Math.hypot(dx, dz);
     const aside = Math.abs(turnBy(facing, (Math.atan2(-dx, -dz) * 180) / Math.PI));
-    if (far < STEP || (far < 70 && aside < VIEW / 2 + (Math.asin(STEP / far) * 180) / Math.PI)) who.push(name);
+    if (far < STEP || (far < READ && aside < VIEW / 2 + (Math.asin(STEP / far) * 180) / Math.PI)) who.push(name);
   }
   return { who, names };
 }
@@ -293,6 +320,11 @@ export function makeWindow({ agent, site, port, launch, log = () => {}, every = 
       const r = await fetch(site + u.pathname + u.search, { method: req.method, redirect: "follow" });
       if (u.pathname === "/live/state.json" && r.ok) return json(townFor(await r.json(), agent)); // nobody sees themselves standing there
       if (u.pathname === "/" && r.ok && req.method === "GET") { const html = await r.text(); const m = /EH_PHONE = \{[^}]*audio: '([\w.]+\.pck)'/.exec(html); sounds = m ? `/${m[1]}` : ""; res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end(html); }
+      if (/^\/index\.\w+\.pck$/.test(u.pathname) && r.ok && req.method === "GET") {
+        const pack = Buffer.from(await r.arrayBuffer()), quiet = quietPack(pack);
+        if (!quiet) log("the page's file is not as expected: words nobody said can hang over people's heads");
+        res.writeHead(200, { "content-type": "application/octet-stream" }); return res.end(quiet ?? pack);
+      }
       const head = {};
       for (const k of ["content-type", "cache-control", "etag", "last-modified", "cross-origin-opener-policy", "cross-origin-embedder-policy"]) if (r.headers.get(k)) head[k] = r.headers.get(k);
       res.writeHead(r.status, head);
