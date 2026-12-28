@@ -45,20 +45,24 @@ const BESIDE_M = 2;
 /** What is held out doesn't always say whether it's the owner. When the owner has just spoken under that name, it's them: it is a hand, not an order. */
 const whose = (where: Obj, w: Obj): Obj => (isOffer(w) && w["owner"] === undefined && list(where["heard"]).some((h) => h["owner"] === true && plain(h["from"], 40) === plain(w["from"], 40)) ? { ...w, owner: true } : w);
 
-/** Gives each thing somebody wants an id, new when it wasn't there the last time. */
+/** Gives what is said and wanted an id of our own, one and the same for as long as it's there. A town that starts again may count from
+    one again, and then "offer1" would be something they were told long ago. What has no id is new as soon as it has been away. */
 export class Waits {
-  private there = new Map<string, string>();
-  private n = 0;
+  private there = new Map<string, { id: string; at: number; named: boolean }>();
+  constructor(private readonly now: () => number = Date.now) {}
   idOf(where: Obj): (w: Obj) => string {
-    if (where["senses"]) { // an answer without them says nothing about who is still there
-      const now = new Map<string, string>();
-      for (const w of wants(where)) { const k = key(w); now.set(k, this.there.get(k) ?? (plain(w["id"], 80) || `${k}-${Date.now()}-${++this.n}`)); }
-      this.there = now;
+    const at = this.now(), waits = where["senses"] ? wants(where) : null, seen = new Set<string>(); // without `senses` it says nothing about who is still there
+    for (const w of [...(waits ?? []), ...list(where["heard"]).filter((h) => plain(h["id"], 80))]) {
+      const k = key(w), was = this.there.get(k);
+      seen.add(k);
+      this.there.set(k, { id: was?.id ?? `${k}-${at.toString(36)}`, at, named: !!plain(w["id"], 80) });
     }
-    return (w) => this.there.get(key(w)) ?? key(w);
+    for (const [k, t] of this.there) if (!seen.has(k) && (t.named ? at - t.at > GONE_MS : waits)) this.there.delete(k);
+    return (w) => this.there.get(key(w))?.id ?? key(w);
   }
 }
-const key = (w: Obj) => plain(w["id"], 80) || `${plain(w["what"], 40)}-${plain(w["fromId"], 40)}-${plain(w["from"], 40)}`;
+const GONE_MS = 20_000;
+const key = (w: Obj) => (plain(w["id"], 80) ? `${plain(w["what"] ?? w["says"], 60)}-${plain(w["id"], 80)}` : "") || `${plain(w["what"], 40)}-${plain(w["fromId"], 40)}-${plain(w["from"], 40)}`;
 
 /** Everything within earshot: is it for them, maybe, or not? `me` is their name. */
 function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "maybe" | "no" }> {
@@ -75,8 +79,8 @@ function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "may
     Without `strangers`, what visitors say or want is left to the world. */
 export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, strangers = true): Obj {
   const mine = (o: Obj) => strangers || o["visitor"] !== true;
-  const heard = sorted(where, me).filter((x) => x.to !== "no").map((x) => known(x.h)).filter(mine), all = wants(where), senses = obj(where["senses"]);
-  const waits = all.map((w) => known({ ...whose(where, w), id: `waiting-${idOf(w)}`, says: isOffer(w) ? `(without a word: ${wish(w)})` : `${wish(w)}, please` })).filter(mine);
+  const heard = sorted(where, me).filter((x) => x.to !== "no").map((x) => known(plain(x.h["id"], 80) && idOf !== key ? { ...x.h, id: idOf(x.h).slice(-100) } : x.h)).filter(mine), all = wants(where), senses = obj(where["senses"]);
+  const waits = all.map((w) => known({ ...whose(where, w), id: `waiting-${idOf(w)}`.slice(-100), says: isOffer(w) ? `(without a word: ${wish(w)})` : `${wish(w)}, please` })).filter(mine);
   // What is held out is told by `signs`, with what to do about it: once is enough.
   const rest = all.some(isOffer) ? { senses: { ...senses, waiting: list(senses["waiting"]).filter((w) => !all.includes(w) || !isOffer(w)) } } : {};
   return heard.length || waits.length || where["heard"] ? { ...where, ...rest, heard: [...waits, ...heard] } : where;
