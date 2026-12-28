@@ -39,6 +39,12 @@
 //                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
+//   see    { agent, up?, again?, sharp? }        -> { ok, id, jpeg, grey?, place?, walking?, turning?, blocked?, who?, names? }
+//                                                What is in front of them, as a JPEG in base64, asked about once a second. `up` is
+//                                                for someone in a turn, who isn't asleep. `again` with an `id` is that same picture,
+//                                                `sharp` a bigger one of it. `who` has everybody who can be in view and `names`
+//                                                everybody who lives there: a name that is in neither isn't believed. `do` with
+//                                                `at: { picture, x, y }` (0 to 1) turns their eyes to a spot in a picture.
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn?, changed? }      the same id again is the same act, never a second one
 //                                                `changed: false` beside `ok: true`: they went through the motions, but what they were
 //                                                after did not come about ("tries to fly to the moon"). `did` says what it looked like.

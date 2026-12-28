@@ -10,7 +10,7 @@
 //
 //   --other  an agent this key does not belong to: the world has to refuse it
 //   --act    something harmless they can do. Without it nothing is done there. It is sent twice with one id, which has to be one act
-//   --see    ask for a picture too
+//   --see    ask for pictures too, the way eyes do: one, some more in a row, the first one again and sharp
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
@@ -86,6 +86,16 @@ export async function tryWorld({ url, agent, other, key, act, see = false, show 
     if (p.why) say("wrong", "see", p.why);
     else if (p.j.ok === false) say("open", "see", `no picture now${words(p.j.why)}`);
     else say(jpeg?.[0] === 0xff && jpeg[1] === 0xd8 && ["string", "number"].includes(typeof p.j.id) ? "ok" : "wrong", "see", jpeg?.[0] === 0xff && jpeg[1] === 0xd8 ? `a picture of ${Math.round(jpeg.length / 1024)} KB in ${p.ms} ms${p.j.id === undefined ? ", without the `id` it needs" : ""}` : "no `jpeg` in it");
+    if (jpeg?.[0] === 0xff && p.j.id !== undefined) {
+      const more = [];
+      for (let i = 0; i < 4; i++) more.push(await ask("see", { up: true }, { ms: PICTURE_MS, max: MAX_PICTURE }));
+      const lost = more.filter((m) => m.why || typeof m.j?.jpeg !== "string").length, slow = Math.max(...more.map((m) => m.ms ?? 0));
+      say(lost ? "wrong" : "ok", "keeps seeing", lost ? `${lost} of 4 more had no picture` : `4 more pictures, ${slow} ms at most${slow > 1000 ? "; eyes ask about once a second, so they see that much less often" : ""}`);
+      const names = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+      say(names(p.j.who) && names(p.j.names) ? "ok" : "open", "who is in view", names(p.j.who) && names(p.j.names) ? `${p.j.who.length} who can be in view, of ${p.j.names.length} who live there${words(p.j.who)}` : "no `who` and `names`: whoever the small model thinks it recognizes is believed");
+      const old = await ask("see", { again: p.j.id, sharp: true }, { ms: PICTURE_MS, max: MAX_PICTURE }), big = typeof old.j?.jpeg === "string" ? Buffer.from(old.j.jpeg, "base64") : null;
+      say(old.why ? "wrong" : big?.[0] === 0xff ? "ok" : "open", "a closer look", old.why || (big?.[0] === 0xff ? `the same picture again, ${Math.round(big.length / 1024)} KB in ${old.ms} ms` : "that picture can't be had again: they look closer at a new one, not sharper"));
+    }
   } else say("open", "see", "not asked; give --see");
   return out;
 }
