@@ -10,10 +10,28 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, test, vi } from "
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
 import { World, hostRun, saidAloud, splitAct, splitSteps, type MoveStore } from "../src/world.js";
-import { SelfWaker } from "../src/self-wake.js";
+import { SelfWaker, shorter } from "../src/self-wake.js";
+import { registerOldScenes } from "../src/old-scenes.js";
 import { inHand, onToolUsed, setInHand } from "../src/tools-in-hand.js";
 import { brainToolResult } from "../src/tool-result.js";
 import { makeMockApi } from "./mock-api.js";
+
+it("words between two others within earshot are not said to them", async () => {
+  let heard: unknown = [];
+  const s = createHttp((_q, r) => void r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ place: "the square", heard })));
+  await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
+  try {
+    process.env.LAB_WORLD_KEY = "k3y";
+    const cfg = { url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, tokenEnv: "LAB_WORLD_KEY" };
+    const w = new World({ live: () => cfg, moves: store(), intent: intents(), habits: habits(), log: { warn: vi.fn() }, later: vi.fn() }), said = async () => (await w.where("labmoss"))?.heard?.map((h) => h.id);
+    heard = [{ id: "1", says: "Nice hat.", from: "Fern", toYou: false }, { id: "2", says: "Hi Moss!", from: "Fern", toYou: true }, { id: "3", says: "Hello?", from: "Fern" }];
+    expect(await said()).toEqual(["2", "3"]);
+    heard = [{ id: "4", says: "Nice hat.", from: "Fern", toYou: false }];
+    expect(await said() ?? []).toEqual([]);
+    heard = [null, "x"];
+    expect(await said() ?? []).toEqual([]);
+  } finally { s.closeAllConnections(); s.close(); }
+});
 
 describe("what an answer says, and what it does", () => {
   it.each<[string, string, unknown]>([
@@ -260,15 +278,52 @@ describe("worlds of their own", () => {
 
 describe("how to act", () => {
   it("what still takes its time is not called done", async () => {
-    let more: object = { moving: true, readyIn: 6400 };
-    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op } = JSON.parse(b); r.end(JSON.stringify(op === "do" ? { ok: true, did: "walking to the pond" } : op === "where" ? { place: "", ...more } : { sees: ["A path."], can: [] })); }); });
+    let more: object = {}, then: object = { moving: true, readyIn: 6400 };
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op } = JSON.parse(b); if (op === "do") more = then; r.end(JSON.stringify(op === "do" ? { ok: true, did: "walking to the pond" } : op === "where" ? { place: "", ...more } : { sees: ["A path."], can: [] })); }); });
     await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
     const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
     const me = new SelfWaker({ agents: () => ["labmoss"], isOn: () => true, store: {}, log: { warn: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 1000 } as never), go = async (id: string) => (await me.doTool("labmoss", undefined, id, { do: "go to the pond" })).text;
     expect(await go("c1")).toMatch(/^You're at it: walking to the pond\. What takes time goes on by itself, also after this turn, for about 7 seconds more\. No need to do it again\./);
-    more = {};
+    more = then = {};
     expect(await go("c2")).toMatch(/^Done: walking to the pond\./);
     srv.close();
+  });
+  it("whoever is on a ride stays on it, unless they want off", async () => {
+    let on: object = {}, sees = ["A bench.", "3 birds."]; const did: string[] = [];
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op, what } = JSON.parse(b); if (op === "do") { did.push(what); if (/bus/.test(what)) on = { moving: true, readyIn: 90_000 }; } r.end(JSON.stringify(op === "do" ? { ok: true, did: what } : op === "where" ? { place: "on the bus", ...on } : { sees, can: ["read the sign"] })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, intent } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      const me = new SelfWaker({ agents: () => ["labmoss"], isOn: () => true, store: {}, log: { warn: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 1000 } as never), go = async (id: string, what: string) => (await me.doTool("labmoss", "s", id, { do: what })).text;
+      await go("c1", "take the bus to the pond"); expect((await w.where("labmoss"))?.busy).toBe(true);
+      // Something else would end it: they hear that first, and nothing is done. Words go along with it.
+      const no = await go("c2", "read the sign"); expect(no).toMatch(/^Not yet: you're in the middle of "take the bus to the pond", for about 90 seconds more\. This would cut it off\./); expect(did).toEqual(["take the bus to the pond"]);
+      await go("c3", 'say to Fern: "Look, the sea!"'); expect(did).toHaveLength(2);
+      // The last line of the same turn comes after the ride, and of another turn it is theirs to decide.
+      await go("c4", "take the bus to the hill"); await go("c5", "take the bus to the hill"); expect(did.at(-1)).toBe("take the bus to the hill"); // twice: it is meant
+      expect(await w.after("labmoss", { what: "read the sign, then sit down" }, "s")).toMatchObject({ ok: true }); expect(intent.get("labmoss")?.acts).toEqual(["take the bus to the hill", "read the sign", "sit down"]);
+      expect(await w.after("labmoss", { what: "read the sign" }, "another")).toBeNull();
+      // Woken in the middle of it, they know that they are.
+      expect((await w.read("labmoss", "Fern says hi.", "s")).text).toMatch(/You're in the middle of "take the bus to the hill", for about 90 seconds more\. It goes on by itself\./);
+      on = { moving: true, readyIn: 8 * 60 * 60_000 }; expect((await w.where("labmoss"))?.busy).toBeUndefined(); // a night's sleep
+      on = { moving: true, readyIn: 300 }; setTimeout(() => { on = {}; }, 300); expect(await go("c6", "read the sign")).not.toMatch(/Not yet/); expect(did.at(-1)).toBe("read the sign"); // almost there: waited for
+      sees = ["A bench.", "4 birds.", "Fern."];
+      const text = (await w.read("labmoss", "", "s")).text; expect(text).toContain("4 birds.\nFern.\nThe rest is as it was."); expect(text).not.toMatch(/A bench|Not any more/);
+      sees = ["A bench."]; expect((await w.read("labmoss", "", "s")).text).toContain("Not any more: 4 birds; Fern.\nThe rest is as it was.");
+      await w.close(); // the turn is over
+    } finally { srv.closeAllConnections(); srv.close(); }
+  });
+  it("what a wake asks is short once it was told in full", () => {
+    const ask = "You're bored. Nobody asked you for anything. This came from you. What do you want to do, if anything? You can act on it, talk to someone, just think, or let it pass. If you let it pass, say so. You can choose your next wake yourself: brain_inner wake_me takes a time, an event or a habit.";
+    expect(shorter(ask)).toBe("You're bored. What do you want to do, if anything?");
+    expect(shorter('Fern says to you: "This came from you."')).toBe('Fern says to you: "This came from you."');
+  });
+  it("a picture they looked at is not kept, in a world", () => {
+    let f: ((e: unknown, c: unknown) => { message: { content: { type: string }[] } } | undefined) | undefined;
+    registerOldScenes({ on: (_n: string, g: typeof f) => { f = g; } }, (a) => a === "labmoss");
+    const e = { message: { content: [{ type: "text", text: "You see:" }, { type: "image", data: "x" }] } };
+    expect(f!(e, { agentId: "labmoss", toolName: "brain_look" })!.message.content.map((p) => p.type)).toEqual(["text", "text"]); expect(e.message.content[1]!.type).toBe("image");
+    expect(f!(e, { agentId: "labfern", toolName: "brain_look" })).toBeUndefined(); expect(f!(e, { agentId: "labmoss", toolName: "other" })).toBeUndefined();
   });
   it("is told in full at first and now and then, and in short in between", async () => {
     const { w } = world(), full = (t: string) => /Your body is free/.test(t), read = async (s?: string) => (await w.read("labfern", "", s)).text;
@@ -276,7 +331,7 @@ describe("how to act", () => {
     expect(full(first)).toBe(true); expect(full(second)).toBe(false); expect(second.length).toBeLessThan(first.length / 2);
     expect(second).toMatch(/goes on the last line as before: "DO: /); expect(second).toMatch(/Here you can: /);
     expect(full(await read("s2"))).toBe(true); expect(full(await read())).toBe(true); // another conversation, and whoever doesn't say which
-    for (let i = 0; i < 6; i++) expect(full(await read("s1"))).toBe(false);
+    for (let i = 0; i < 18; i++) expect(full(await read("s1"))).toBe(false);
     expect(full(await read("s1"))).toBe(true);
     await w.act("labfern", { move: { name: "hop", steps: [{ arms: "up", for: 0.2 }] } }, randomUUID());
     const after = await read("s1"); expect(full(after)).toBe(true); expect(after).toMatch(/Moves you made up: hop/);
