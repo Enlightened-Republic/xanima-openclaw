@@ -509,7 +509,7 @@ try {
   const worldLog = join(root, "eyes-world.log"), a0 = asked().length, mine = () => asked().slice(a0), said = (re) => mine().find((c) => re.test(c.answer ?? ""));
   const world = start([join(HERE, "pretend-world.mjs")], { PORT: String(tp), LOG: worldLog, SIGHT: "1" });
   await until("the world", 10, () => fetch(`${town}/state`, { method: "POST", body: "{}" }).then(() => true, () => false));
-  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-eyes.mjs") }), fox = new PNG({ width: 16, height: 16 });
+  const m = start([join(HERE, "pretend-model.mjs")], { PLAY: join(HERE, "pretend-eyes.mjs"), GLANCE_SAYS: join(root, "friend.txt") }), fox = new PNG({ width: 16, height: 16 });
   for (let i = 0; i < 256; i++) fox.data.set([200, (i * 7) % 256, 40, (i % 16) + (i >> 4) < 6 ? 0 : 255], i * 4);
   mkdirSync(join(root, "ws", "labmoss"), { recursive: true });
   writeFileSync(join(root, "ws", "labmoss", "fox.png"), PNG.sync.write(fox));
@@ -529,6 +529,13 @@ try {
   const n = () => mine().filter((c) => c.who === "glance").length, n0 = n();
   await sleep(8000);
   check("nothing new to see costs next to nothing", n() - n0 <= 2, `${n() - n0} glances in 8 seconds, ${n()} in all`);
+  // Nobody is thinking, and a friend walks up. It is nothing to stop for, except that they know them.
+  const w0 = wakes("labmoss").length;
+  writeFileSync(join(root, "friend.txt"), "labfern strolls up to the water with a basket.");
+  await fetch(`${town}/do`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "do", agent: "labfern", id: randomUUID(), what: "go to the pond" }) });
+  const friend = await until("a friend", 60, () => wakes("labmoss").slice(w0).find((x) => /labfern strolls up/i.test(x.reason)));
+  await sleep(10_000);
+  check("a friend who walks up wakes them, once", !!friend && wakes("labmoss").slice(w0).filter((x) => x.key.startsWith("world-saw:")).length === 1, wakes("labmoss").slice(w0).map((x) => x.reason).join(" | "));
   check("whoever has no eyes switched on sees nothing", sql("labfern", "SELECT * FROM inner_sights").length === 0);
   check("the glance key is in no log or prompt", ![g.out, readFileSync(modelLog, "utf8"), readFileSync(file, "utf8")].some((t) => t.includes("lab-glance")));
   await stop(g); await stop(m); await stop(world);

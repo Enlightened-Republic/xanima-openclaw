@@ -164,7 +164,7 @@ let shot = 0;
 function see(p, b) {
   if (b.again) { const old = pictures.get(b.again); return old ? { ok: true, ...old, jpeg: paint(old.of, b.sharp ? 4 : 1) } : { ok: false }; }
   const names = Object.keys(scene.places), of = { here: names.indexOf(p.place), n: names.length, at: p.eyes ?? null, people: near(p).length };
-  const one = { id: `${p.id}-${++shot}`, place: p.place, position: { x: p.x, y: p.y }, walking: p.act?.verb === "go" && !p.act.half, turning: false, blocked: false, of };
+  const one = { id: `${p.id}-${++shot}`, place: p.place, position: { x: p.x, y: p.y }, walking: p.act?.verb === "go" && !p.act.half, turning: false, blocked: false, who: near(p).map((q) => q.name), names: Object.values(S.people).map((q) => q.name), of };
   pictures.set(one.id, one);
   if (pictures.size > 200) pictures.delete(pictures.keys().next().value);
   return { ok: true, ...one, jpeg: paint(of, 1) };

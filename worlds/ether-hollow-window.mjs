@@ -10,7 +10,8 @@
 //
 // Several agents share the one page, and so its 2 GB. Whoever is up and asks gets it in turn, for --hold (20)
 // seconds or longer when nobody else waits; someone in the middle of a thought goes first, after 6. Changing over takes
-// ten to twenty seconds. Until it is their turn again they keep the last picture from where they still are.
+// ten to twenty seconds. Until it is their turn again they keep the last picture from where they still are, and `age` says how old it is.
+// Someone who isn't in the list has no eyes here, and may ask all the same.
 //
 // It only ever reads the town. Everything the page asks for goes through here, and only GET goes on
 // to the site. Whatever the page would send (a visit, a passport, where a visitor walks) stops here,
@@ -269,7 +270,7 @@ export function makeWindow({ agent, agents = [agent], hold = 20, site, port, lau
   }
   /** Nobody stares at one spot all day, and with company they look back at them. */
   const glanceAbout = () => turn(goal?.by && Math.abs(turnBy(facing, goal.facing)) > 20 ? turnBy(facing, goal.facing) : 60);
-  const picture = (s) => ({ ok: true, id: s.id, at: s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, who: s.who, names: s.names, jpeg: s.jpeg });
+  const picture = (s) => ({ ok: true, id: s.id, at: s.at, age: Date.now() - s.at, place: s.place, position: s.position, facing: { turn: s.facing, up: 0 }, walking: s.walking, turning: s.turning, blocked: false, who: s.who, names: s.names, jpeg: s.jpeg });
 
   async function see(b) {
     const a = all.get(b.agent), shots = a.shots;
@@ -326,7 +327,7 @@ export function makeWindow({ agent, agents = [agent], hold = 20, site, port, lau
     return { ok: true, did: String(b.what).slice(0, 200) };
   }
   async function answer(b) {
-    if (!all.has(b?.agent)) return null;
+    if (!all.has(b?.agent)) return b?.op === "look" ? { sees: [], can: [] } : { ok: false, why: "you have no eyes here" };
     if (b.op === "see") return see(b);
     if (b.op === "do") return act(b);
     const me = await look(b.agent);
@@ -345,7 +346,7 @@ export function makeWindow({ agent, agents = [agent], hold = 20, site, port, lau
       if (req.method === "POST" && u.pathname === "/world") {
         if (req.headers.origin) return json({ error: "not for web pages" }, 403);
         const r = await answer(JSON.parse(raw));
-        return r ? json(r) : json({ error: "nobody by that name here" }, 404);
+        return json(r);
       }
       if (u.pathname === "/api/visitors") { try { const v = JSON.parse(raw); if (typeof v.x === "number" && typeof v.z === "number") { was = seenAt; seenAt = v; said++; heard = Date.now(); } } catch { /* not one */ } return json({ others: [{ sid: "aaaaaaaaaaaa", x: spot.x, y: 0, z: spot.z, h: 0, look: { cap: 0, backpack: 0, skin: 0, pants: 0 }, ai: { name: "Eyes", color: "cyan" } }], n: 2 }); }
       if (req.method !== "GET" && req.method !== "HEAD") return json({});

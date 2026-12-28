@@ -29,7 +29,7 @@ const nameless = (text: string): number => {
 };
 const PERSON = /\b(?:person|people|persons|man|men|woman|women|boy|boys|girl|girls|someone|somebody|characters?|figures?|pedestrians?|crowd|robots?|customers?|employees?|workers?|visitors?|shopkeepers?|guests?|child|children|kids?)\b/i;
 /** "Gion's Studio" and 'TRIPP' on a sign are no people. */
-const says = (n: string) => new RegExp(`(?<!['"\u2018\u201c\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!['\u2019]s\\b|\\w)`);
+export const says = (n: string) => new RegExp(`(?<!['"\u2018\u201c\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!['\u2019]s\\b|\\w)`);
 /** Small models read a name above a head well, and add people who aren't there. So, when the world knows who lives there: somebody counts by name, and only if they can be in view. Somebody without a name counts when that many strangers can be. */
 const met = (text: string, { who = [], names = [], strangers = 0 }: Company): { here: string[]; wrong: boolean } => {
   const all = [...new Set([...who, ...names])].filter((n) => says(n).test(text)), here = all.filter((n) => who.includes(n));
