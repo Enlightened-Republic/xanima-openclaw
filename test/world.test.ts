@@ -526,7 +526,7 @@ describe("in a turn", () => {
     // Somebody comes over and talks to them while that turn goes on: they hear it now, once.
     await raw({ op: "do", agent: "labmoss", id: "moss-go", what: "go to the bench" });
     for (let i = 0; i < 160 && (await raw({ op: "where", agent: "labmoss" })).place !== "the bench"; i++) await wait(50);
-    expect(await raw({ op: "do", agent: "labmoss", id: "moss-1", what: 'say to labfern: "Is that seat free?"' })).toMatchObject({ ok: true });
+    expect(await raw({ op: "do", agent: "labmoss", id: "moss-1", what: "say to labfern: Is that seat free?" })).toMatchObject({ ok: true });
     expect((await tool.execute("c4", {})).content[0].text).toMatch(/says to you: "Is that seat free\?"\n\[Around you/i);
     expect((await tool.execute("c5", {})).content[0].text).not.toContain("says to you");
   }, 15_000); // both of them walk there, in real time
