@@ -18,8 +18,10 @@
 
 import * as core from "xanima-core";
 import { BRAIN_TOOL_DEFS } from "xanima-core";
+import { inHand } from "../tools-in-hand.js";
 import { registerSelfWake, remoteWakeStore } from "../self-wake.js";
 import { BasicsKeeper, basicsBlock } from "./basics.js";
+import { remembered } from "../said-do.js";
 import { capImportance, classifyOrigin, readOwnerAllowFrom } from "../provenance.js";
 import { CONSOLIDATION_CRON_ID, type CronService } from "../engram-graft.js";
 import { RemoteBrainClient, RemoteBrainError, checkHealth } from "./client.js";
@@ -489,7 +491,7 @@ export function registerRemoteMode(
     if (name === "brain_inner" && !core.innerLifeEnabled(config)) continue;
     const schema = remoteToolSchema(name);
     api.registerTool(
-      (toolContext: ToolContextLike) => ({
+      (toolContext: ToolContextLike) => inHand({
         name,
         description: schema.description,
         parameters: schema.parameters,
@@ -519,7 +521,7 @@ export function registerRemoteMode(
           if (name === RESET_TOOL && !r.isError) try { basics.forget(who.agentId); } catch { /* the next copy replaces it */ }
           return brainToolResult(r.text, { isError: r.isError });
         },
-      }),
+      }, () => { const w = helpers.resolveToolAgent(toolContext); return "agentId" in w ? w.agentId : undefined; }),
       { name },
     );
   }
@@ -1046,7 +1048,7 @@ export function registerRemoteMode(
       const agentId = helpers.resolveAgentId(undefined, hookCtx);
       if (!served(agentId)) return;
       const texts = event?.assistantTexts ?? (event?.content ? [event.content] : []);
-      const content = helpers.stripControlDirectives(texts.join("\n").trim());
+      const content = helpers.stripControlDirectives(remembered(agentId, texts.join("\n").trim()));
       if (!content) return;
       const sessionKey = hookCtx?.sessionKey ?? hookCtx?.sessionId ?? "";
       const sessionId = hookCtx?.sessionId ?? sessionKey;

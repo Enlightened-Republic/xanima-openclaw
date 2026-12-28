@@ -45,6 +45,8 @@ import {
   type RemoteConfigFields,
 } from "./remote/settings.js";
 import { NoisePairTracker, classifySystemTurn, isHeartbeatSessionKey, resolveSystemNoiseSettings, type InputProvenanceLike } from "./system-noise.js";
+import { remembered } from "./said-do.js";
+import { inHand } from "./tools-in-hand.js";
 import { localWakeStore, registerSelfWake } from "./self-wake.js";
 import { registerRemoteMode, type RemoteRuntime } from "./remote/register.js";
 import { AgentRoster, isDynamicAgents, listConfiguredAgents, type AutoAgentsConfig, type AgentsSpec } from "./remote/agents.js";
@@ -858,7 +860,7 @@ export default definePluginEntry({
     for (const name of OPENWAVE_TOOL_NAMES) {
       if (name === "brain_inner" && !core.innerLifeEnabled(config)) continue; // it would only answer "off"
       api.registerTool(
-        (toolContext: ToolContextLike) => ({
+        (toolContext: ToolContextLike) => inHand({
           name,
           description: BRAIN_TOOL_DEFS[name]!.description,
           parameters: BRAIN_TOOL_DEFS[name]!.inputSchema,
@@ -890,7 +892,7 @@ export default definePluginEntry({
             if (!r.isError && name === IDENTITY_TOOL && config.identityMirror === true && /^Identity updated/.test(r.text) && ["add", "change", "remove"].includes(String(args["action"]))) void mirrorIdentityLocal(who.agentId, removedFieldOf(args));
             return brainToolResult(r.text, { isError: r.isError });
           },
-        }),
+        }, () => { const w = resolveToolAgent(toolContext); return "agentId" in w ? w.agentId : undefined; }),
         { name },
       );
     }
@@ -1673,7 +1675,7 @@ export default definePluginEntry({
       // they are routing instructions for the channel layer, not speech, and
       // storing them lets SWS mint them into recallable nodes that the brain
       // then injects back as live instructions. See stripControlDirectives.
-      const content = stripControlDirectives(texts.join("\n").trim());
+      const content = stripControlDirectives(remembered(agentId, texts.join("\n").trim()));
       if (!content) return;
 
       const sessionKey = hookCtx?.sessionKey ?? hookCtx?.sessionId ?? "";

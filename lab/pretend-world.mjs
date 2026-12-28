@@ -58,7 +58,8 @@ function tick(now = Date.now()) {
     else { S.people[a.to].cup = Math.min(1, S.people[a.to].cup + a.done - before); S.pot.poured += a.done - before; }
     if (a.done >= 1) {
       p.act = null;
-      if (a.verb === "go") { p.place = a.to; p.finished = { id: a.id, what: `You've arrived at ${a.to}.` }; seen(p, `${p.name} arrives.`); log("arrived", { who: p.id, place: a.to }); }
+      if (a.verb === "go" && S.closed?.[a.to]) { p.finished = { id: a.id, what: `You got as far as ${a.to}, but ${S.closed[a.to]}.`, ok: false }; log("differently", { who: p.id, what: p.finished.what }); }
+      else if (a.verb === "go") { p.place = a.to; p.finished = { id: a.id, what: `You've arrived at ${a.to}.` }; seen(p, `${p.name} arrives.`); log("arrived", { who: p.id, place: a.to }); }
       else { p.news.push(`You finished pouring. ${a.to === p.id ? "Your" : `${S.people[a.to].name}'s`} cup is full.`); if (a.to !== p.id) S.people[a.to].news.push(`${p.name} filled your cup with cocoa.`); log("poured", { who: p.id, for: a.to }); }
     } else if (a.turn && now > a.heard + HOLD) half(p, "nothing heard from the turn");
   }
@@ -171,12 +172,13 @@ function answer(b) {
   tick();
   const p = S.people[b.agent];
   if (!p) return { error: "nobody by that name lives here" };
-  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half && !p.act.turn ? { readyIn: left(p.act) } : {}) };
+  if (b.op === "where") return { place: p.place, moving: p.act?.verb === "go" && !p.act.half, places: Object.keys(scene.places), senses: senses(p), ...(p.act?.half ? { unfinished: { id: p.act.id, what: `You were ${doing(p.act)}, and it's ${pct(p.act.done)} done.` } } : {}), ...(p.finished ? { finished: p.finished } : {}), ...(p.act && !p.act.half ? { readyIn: left(p.act) } : {}) };
   if (b.op === "look") return { sees: look(p), can: can(p) };
   if (b.op === "body") return S.poses ? { poses: S.poses } : { body: BODY };
   if (b.op === "see" && process.env.SIGHT === "1") return see(p, b);
   if (b.op === "try") return can(p).some((c) => c.toLowerCase() === String(b.move?.name).toLowerCase()) ? no("that name is taken by something everyone can do") : (b.move?.steps ?? []).every((s) => Object.entries(s.hold ?? {}).every(([k, v]) => (S.poses ? k === "pose" && poseNames().includes(v) : BODY[k]))) ? { ok: true } : no("this body can't do that");
   if (b.op === "do") {
+    if (p.act?.half && p.act.id === b.id) return act(p, { ...b, what: "carry on", move: undefined }); // the one that was cut off goes on
     if (S.done[b.id]) return S.done[b.id]; // the same act, sent again
     const r = act(p, b);
     if (!r.ok) log("refused", { who: p.id, what: b.what ?? b.move?.name, why: r.why });
@@ -201,6 +203,8 @@ createServer((req, res) => {
     let b; try { b = JSON.parse(raw); } catch { return send(400, { error: "not JSON" }); }
     // For the lab: something happens that nobody did.
     if (req.url === "/happens") { log("happens", { place: b.place, what: b.what }); for (const p of Object.values(S.people)) if (!b.place || p.place === b.place) p.news.push(b.what); return send(200, { ok: true }); }
+    // For the lab: whoever walks to that place finds it closed, or open again without a `why`.
+    if (req.url === "/closed") { (S.closed ??= {})[b.place] = b.why; save(); return send(200, { ok: true }); }
     // For the lab: someone draws a pose.
     if (req.url === "/draw") { S.poses.push(b.pose); delete S.wishes[b.pose]; log("drawn", { what: b.pose }); save(); return send(200, { ok: true }); }
     const r = answer(b);

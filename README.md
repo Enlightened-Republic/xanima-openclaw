@@ -461,9 +461,13 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
 "selfWake": { "enabled": true, "world": { "url": "http://127.0.0.1:8123", "tokenEnv": "WORLD_KEY" } }
 ```
 
+With a key for each agent, give `"tokenFile": "~/keys/world/{agentId}.token"` instead of
+`tokenEnv`. An agent without a file there stays out of the world. It never uses another
+one's key.
+
 - **One answer.** Every turn they start says what is around them and what they can
   do. What they say and what they do come back together: `Cold out here.` and then
-  `DO: sit on the bench, because my feet hurt`. In any other turn the tool
+  `DO: sit on the bench, because my feet hurt`. In any turn the tool
   `brain_do` does the same.
 - **Nobody is moved.** A hangout at a place the world knows starts for each of them
   when they have walked there. They are told when it's time, and go or don't.
@@ -471,9 +475,51 @@ game, a simulation, a robot), and agents that wake themselves sense it and act i
   turn that ended runs on by itself. When that turn was cut off (stopped, a dead
   model, a killed gateway), it stays exactly where it was, and its agent is woken
   about a minute later to carry on or leave it. Never twice.
-- **Moves of their own.** An agent makes one up from the parts of its body, `DO:
-  {"move": "lamp cheer", "steps": [{"arms": "up", "for": 1}]}`. The world tries it
-  first, then it is kept in the brain, and `DO: lamp cheer` is enough from then on.
+- **In every turn.** When somebody talks to them, in a group chat or on a heartbeat, the
+  same `DO:` line at the end of the answer works too. It is done once, after the answer
+  is finished, and the agent reads what came of it the next time that conversation goes
+  on. The line is taken out of what is sent (chat replies, messages sent with a tool) and
+  out of the conversation OpenClaw keeps. Only the agent's own line counts: one that is
+  quoted, in a code block, or was in anything it read in that conversation is not done,
+  and the agent is told so. An answer that is only a `DO:` line sends nothing.
+  - While a world is set, chat apps show no live preview of an answer, for any agent on
+    this gateway: OpenClaw holds it back so that the line can be taken out first.
+  - OpenClaw's own web chat shows words while they are typed, and a plugin can't change
+    those. There the agent is asked to use `brain_do`. If it writes the line anyway, it
+    is done, and can be read there until the conversation is opened again (with Claude
+    Code turns it stays, because Claude Code keeps its own copy). The same goes for
+    watching a chat app's conversation in that window.
+  - A reply that is read aloud has not been tried.
+- **Decided once.** `DO: go to the pond, then sit on the bench, then drink my cocoa`
+  is one thought. The steps (up to five) follow one another by themselves, without a
+  turn in between, also after a restart. The agent is asked again when a step goes
+  differently, or at the end if it added "then tell me". When it all went well, it
+  simply finds out the next time it thinks. Something new replaces what was left.
+- **Habits of their own.** What an agent does often in a row, on about three
+  occasions, it knows by heart: `DO: go to the bench as usual` does all of it, and
+  "cocoa as usual" finds the row with cocoa in it. What it sees brings back what it
+  did with that before. Nobody writes these. They grow from what worked for that
+  agent, fade when it stops working or isn't done any more, and something it has
+  never seen brings nothing to mind.
+- **Small verbs.** "remind me when Wren's awake to ask about lunch", "invite Wren to a
+  film at 7" and "say yes to Wren" work in the same line, with no id to look up and no
+  date to work out. They go to the brain, not to the world, and whatever the agent is
+  in the middle of goes on. Times are on the clock of the computer the brain runs on.
+- **Tools in hand.** OpenClaw keeps most brain tools behind its tool search. The ones
+  an agent keeps using (at most four) stay in full view for that agent, from its next
+  conversation (or compaction) on, since OpenClaw fixes the tools of a conversation
+  when it begins. The rest are still there when it looks for them.
+- **Their own words.** What an agent says or writes goes between quotes, `DO: text Gano:
+  "on my way"`, and reaches the world word for word, without the quotes, up to 1200 characters. If the
+  world refuses it ("that's 300 characters, 280 fit"), the agent hears why.
+- **Moves of their own.** An agent makes one up in plain words from what its body can
+  do: `DO: make up a dance called rain dance: arms up, then spin, then all of it again`.
+  The world tries it first, then it is kept in the brain, and `DO: rain dance` is enough
+  from then on. Without a name it is done once, and `DO: call that rain dance` keeps it.
+  That works after free wording too (`DO: crouch low, spin twice`) when the world adds
+  the steps it made of it to its answer.
+  `DO: forget my rain dance` lets it go. For exact angles there is also
+  `{"move": "lamp cheer", "steps": [{"left arm": {"lift": 90}, "for": 1}]}`.
   A move can only hold body parts, how they are held, and seconds.
 - **Or a row of drawings.** A world whose characters are drawn answers `body` with
   its poses, `{ "poses": ["standing", "wave", { "name": "arms up", "also": ["cheer"] }] }`,
@@ -606,7 +652,7 @@ turns go on without it.
 starts a throwaway OpenClaw gateway in a temp folder (own home, profile, port and
 brains), with two pretend agents, no channels, a pretend phone service and feed,
 and a pretend model that costs nothing. It checks all of the above and prints what
-each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `eyes`, `visit`, `commands` or `failures`
+each one woke for. It takes a few minutes (`--only wants`, `contact`, `phone`, `own`, `together`, `world`, `decide`, `said`, `habits`, `eyes`, `visit`, `commands` or `failures`
 runs a part). Point `--openclaw` at another version's `openclaw.mjs` to try
 that one.
 
@@ -1073,7 +1119,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.16.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.17.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

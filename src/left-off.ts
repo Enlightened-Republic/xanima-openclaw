@@ -7,6 +7,7 @@
 
 import * as core from "xanima-core";
 import { isHeartbeatSessionKey } from "./system-noise.js";
+import { remembered } from "./said-do.js";
 import { CONSOLIDATION_CRON_ID } from "./engram-graft.js";
 
 /**
@@ -66,7 +67,7 @@ export function registerLeftOff(api: Hooks, o: { isOn: (agentId: string) => bool
     const a = who(ctx), s = ctx?.sessionKey ?? "";
     // Host upkeep is not something they did.
     if (!a || ctx?.trigger === "memory" || (e?.prompt ?? "").includes(`[${CONSOLIDATION_CRON_ID.replace("openwave", "xanima")}]`)) return;
-    const text = (e?.assistantTexts ?? (e?.content ? [e.content] : [])).join("\n").trim();
+    const text = remembered(a, (e?.assistantTexts ?? (e?.content ? [e.content] : [])).join("\n").trim());
     if (!text || core.isSilentReplyText(text) || !core.ownWords(text)) return;
     const done = endedWell.delete(s);
     if (!done) spoke.add(s);

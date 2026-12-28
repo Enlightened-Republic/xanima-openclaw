@@ -6,7 +6,7 @@
 // PLAY=<file> lets that file's `play` answer instead (see pretend-citizens.mjs). GET /hang?who=…&secs=…
 // makes the next answer after a tool call of theirs take that long, for cutting a turn off in the middle.
 // SPY=<word> marks every request that has that word anywhere in it.
-// THINK is how long each answer takes, in ms.
+// THINK is how long each answer takes, in ms. TYPE=<ms> hands an answer over a few words at a time, that far apart.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,7 @@ import { glance } from "./pretend-eyes.mjs";
 import { visitor } from "./pretend-visit.mjs";
 
 const text = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => p.text ?? "").join("\n"));
+const TYPE = Number(process.env.TYPE ?? 0), typed = (say) => (TYPE ? (say.match(/(?:\S+\s*){1,4}|\s+/g) ?? [say]) : [say]);
 let n = 0;
 const outs = {}, hang = {};
 const play = process.env.PLAY ? (await import(pathToFileURL(process.env.PLAY).href)).play : null;
@@ -22,6 +23,7 @@ createServer((req, res) => {
   if (req.url.startsWith("/hang")) { const q = new URL(req.url, "http://x").searchParams; hang[q.get("who")] = Number(q.get("secs")); return res.end("ok"); }
   req.on("data", (d) => { raw += d; }).on("end", async () => {
     const whole = raw; // as it was sent, before it is put in one shape below
+    const sent = raw; // Claude Code can put what OpenClaw adds to a turn somewhere else than in the message
     // The same few lines through Claude Code: `claude` with ANTHROPIC_BASE_URL set to this server.
     if (req.url.includes("/v1/messages") && !req.url.includes("count_tokens")) {
       shown = raw.match(/"type":"image"/g)?.length ?? 0;
@@ -42,7 +44,7 @@ createServer((req, res) => {
     if (away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "visitor", tools: (body.tools ?? []).map((t) => t.function.name), all: whole }) + "\n");
     const aside = !away && claude && !claude.length; // OpenClaw asks for a title or a recap on the side
     if (aside && spied) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who: "aside", spied }) + "\n");
-    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(whole)?.[0], front: /\[What you see right now[^\]]*\]\n[^\n]*/.exec(all)?.[0], own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
+    if (!aside && !away) appendFileSync(process.env.MODEL_LOG, JSON.stringify({ at: Date.now(), who, ...(spied ? { spied } : {}), ...(/Nobody reads that line/.test(all) ? { hint: true } : {}), ...(/leave it out and use brain_do/.test(sent) ? { web: true } : {}), ...(/After your last answer here you did this/.test(sent) ? { told: true } : {}), home: /\[Back from your visit\][^\n\\]*/.exec(whole)?.[0], front: /\[What you see right now[^\]]*\]\n[^\n]*/.exec(all)?.[0], own: asked.some((t) => t.includes("Nobody asked you for anything")), leftOff: /\[BRAIN: where you left off\][^]*?still matters to you\./.exec(now.join("\n"))?.[0], prompt: asked.findLast((t) => t.includes("Nobody asked you for anything") || t.includes("You haven't read it yet")) ?? asked.at(-1), tools: (body.tools ?? []).map((t) => t.function.name) }) + "\n");
     if (process.env.MODEL_MODE === "broken") { res.statusCode = 400; return res.end('{"error":{"message":"pretend outage","type":"invalid_request_error"}}'); }
     if (process.env.MODEL_MODE === "slow" && !aside) await new Promise((r) => setTimeout(r, 20_000));
     if (!aside && process.env.THINK) await new Promise((r) => setTimeout(r, Number(process.env.THINK)));
@@ -74,14 +76,16 @@ createServer((req, res) => {
       const ev = (type, o) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`), usage = { input_tokens: 1, output_tokens: 1 };
       ev("message_start", { message: { id: `m${n++}`, type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage } });
       ev("content_block_start", { index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${n++}`, name: claude.find((t) => t.endsWith(`__${tool.name}`)) ?? tool.name, input: {} } : { type: "text", text: "" } });
-      ev("content_block_delta", { index: 0, delta: tool ? { type: "input_json_delta", partial_json: tool.arguments } : { type: "text_delta", text: say } });
+      if (tool) ev("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: tool.arguments } });
+      else for (const t of typed(say)) { ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: t } }); if (TYPE) await new Promise((r) => setTimeout(r, TYPE)); }
       ev("content_block_stop", { index: 0 });
       ev("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage });
       ev("message_stop", {});
       return res.end();
     }
     const chunk = (o) => res.write(`data: ${JSON.stringify({ id: "p", object: "chat.completion.chunk", created: 1, model: "pretend", ...o })}\n\n`);
-    chunk({ choices: [{ index: 0, delta: { role: "assistant", ...(tool ? { tool_calls: [{ index: 0, id: `look${n++}`, type: "function", function: tool }] } : { content: say }) }, finish_reason: null }] });
+    if (tool) chunk({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: `look${n++}`, type: "function", function: tool }] }, finish_reason: null }] });
+    else for (const t of typed(say)) { chunk({ choices: [{ index: 0, delta: { role: "assistant", content: t }, finish_reason: null }] }); if (TYPE) await new Promise((r) => setTimeout(r, TYPE)); }
     chunk({ choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] });
     chunk({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
     res.end("data: [DONE]\n\n");

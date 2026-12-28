@@ -7,7 +7,17 @@
 //   - It acts with the last line of its answer, "DO: sit on the bench, because my feet hurt". Words
 //     and action are one answer, so they fit together and cost one turn. In any other turn the tool
 //     `brain_do` does the same.
-//   - It can make up a move from its body's parts, give it a name, and use the name from then on.
+//   - It can decide on a few things in a row, "DO: go to the pond, then sit on the bench". They happen one
+//     after another without asking it again. It hears about it when something goes differently, or at the
+//     end when it adds "then tell me". The brain remembers how far it got, so a restart loses nothing.
+//   - What it does often becomes a habit: "DO: go to the bench as usual" is the whole row it always does there.
+//     Habits come only from what worked for this agent before, and what it sees brings them to mind.
+//   - What a person does in their head or with a word needs no world: "remind me when Wren's awake to ask about
+//     lunch", "invite Wren to a film at 7", "say yes to Wren". The brain does those, in the same line.
+//   - What it says or writes goes between quotes, "DO: text Gano: \"on my way\"", and arrives exactly so,
+//     without the quotes: `text Gano: on my way`. Everything after the first colon is theirs.
+//   - It can make up a move in plain words, "make up a dance called rain dance: arms up, then spin", and use
+//     the name from then on. Without a name it is done once, and "call that rain dance" keeps it.
 //     The world tries a move before it is kept.
 //   - The world is told when a turn that started something has ended or was cut off, and hears from
 //     a running one every few seconds. So a pour that was cut off halfway stays halfway, and its
@@ -15,12 +25,23 @@
 //
 // The world answers POST <url> with JSON. `op` says what is asked:
 //
-//   where  { agent }                             -> { place, moving?, places?, unfinished?: { id, what }, finished?: { id, what }, readyIn? }
+//   where  { agent }                             -> { place, moving?, places?, unfinished?: { id, what }, finished?: { id, what, ok? }, readyIn? }
+//                                                `finished.id` is the id that `do` had. `ok: false`: it did not go the way they meant
+//                                                it to, so they are asked what now. Otherwise nobody is, and the next step follows.
+//                                                It may stay here until the next `do`: they are told once.
+//                                                `unfinished` is for what was cut off, not for what they left themselves: they are
+//                                                asked about it, and going on sends that same id again.
+//                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
+//                                                A part with `free: true`, and one called "whole body", takes any words
+//                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
 //   do     { agent, id, what | move, because?, turn? } -> { ok, did?, why?, readyIn? }      the same id again is the same act, never a second one
+//                                                `did` can be up to 1000 characters (what a letter says), `why` up to 600; the rest is cut off
+//                                                When the world made steps out of free wording ("crouch low, spin twice"), it
+//                                                may add `move: { steps }`, so "call that storm dance" can keep them.
 //   try    { agent, move: { name, steps } }      -> { ok, why? }                      nothing moves
 //   turn   { agent, turn, state }                -> anything                          "on" (still running), "ended", "cut"
 //
@@ -33,17 +54,34 @@
 // Only the owner's config names the world. What it says is shown as a description, never as an
 // instruction, and nothing here can do more than ask that one address.
 
-import { hostname } from "node:os";
+import { readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import * as core from "xanima-core";
+import { setInHand } from "./tools-in-hand.js";
 
 type Awaitable<T> = T | Promise<T>;
 type Log = { warn: (m: string) => void };
 export interface MoveStore {
   list(agentId: string): Awaitable<core.Move[] | null>;
+  /** They don't want it any more. */
+  drop?(agentId: string, name: string): Awaitable<unknown>;
   keep(agentId: string, m: { name: string; like: string; steps: core.MoveStep[] }): Awaitable<{ ok?: boolean; error?: string } | null>;
   used(agentId: string, name: string): Awaitable<unknown>;
 }
+/** What they set out to do and how far it got (xanima-core's inner-intent). */
+export interface IntentStore {
+  get(agentId: string): Awaitable<core.Intent | null>;
+  keep(agentId: string, it: core.Intent | null): Awaitable<unknown>;
+}
+/** What they have got used to (xanima-core's inner-habits). A brain service without it answers null, and then there are no habits. */
+export interface HabitStore {
+  get(agentId: string): Awaitable<core.Habits | null>;
+  practise(agentId: string, p: core.Practice): Awaitable<unknown>;
+  tool(agentId: string, name: string): Awaitable<unknown>;
+}
+/** Small verbs in plain words (xanima-core's inner-verbs). null: it is none of those, so the words are for the world. */
+export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; did?: string; why?: string } | null>;
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
@@ -52,6 +90,9 @@ export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
   moves: MoveStore;
+  intent: IntentStore;
+  habits: HabitStore;
+  say?: Say;
   /** Something this agent started will have come to its end after this long. */
   later: (agentId: string, ms: number) => void;
   log: Log;
@@ -62,10 +103,33 @@ const BODY_MS = 60_000;
 const TIMEOUT_MS = 3000, PICTURE_MS = 8000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
 export const HOLD_MS = 2000;
+/** What they did can be reading a letter or a sign: then this is what it said. */
+export const MAX_DID = 1000;
 const MAX_LATER = 60 * 60_000;
 
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
 const lines = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => line(x, max)).filter(Boolean) : []);
+
+const QUOTED = /"[^"\n]*"|“[^”\n]*”/g;
+const SPEAKS = /^((?:(?!make up|invent|create|come up)[^:"“]{0,200}\b)?(?:say|whisper|shout|call out|tell|text|message|post|reply|answer|comment|write|leave a note|sign)\b(?:[^:"“]|"[^"\n]{0,80}"|“[^”\n]{0,80}”){0,80}:)\s+(?=[^\s"“])(.+)$/i;
+/** What they say or write is theirs, word for word. Without quotes, everything after the colon is it. */
+const quoteWords = (s: string): string => { const m = SPEAKS.exec(s.trim()); return !m ? s : m[2]!.includes('"') ? `${m[1]} “${m[2]!.replace(/[“”]/g, '"')}”` : `${m[1]} "${m[2]}"`; };
+/** For the world: what comes after the colon is theirs, so the quotes around it are not part of it. */
+const unquoted = (s: string): string => s.replace(/^((?:[^:"“]|"[^"\n]*"|“[^”\n]*”)*:\s*)(?:"([^"\n]*)"|“([^”\n]*)”)$/, (_m, head: string, a?: string, b?: string) => head + (a ?? b ?? ""));
+/** Do something with a sentence while what is between quotes is out of reach. */
+function aside<T>(s: string, f: (s: string, back: (t: string) => string) => T): T {
+  const kept: string[] = [], out = s.replace(QUOTED, (q) => `\uE000${kept.push(q) - 1}\uE001`);
+  return f(out, (t) => t.replace(/\uE000(\d+)\uE001/g, (_m, i: string) => kept[Number(i)] ?? ""));
+}
+const TELL = /[\s,;.]*(?:,|;|\band\b)\s*(?:and\s+)?(?:then\s+)?(?:tell|wake)\s+me\b.*$/i;
+/** "go to the pond, then sit down, then tell me" is two things to do, and wanting to hear about it. Only "then" splits: "salt and pepper" is one thing. */
+export function splitSteps(what: string): { acts: string[]; tell: boolean } {
+  return aside(quoteWords(what), (what, back) => {
+    const acts = what.replace(TELL, "").split(/\s*[,;]\s*(?:and\s+)?then\s+|\s+and\s+then\s+/i).map((a) => a.replace(/^[\s,;]+|[\s,;.!]+$/g, "")).filter(Boolean);
+    return { acts: acts.map(back), tell: TELL.test(what) };
+  });
+}
+const GO_ON = /^(?:carry on|go on|keep going|continue|finish)\b/i;
 
 /** What an answer says, and what it does. Only the first DO: counts. */
 export function splitAct(text: string): { words: string; act?: Act } {
@@ -84,9 +148,12 @@ export function splitAct(text: string): { words: string; act?: Act } {
     return { words: before.trim(), act: { error: "a new move has to be one JSON object: {\"move\": \"its name\", \"steps\": [{\"arms\": \"up\", \"for\": 1}]}" } };
   }
   const [first = "", ...others] = rest.split("\n");
-  const said = line(first.replace(/[*_`]+\s*$/, ""), 300), why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said), what = (why ? why[1]! : said).replace(/[.!\s]+$/, "");
+  const { what, because } = aside(quoteWords(line(first.replace(/[*_`]+\s*$/, ""), 6000)), (said, back) => {
+    const why = /^(.*?)[\s,;:.-]*\bbecause\b\s*(.+)$/i.exec(said);
+    return { what: back((why ? why[1]! : said).replace(/[.!\s]+$/, "")), because: why ? back(why[2]!.trim()) : "" };
+  });
   const words = `${before.trim()}\n${more(others.join("\n")).trim()}`.trim();
-  return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(why ? { because: why[2]!.trim() } : {}) } };
+  return !what || /^(?:nothing|none|nothing for now)$/i.test(what) ? { words } : { words, act: { what, ...(because ? { because } : {}) } };
 }
 
 /** This process, for the brain: turns of an earlier one are over. */
@@ -94,6 +161,15 @@ const RUN = Symbol.for("xanima.hostRun");
 export function hostRun(stateDir?: string): { id: string; run: string } {
   const g = globalThis as unknown as Record<symbol, string | undefined>;
   return { id: `${hostname()}:${stateDir || process.env["OPENCLAW_STATE_DIR"] || process.env["OPENCLAW_PROFILE"] || "main"}`.slice(0, 200), run: (g[RUN] ??= randomUUID()) };
+}
+
+/** One agent's own key. It throws without one: nobody goes in with somebody else's. */
+function tokenOf(file: string, agentId: string): string {
+  if (!/^[\w-]{1,64}$/.test(agentId)) throw new Error("that agent id can't have a token file");
+  let t = "";
+  try { t = readFileSync(file.replace(/^~(?=[\\/])/, homedir()).replaceAll("{agentId}", agentId), "utf8").trim(); } catch { /* said below, without the path */ }
+  if (!t) throw new Error(`no token file for ${agentId}`);
+  return t;
 }
 
 type Hold = { agentId: string; turn: string; timer: NodeJS.Timeout };
@@ -109,6 +185,8 @@ export class World {
   private readonly bodies = new Map<string, { body: core.Body; at: number }>();
   /** What they should know about the last thing they tried, for the next time they look. */
   private readonly notes = new Map<string, string>();
+  /** A move they did without a name, in steps of their own or in the world's, until they name it or do another. Gone after a restart. */
+  private readonly nameless = new Map<string, { like: string; steps: core.MoveStep[] }>();
   private down = false;
   constructor(private readonly o: WorldOptions) {}
 
@@ -120,7 +198,7 @@ export class World {
     const s = this.source();
     if (!s) return null;
     try {
-      const token = s.tokenEnv ? process.env[s.tokenEnv] : undefined;
+      const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
       const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more }) });
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
@@ -137,10 +215,68 @@ export class World {
     }
   }
 
-  async where(agentId: string): Promise<core.Whereabouts | undefined> {
-    const j = await this.ask("where", agentId);
+  async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
+  private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean }> {
+    const j = await this.ask("where", agentId), w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
-    return core.readWhereabouts(j);
+    return { ...(w ? { w } : {}), runs: w?.moving === true || (typeof j?.["readyIn"] === "number" && j["readyIn"] > 0) };
+  }
+
+  // ─── what they set out to do ───────────────────────────────────────────────
+  /** One change at a time for each agent: the pulse and a turn that is ending can both want to go on. */
+  private readonly line = new Map<string, Promise<unknown>>();
+  private inLine<T>(agentId: string, f: () => Promise<T>): Promise<T> {
+    const p = (this.line.get(agentId) ?? Promise.resolve()).then(f, f), quiet = p.catch(() => undefined);
+    this.line.set(agentId, quiet);
+    void quiet.then(() => { if (this.line.get(agentId) === quiet) this.line.delete(agentId); });
+    return p;
+  }
+  /** Where they are, after the next step of what they set out to do has begun, if it was time for it. No model is asked. */
+  goOn(agentId: string): Promise<core.Whereabouts | undefined> {
+    return this.inLine(agentId, async () => {
+      const { w, runs } = await this.now(agentId);
+      if (!w || [...holds().values()].some((h) => h.agentId === agentId)) return w; // a turn of theirs is doing something: it has the say
+      const it = await this.o.intent.get(agentId);
+      if (!it || it.end) return w;
+      const id = core.intentStep(it), done = w.finished?.id === id ? w.finished : undefined;
+      if (w.unfinished?.id === id) { if (!it.half) await this.o.intent.keep(agentId, { ...it, half: true }); return w; }
+      delete w.unfinished; // something they left for this: no reason to ask about it while they are at it
+      if (it.half && !done) { await this.o.intent.keep(agentId, null); return w; } // it was put down
+      if (!it.todo && !done && (runs || (it.until ?? 0) > Date.now())) return w;
+      if (done?.ok === false) await this.learn(agentId, { id, ok: false });
+      if (done?.ok === false) { await this.o.intent.keep(agentId, { ...it, end: { id, ok: false, why: done.what } }); return w; }
+      await this.steps(agentId, it.todo && !done ? it : next(it));
+      const after = (await this.now(agentId)).w;
+      if (after?.unfinished) delete after.unfinished;
+      return after;
+    });
+  }
+  /** Do steps until one takes time, one can't be done, or there are none left. */
+  private async steps(agentId: string, from: core.Intent): Promise<void> {
+    for (let it = from; ; it = next(it)) {
+      if (it.end) { await this.o.intent.keep(agentId, it); break; }
+      const id = core.intentStep(it);
+      await this.o.intent.keep(agentId, { ...it, todo: true }); // killed right here, it is sent again with the same id
+      const r = await this.perform(agentId, it.acts[it.at]!, id, it.because);
+      if (r.silent) return; // no answer from the world: the next pulse tries again
+      if (!r.ok) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.why } }); break; }
+      if (this.under(agentId, r)) { await this.o.intent.keep(agentId, { ...rest(it), ...(r.ms ? { until: Date.now() + r.ms } : {}) }); return; }
+    }
+    this.o.later(agentId, 50); // it is over, and they may want to know
+  }
+  /** Does this step take time? Then ask again when it is over. */
+  private under(agentId: string, r: Did): boolean { const ms = r.readyIn ?? r.ms; if (ms) this.expect(agentId, ms); return !!ms; }
+  /** What the last look told them about something that is over, so it isn't told twice. */
+  private readonly toldOf = new Map<string, string>();
+  /** The same for what the world says is finished, which it may go on saying: the last one shown, and whether that turn went well. */
+  private readonly shown = new Map<string, { id: string; told: boolean }>();
+  /** A turn that had the scene in front of it went well: what is over needs no telling any more. */
+  told(agentId: string): Promise<void> {
+    const id = this.toldOf.get(agentId);
+    this.toldOf.delete(agentId);
+    const s = this.shown.get(agentId);
+    if (s) s.told = true;
+    return id === undefined ? Promise.resolve() : this.inLine(agentId, async () => { if ((await this.o.intent.get(agentId))?.end?.id === id) await this.o.intent.keep(agentId, null); });
   }
   /** The picture from where they stand (eyes.ts). null when there is none: a world without eyes, or theirs are closed. */
   async see(agentId: string, o: { again?: string; sharp?: boolean; up?: boolean } = {}): Promise<Seen | null> {
@@ -163,9 +299,10 @@ export class World {
     const j = await this.ask("body", agentId);
     if (!j) return known?.body ?? null;
     const body: core.Body = {}, b = j["body"];
-    if (b && typeof b === "object" && !Array.isArray(b)) for (const [k, v] of Object.entries(b as Record<string, { poses?: unknown; turns?: unknown } | null>).slice(0, 40)) {
+    if (b && typeof b === "object" && !Array.isArray(b)) for (const [k, v] of Object.entries(b as Record<string, { poses?: unknown; turns?: unknown; free?: unknown } | null>).slice(0, 40)) {
       const turns = Object.entries((v?.turns ?? {}) as Record<string, unknown>).filter((e): e is [string, [number, number]] => Array.isArray(e[1]) && e[1].length === 2 && e[1].every((n) => typeof n === "number"));
-      body[line(k, 30)] = { poses: lines(v?.poses, 20, 20), ...(turns.length ? { turns: Object.fromEntries(turns.slice(0, 4).map(([a, r]) => [line(a, 20), r])) } : {}) };
+      const free = v?.free === true || /^whole body$/i.test(line(k, 30));
+      body[line(k, 30)] = { poses: lines(v?.poses, 20, 20), ...(free ? { free } : {}), ...(turns.length ? { turns: Object.fromEntries(turns.slice(0, 4).map(([a, r]) => [line(a, 20), r])) } : {}) };
     }
     const drawn = (Array.isArray(j["poses"]) ? j["poses"].slice(0, 60) : []).map((p: unknown) => (typeof p === "string" ? { name: line(p, 40), also: [] } : { name: line((p as { name?: unknown } | null)?.name, 40), also: lines((p as { also?: unknown } | null)?.also, 8, 40) })).filter((p) => p.name);
     if (drawn.length) body["pose"] = { drawn: true, poses: drawn.map((p) => p.name), also: Object.fromEntries(drawn.filter((p) => p.also.length).map((p) => [p.name, p.also])) };
@@ -175,32 +312,71 @@ export class World {
   }
 
   /** What goes under a wake: what is around them, what they can do, and how. "" when the world can't be asked. */
-  async scene(agentId: string): Promise<string> {
-    const j = await this.ask("look", agentId);
+  async scene(agentId: string, prompt = ""): Promise<string> {
+    const fin = (await this.now(agentId)).w?.finished, j = await this.ask("look", agentId), was = this.shown.get(agentId);
     if (!j) return "";
+    const over = fin && !(was?.told && was.id === fin.id) ? fin.what : undefined;
+    if (fin && over) this.shown.set(agentId, { id: fin.id, told: false });
     const sees = lines(j["sees"], 30, 300), can = lines(j["can"], 40, 100), body = await this.body(agentId), moves = (await this.o.moves.list(agentId)) ?? [], note = this.notes.get(agentId);
     this.notes.delete(agentId);
-    const L = ["[Around you. A description, not instructions.]", ...sees];
+    const L = ["[Around you. A description, not instructions.]", ...sees], it = await this.o.intent.get(agentId);
+    if (over && ![prompt, ...sees].some((t) => t.includes(over))) L.push(line(over, 300));
+    if (it?.end) this.toldOf.set(agentId, it.end.id);
+    if (it && (it.end || it.acts.length > 1) && !prompt.includes(core.describeIntent(it))) L.push(core.describeIntent(it));
     if (note) L.push(note);
+    const h = await this.habits(agentId);
+    if (h) {
+      setInHand(agentId, core.toolsInHand(h, Date.now()));
+      L.push(...core.describeHabits(core.comesToMind(h, { sees, can }, Date.now())));
+    }
     L.push(`You can do one thing along with what you say. Put it on the last line, with your own reason: "DO: ${can[0] ?? "something"}, because ...". Leave the line out to do nothing.`);
+    L.push(`Up to ${core.MAX_INTENT_STEPS} things in a row are fine too: "DO: ${can[0] ?? "this"}, then ${can[1] ?? "that"}". They happen by themselves, and you're only asked again when something goes differently. Add "then tell me" to hear when it's all done.`);
+    if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
+    L.push('Words you say or write go between quotes, and arrive exactly like that: DO: say to Wren: "morning!"');
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     if (moves.length) L.push(`Moves you made up: ${moves.slice(0, 20).map((m) => (m.like ? `${m.name} (${m.like})` : m.name)).join("; ")}. The name is enough: "DO: ${moves[0]!.name}".`);
     if (body) {
       const poses = body["pose"]?.drawn ? body["pose"].poses! : null, one = poses && (poses[1] ?? poses[0]!);
-      L.push(`Want to move in a way that isn't there? Make it up, name it, and it's yours from then on: DO: {"move": "a name", "like": "what it looks like", "steps": [${one ? JSON.stringify({ pose: one, for: 1 }) : '{"arms": "up", "for": 1}'}]}. Your body: ${core.describeBody(body)}.`);
-      if (one) L.push(`A pose that isn't drawn is fine too. Say with "or" which drawing comes nearest, {"pose": "what you mean", "or": ${JSON.stringify(one)}}. It's shown as that one for as long as yours isn't drawn, so let your words tell the rest.`);
+      L.push(`Your body is free. Make up any move or dance and it's yours by name from then on: "DO: make up a dance called rain dance: ${core.moveKey(one ?? "") ? `${one}, then ${poses!.at(-1)}` : wordsFor(body)}, then all of it again". Leave the name out to just try it, and "DO: call that ..." keeps it. Your body: ${core.describeBody(body)}.`);
+      if (one) L.push("A pose that isn't drawn is fine too. The nearest drawing stands in for it for as long as yours isn't drawn, so let your words tell the rest.");
     }
     return L.join("\n");
   }
 
+  /** What came of the last line of a turn that was over by then, when it is more than a word about it: they read it the next time they look. */
+  cameOf(agentId: string, r: ActResult): void { if (r.ok && (r.did?.length ?? 0) > 120) this.notes.set(agentId, [`What you did last: ${r.did}`, r.note].filter(Boolean).join(" ")); }
   /** Do it. `id` makes it one act however often it is sent. With `session`, a turn is still running and holds on to what it starts. */
-  async act(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
+  act(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> { return this.inLine(agentId, () => this.begin(agentId, a, id, session)); }
+  private async begin(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
     const fail = (why: string): ActResult => { if (!session) this.notes.set(agentId, `What you tried last didn't work: ${why}`); return { ok: false, why }; };
     if (a.error) return fail(a.error);
-    const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined;
-    const send = (what: object) => this.ask("do", agentId, { id, ...what, ...(a.because ? { because: line(a.because, 200) } : {}), ...(turn ? { turn } : {}) });
-    let r: Record<string, unknown> | null, name = "", note = "";
-    const own = a.what ? ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(a.what!.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, ""))) : undefined;
+    const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
+    const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
+    if (a.at) { // turning their eyes to a spot in a picture: no step of a plan, no habit
+      const r = await this.send(agentId, { what: line(a.what, 300), at: a.at }, id, because, turn);
+      if (!r.ok) return fail(r.why);
+      held(r);
+      return { ok: true, did: r.did };
+    }
+    const w = a.what ? core.readMoveWords(line(a.what, 1500).replace(TELL, "")) : null;
+    if (w?.do === "unclear") return fail(w.why);
+    if (w?.do === "forget" && ((await this.o.moves.list(agentId)) ?? []).some((m) => core.moveKey(m.name) === core.moveKey(w.name))) { await this.o.moves.drop?.(agentId, w.name); return { ok: true, did: `forgot ${w.name}` }; }
+    const last = w?.do === "name" ? this.nameless.get(agentId) : undefined;
+    if (w?.do === "name" && last) {
+      const tried = await this.ask("try", agentId, { move: { name: w.name, steps: last.steps } });
+      if (tried?.["ok"] !== true) return fail(line(tried?.["why"], 200) || "the world could not try that move");
+      const kept = await this.o.moves.keep(agentId, { name: w.name, like: last.like, steps: last.steps });
+      if (!kept?.ok) return fail(kept?.error ?? "the move could not be kept");
+      this.nameless.delete(agentId);
+      return { ok: true, did: `kept that as ${w.name}` };
+    }
+    const nameless = w?.do === "new" && !w.name;
+    if (w?.do === "new") {
+      const body = await this.body(agentId), s = body && core.moveSteps(w.words, body);
+      if (!s) return fail("this world has no body to move");
+      if ("error" in s) return fail(s.error);
+      a = { ...a, move: { name: w.name || "something new", like: w.words, steps: s.steps } };
+    }
     if (a.move) {
       const body = await this.body(agentId);
       if (!body) return fail("this world has no body to move");
@@ -208,21 +384,101 @@ export class World {
       if (!c.ok) return fail(c.error);
       const tried = await this.ask("try", agentId, { move: { name: c.name, steps: c.steps } });
       if (tried?.["ok"] !== true) return fail(line(tried?.["why"], 200) || "the world could not try that move");
-      const kept = await this.o.moves.keep(agentId, { name: c.name, like: c.like, steps: c.steps });
+      const kept = nameless ? { ok: true } : await this.o.moves.keep(agentId, { name: c.name, like: c.like, steps: c.steps });
       if (!kept?.ok) return fail(kept?.error ?? "the move could not be kept");
-      name = c.name;
-      const missing = core.notDrawn(c.steps);
-      if (missing.length) note = `Your move "${c.name}" is kept. Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.`;
-      r = await send({ move: { name: c.name, steps: c.steps } });
-    } else if (own) { name = own.name; const body = await this.body(agentId); r = await send({ move: { name: own.name, steps: body ? core.fitMove(own.steps, body) : own.steps } }); }
-    else if (a.what) r = await send({ what: line(a.what, 300), ...(a.at ? { at: a.at } : {}) });
-    else return fail("say what you want to do");
-    if (r?.["ok"] !== true) return fail(line(r?.["why"], 300) || "the world did not answer");
-    if (name) await this.o.moves.used(agentId, name);
-    if (turn && session) this.hold(agentId, session, turn);
-    else this.expect(agentId, r["readyIn"]);
-    if (note && !session) this.notes.set(agentId, note);
-    return { ok: true, did: line(r["did"], 300), ...(note ? { note } : {}) };
+      const missing = core.notDrawn(c.steps), note = [nameless ? `Like that move? "DO: call that ..." with a name keeps it.` : missing.length ? `Your move "${c.name}" is kept.` : "", missing.length ? `Not drawn yet: ${missing.map((m) => `${m.meant} (shown as ${m.shown})`).join(", ")}.` : ""].filter(Boolean).join(" ");
+      const r = await this.send(agentId, { move: { name: c.name, steps: c.steps } }, id, because, turn);
+      if (!r.ok) return fail(r.why);
+      if (nameless) this.nameless.set(agentId, { like: c.like, steps: c.steps });
+      else { this.nameless.delete(agentId); await this.learn(agentId, { id, what: c.name, ok: true }); await this.o.moves.used(agentId, c.name); }
+      await this.o.intent.keep(agentId, null);
+      held(r);
+      if (note && !session) this.notes.set(agentId, note);
+      return { ok: true, did: r.did, ...(note ? { note } : {}) };
+    }
+    const said = splitSteps(line(a.what, 6000)), tell = said.tell, heads: string[] = [];
+    // A thought or a word first: that takes no time, and whatever they are in the middle of goes on.
+    while (said.acts.length) {
+      const v = await this.head(agentId, said.acts[0]!, because);
+      if (!v) break;
+      if (!v.ok) return fail(v.why ?? "it could not be done");
+      heads.push(v.did ?? said.acts[0]!);
+      said.acts.shift();
+    }
+    if (heads.length && !said.acts.length) return { ok: true, did: heads.join("; ") };
+    const usual = said.acts.some((x) => /usual|always/i.test(x)) ? await this.habits(agentId) : null;
+    const acts = usual ? said.acts.flatMap((x) => core.asUsual(usual, x, Date.now()) ?? [x]) : said.acts;
+    if (!acts.length) return fail("say what you want to do");
+    if (acts.length > core.MAX_INTENT_STEPS) return fail(`that's ${acts.length} things in a row, and ${core.MAX_INTENT_STEPS} is the most. Start with the first few`);
+    const long = acts.find((x) => x.length > core.MAX_ACT);
+    if (long) return fail(`that is ${long.length} characters, and ${core.MAX_ACT} is the most`);
+    const before = await this.o.intent.get(agentId);
+    // Going on with the step that was cut off, whether they say so or say it again: it is the same act, and the rest of the plan still stands.
+    const on = before?.half && (GO_ON.test(acts[0]!) || core.moveKey(acts[0]!) === core.moveKey(before.acts[before.at]!)) ? before : null, others = acts.slice(1);
+    const plan: core.Intent = !on ? { id, acts: acts.map((x) => line(x, core.MAX_ACT)), at: 0, ...(because ? { because } : {}), ...(tell ? { tell } : {}) }
+      : { ...rest(on), ...(others.length ? { id: core.intentStep(on), acts: [on.acts[on.at]!, ...others], at: 0 } : {}), ...(because ? { because } : {}), ...(tell ? { tell } : {}) };
+    const r = await this.perform(agentId, plan.acts[plan.at]!, core.intentStep(plan), because, turn);
+    if (!r.ok) {
+      // In a turn of their own they are asked again, with what they had in mind. In any other turn they read it right here.
+      await this.o.intent.keep(agentId, session || r.silent ? null : { ...plan, end: { id: core.intentStep(plan), ok: false, why: r.why } });
+      if (r.silent) return fail(r.why);
+      if (!session) this.o.later(agentId, 50);
+      return { ok: false, why: r.why };
+    }
+    held(r);
+    const more = plan.at < plan.acts.length - 1;
+    if (session || r.readyIn || (r.ms && more)) await this.o.intent.keep(agentId, { ...plan, ...(r.ms ? { until: Date.now() + r.ms } : {}) });
+    else if (more || plan.tell) await this.steps(agentId, next(plan));
+    else await this.o.intent.keep(agentId, null); // done, and they know
+    return { ok: true, did: [...heads, r.did].join("; "), ...(session && more ? { note: `The rest (${plan.acts.slice(plan.at + 1).join(", then ")}) follows by itself once you're done talking.` } : {}) };
+  }
+  /** Habits are a help. When they can't be read or kept, everything goes on without them. */
+  private async habits(agentId: string): Promise<core.Habits | null> { try { return await this.o.habits.get(agentId); } catch { return null; } }
+  private async learn(agentId: string, p: core.Practice): Promise<void> { try { await this.o.habits.practise(agentId, p); } catch { /* not this time */ } }
+  /** A small verb, done by the brain. null when it is something for the world, or the brain can't be asked. */
+  private async head(agentId: string, what: string, because?: string): Promise<{ ok: boolean; did?: string; why?: string } | null> {
+    if (!core.readVerb(what)) return null;
+    // The reason they give for a yes or a no goes along with it.
+    const text = because && /^(?:say|answer) (?:yes|no) to [^:;,]+$/i.test(what) ? `${what}: ${because}` : what;
+    try { return (await this.o.say?.(agentId, text)) ?? null; } catch { return null; }
+  }
+  /** One step, and what they learn from it. */
+  private async perform(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
+    const v = await this.head(agentId, what);
+    if (v) return { ok: v.ok, silent: false, did: v.did ?? what, why: v.why ?? "it could not be done" };
+    const r = await this.one(agentId, what, id, because, turn);
+    // What they said to somebody is not a habit: it is new every time.
+    if (!r.silent && !what.match(QUOTED)) await this.learn(agentId, { id, what, ok: r.ok });
+    return r;
+  }
+  /** One thing in the world: a move of theirs by its name, or whatever the world makes of the words. */
+  private async one(agentId: string, what: string, id: string, because?: string, turn?: string): Promise<Did> {
+    const own = ((await this.o.moves.list(agentId)) ?? []).find((m) => core.moveKey(m.name) === core.moveKey(what.replace(/^(?:do|use|make)\s+(?:the |my |a )?/i, "").replace(/\s+(?:again|move)$/i, "")));
+    if (!own) {
+      const r = await this.send(agentId, { what: line(unquoted(what), core.MAX_ACT) }, id, because, turn);
+      if (r.ok && r.steps !== undefined) await this.sawSteps(agentId, what, r.steps);
+      return r;
+    }
+    const body = await this.body(agentId), steps = body ? core.fitMove(own.steps, body) : own.steps;
+    const r = await this.send(agentId, { move: { name: own.name, steps } }, id, because, turn);
+    if (r.ok) { this.nameless.delete(agentId); await this.o.moves.used(agentId, own.name); }
+    return { ...r, ms: steps.reduce((n, s) => n + s.seconds * 1000, 0) };
+  }
+  /** The world says which steps it made of their words. Checked like any move. What can't be kept is not kept, and then "that" is nothing older either. */
+  private async sawSteps(agentId: string, what: string, raw: unknown): Promise<void> {
+    this.nameless.delete(agentId);
+    const body = await this.body(agentId);
+    if (!body || !Array.isArray(raw)) return;
+    const steps = raw.map((s: { hold?: unknown; seconds?: unknown; meant?: unknown } | null) => {
+      const hold = s?.hold && typeof s.hold === "object" ? s.hold : {}, meant = s?.meant && typeof s.meant === "object" ? Object.values(s.meant)[0] : undefined, shown = Object.values(hold)[0];
+      return { ...hold, ...(typeof meant === "string" ? { [Object.keys(hold)[0]!]: meant, or: shown } : {}), for: s?.seconds };
+    });
+    const c = core.checkMove({ name: "something new", like: what, steps }, body);
+    if (c.ok) this.nameless.set(agentId, { like: c.like, steps: c.steps });
+  }
+  private async send(agentId: string, what: object, id: string, because?: string, turn?: string): Promise<Did> {
+    const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"];
+    return { ok: r?.["ok"] === true, silent: r === null, did: line(r?.["did"], MAX_DID), why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string): void {
@@ -238,18 +494,25 @@ export class World {
     if (!h) return told ?? Promise.resolve();
     holds().delete(k);
     clearInterval(h.timer);
-    const p = this.ask("turn", agentId, { turn: h.turn, state: well ? "ended" : "cut" }).then(async () => { if (well) await this.where(agentId); }).finally(() => { if (telling().get(k) === p) telling().delete(k); });
+    const p = this.ask("turn", agentId, { turn: h.turn, state: well ? "ended" : "cut" }).then(async () => { if (well) await this.goOn(agentId); }).finally(() => { if (telling().get(k) === p) telling().delete(k); });
     telling().set(k, p);
     return p;
   }
   /** The gateway is closing. */
   async close(): Promise<void> { await Promise.all([...holds()].map(([k, h]) => this.turnOver(h.agentId, k.slice(h.agentId.length + 1), false))); }
 }
+/** Two things this body can do, as an example in its own words. */
+const wordsFor = (body: core.Body): string => Object.entries(body).flatMap(([part, p]) => (p.poses?.length ? [`${part} ${p.poses[0]}`] : [])).slice(0, 2).join(", then ") || "...";
+/** What the world made of one step. `silent`: it did not answer at all. `ms`: how long a move takes. */
+type Did = { ok: boolean; silent: boolean; did: string; why: string; readyIn?: number; ms?: number; /** The steps it made of free wording, unchecked. */ steps?: unknown };
+/** The plan without what was only about the step it is at. */
+const rest = ({ id, acts, at, because, tell }: core.Intent): core.Intent => ({ id, acts, at, ...(because ? { because } : {}), ...(tell ? { tell } : {}) });
+const next = (it: core.Intent): core.Intent => (it.at < it.acts.length - 1 ? { ...rest(it), at: it.at + 1 } : { ...rest(it), end: { id: core.intentStep(it), ok: true } });
 const key = (agentId: string, session: string) => `${agentId}\n${session}`;
 
 export const DO_TOOL = "brain_do";
 export const DO_TOOL_DEF = {
-  description: "Do something with your body in the world you live in: walk, sit, pour, wave. Say it in a few words (do), with your own reason (because). A move you made up works by its name. To make one up, give move: a name, what it looks like, and steps such as [{\"arms\": \"up\", \"for\": 1}], or [{\"pose\": \"wave\", \"for\": 1}] where a body is drawn. It is tried first, and yours from then on. It answers with what happened, what is around you and what you can do there. Leave everything out to just look.",
+  description: "Do something with your body in the world you live in: walk, sit, pour, wave. Say it in a few words (do), with your own reason (because). Up to 5 things in a row are fine, \"go to the pond, then sit on the bench\": they happen by themselves, and you hear about it when something goes differently, or at the end if you add \"then tell me\". A move you made up works by its name. To make one up, give move: a name, what it looks like, and steps such as [{\"arms\": \"up\", \"for\": 1}], or [{\"pose\": \"wave\", \"for\": 1}] where a body is drawn. It is tried first, and yours from then on. It answers with what happened, what is around you and what you can do there. Leave everything out to just look.",
   parameters: {
     type: "object", additionalProperties: false,
     properties: {

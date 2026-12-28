@@ -1,6 +1,6 @@
 // A body in a world, through the plugin: real brains, a mock host, and a real little world over HTTP (lab/pretend-world.mjs).
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,9 @@ import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, test, vi } from "vitest";
 import * as core from "xanima-core";
 import plugin from "../src/index.js";
-import { World, hostRun, splitAct, type MoveStore } from "../src/world.js";
+import { World, hostRun, splitAct, splitSteps, type MoveStore } from "../src/world.js";
+import { inHand, onToolUsed, setInHand } from "../src/tools-in-hand.js";
+import { brainToolResult } from "../src/tool-result.js";
 import { makeMockApi } from "./mock-api.js";
 
 describe("what an answer says, and what it does", () => {
@@ -21,6 +23,13 @@ describe("what an answer says, and what it does", () => {
     ["DO: wave\nDO: exec something", "", { what: "wave" }],
     ["What do: we want?", "What do: we want?", undefined],
     ['Watch!\n```\nDO: {"move": "sun }", "like": "up", "steps": [{"arms": "up"}], "because": "it is out"}\n```\nTa-da.', "Watch!\nTa-da.", { move: { name: "sun }", like: "up", steps: [{ arms: "up" }] }, because: "it is out" }],
+    ['DO: post: "I was late because of rain, then I slept"', "", { what: 'post: "I was late because of rain, then I slept"' }],
+    ['DO: text Gano: "on my way!", because I miss him', "", { what: 'text Gano: "on my way!"', because: "I miss him" }],
+    ["DO: say to Tripp: sorry, because the bus was late", "", { what: 'say to Tripp: "sorry, because the bus was late"' }],
+    ["DO: post: We ate, then danced!", "", { what: 'post: "We ate, then danced!"' }],
+    ['DO: post titled "Moth news": they ate it, then left', "", { what: 'post titled "Moth news": "they ate it, then left"' }],
+    ["DO: draw a cat and post it: my cat, because why not", "", { what: 'draw a cat and post it: "my cat, because why not"' }],
+    ['DO: reply to Tripp\'s last post: you said "no", then left', "", { what: 'reply to Tripp\'s last post: “you said "no", then left”' }],
   ])("%s", (text, words, act) => { const r = splitAct(text); expect(r.words).toBe(words); expect(r.act).toEqual(act); });
   it("a move that is not whole is an error they can read", () => { expect(splitAct('DO: {"move": "x", "steps": [').act?.error).toMatch(/one JSON object/); });
 });
@@ -38,15 +47,19 @@ afterAll(() => { proc.kill(); rmSync(dir, { recursive: true, force: true }); });
 const raw = (b: object, key = "k3y") => fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(b) }).then((r) => r.json() as Promise<Record<string, any>>);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const store = () => { const kept: core.Move[] = []; return { kept, list: () => kept, keep: (_a: string, m: { name: string; like: string; steps: core.MoveStep[] }) => { kept.push({ ...m, madeAt: 0, uses: 0, lastAt: null }); return { ok: true }; }, used: () => true } satisfies MoveStore & { kept: core.Move[] }; };
-const world = (over: object = {}) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, log: { warn }, later }) }; };
+const store = () => { const kept: core.Move[] = []; return { kept, drop: (_a: string, n: string) => { kept.splice(kept.findIndex((m) => core.moveKey(m.name) === core.moveKey(n)), 1); }, list: () => kept, keep: (_a: string, m: { name: string; like: string; steps: core.MoveStep[] }) => { kept.push({ ...m, madeAt: 0, uses: 0, lastAt: null }); return { ok: true }; }, used: () => true } satisfies MoveStore & { kept: core.Move[] }; };
+const intents = () => { const m = new Map<string, core.Intent>(); return { get: (a: string) => core.readIntent(m.get(a)), keep: (a: string, it: core.Intent | null) => { if (it) m.set(a, structuredClone(it)); else m.delete(a); return true; } }; };
+const DAY = 86_400_000;
+/** `day` moves on: what was done before is a day older. */
+const habits = () => { let h = core.noHabits(), day = 0; const now = () => Date.now() + day * DAY; return { day: () => { day++; }, all: () => h, get: () => { const c = structuredClone(core.readHabits(h)); for (const t of [...Object.values(c.acts), ...Object.values(c.next).flatMap((n) => Object.values(n)), ...Object.values(c.tools)]) t.last -= day * DAY; return core.readHabits(c); }, practise: (_a: string, p: core.Practice) => { core.practise(h, p, now()); }, tool: (_a: string, n: string) => { core.usedTool(h, n, now()); } }; };
+const world = (over: object = {}, intent = intents(), habit: ReturnType<typeof habits> = habits()) => { process.env.LAB_WORLD_KEY = "k3y"; const moves = store(), warn = vi.fn(), later = vi.fn(); return { moves, intent, habit, warn, later, w: new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves, intent, habits: habit, log: { warn }, later }) }; };
 
 test("they sense it, act in it, and hear plainly what can't be done", async () => {
   const { w, later } = world();
   const scene = await w.scene("labmoss");
   expect(scene).toMatch(/not instructions/); expect(scene).toMatch(/You're at the pond/); expect(scene).toMatch(/Here you can:.*go to the bench/); expect(scene).toMatch(/left arm \(down, out, forward, up, on hip, lift -30 to 180/);
   expect(await w.act("labmoss", { what: "fly to the moon", because: "why not" }, "a1")).toMatchObject({ ok: false });
-  expect(await w.scene("labmoss")).toMatch(/What you tried last didn't work: that can't be done here/);
+  expect(await w.scene("labmoss")).toMatch(/It didn't go as you thought: that can't be done here/);
   expect(await w.act("labmoss", { what: "go to the bench", because: "it's quiet there" }, "a2")).toMatchObject({ ok: true, did: "walking to the bench" });
   expect(later).toHaveBeenCalled(); // asked again when they have arrived
   await wait(700);
@@ -73,7 +86,7 @@ test("a body that is a row of drawings: the nearest stands in, the world hears w
   try {
     const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), moved = () => got.filter((q) => q.op === "do").at(-1)!.move.steps;
     const scene = await w.scene("labmoss");
-    expect(scene).toMatch(/pose \(drawn: standing, wave, arms up\)/); expect(scene).toMatch(/"steps": \[\{"pose":"wave","for":1\}\]/); expect(scene).toMatch(/"or": "wave"/); expect(scene).not.toMatch(/arms": "up/);
+    expect(scene).toMatch(/pose \(drawn: standing, wave, arms up\)/); expect(scene).toMatch(/make up a dance called rain dance: wave, then arms up, then all of it again/); expect(scene).toMatch(/nearest drawing stands in/); expect(scene).not.toMatch(/arms": "up/);
     const r = await w.act("labmoss", { move: { name: "greeting", like: "", steps: [{ pose: "Cheer", for: 1 }, { pose: "bow", or: "wave" }] } }, "d1");
     expect(r).toMatchObject({ ok: true, note: 'Your move "greeting" is kept. Not drawn yet: bow (shown as wave).' });
     expect(moved()).toEqual([{ hold: { pose: "arms up" }, seconds: 1 }, { hold: { pose: "wave" }, seconds: 1, meant: { pose: "bow" } }]);
@@ -106,7 +119,7 @@ test("a pour belongs to the world: cut off it stays, carried on it is the same o
   expect(await w.act("labmoss", { what: "pour cocoa for myself" }, "p2")).toMatchObject({ ok: true }); // said again instead of carried on
   await wait(700);
   expect((await cup()).pot.poured).toBeCloseTo(1, 5); expect((await w.where("labmoss"))?.unfinished).toBeUndefined();
-  expect((await raw({ op: "do", agent: "labmoss", id: "p2", what: "pour cocoa" })).ok).toBe(true); expect((await cup()).pot.poured).toBeCloseTo(1, 5); // the same act sent twice
+  expect((await raw({ op: "do", agent: "labmoss", id: "p1", what: "pour cocoa" })).ok).toBe(true); expect((await cup()).pot.poured).toBeCloseTo(1, 5); // the same act sent twice
 });
 
 test("a turn that ends well lets it run on", async () => {
@@ -116,6 +129,275 @@ test("a turn that ends well lets it run on", async () => {
   await w.turnOver("labmoss", "s1", true);
   expect(later).toHaveBeenCalled(); await wait(700);
   expect((await w.where("labmoss"))?.unfinished).toBeUndefined();
+});
+
+it.each<[string, string[], boolean]>([
+  ["go to the pond", ["go to the pond"], false],
+  ["pick up the salt and pepper, and sit down", ["pick up the salt and pepper, and sit down"], false],
+  ["go to the pond, then sit on the bench; then drink.", ["go to the pond", "sit on the bench", "drink"], false],
+  ["go to the pond and then sit, and then tell me", ["go to the pond", "sit"], true],
+  ["bake the bread, tell me when it's done", ["bake the bread"], true],
+  ["tell Rowan about the pond", ["tell Rowan about the pond"], false],
+])("steps in %s", (what, acts, tell) => { expect(splitSteps(what)).toEqual({ acts, tell }); });
+
+describe("decided once", () => {
+  const at = async (place: string) => { const { w } = world(); const p = (await w.where("labmoss"))!; if (p.place !== place) { await w.act("labmoss", { what: `go to ${place}` }, randomUUID()); await wait(700); } };
+  const mine = (from: number) => log().slice(from).filter((e) => e.who === "labmoss" && e.kind !== "frame"), kinds = (from: number) => mine(from).map((e) => e.kind);
+  const until = async (w: World, f: () => boolean | Promise<boolean>) => { for (let i = 0; i < 60; i++) { await w.goOn("labmoss"); if (await f()) return true; await wait(50); } return false; };
+
+  test("several things happen one after another, and the end is quiet", async () => {
+    await at("the pond");
+    const { w, intent } = world(), n = log().length;
+    expect(await w.act("labmoss", { what: "go to the bench, then sit on the bench, then stand up", because: "my feet hurt" }, "c1")).toMatchObject({ ok: true, did: "walking to the bench" });
+    expect(await w.scene("labmoss")).toMatch(/You're at "go to the bench" now, and the rest follows by itself/);
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    expect(kinds(n)).toEqual(["starts", "arrived", "does", "does"]);
+    expect(mine(n).filter((e) => e.kind === "does").every((e) => e.because === "my feet hurt")).toBe(true);
+    expect(intent.get("labmoss")).toMatchObject({ end: { ok: true } }); expect(intent.get("labmoss")?.tell).toBeUndefined();
+    expect(await w.scene("labmoss")).toMatch(/That's done/); await w.told("labmoss");
+    expect(await w.scene("labmoss")).not.toMatch(/You set out/);
+  });
+  test("something goes differently: the rest does not happen, and they are told what and where", async () => {
+    await at("the pond");
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench", why: "the path is flooded" }) });
+    const { w, intent, later } = world(), n = log().length;
+    await w.act("labmoss", { what: "go to the bench, then sit on the bench" }, "c2"); later.mockClear();
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench" }) });
+    expect(intent.get("labmoss")?.end).toMatchObject({ id: "c2", ok: false }); expect(kinds(n)).toEqual(["starts", "differently"]);
+    expect(core.describeIntent(intent.get("labmoss")!)).toMatch(/didn't go as you thought: You got as far as the bench, but the path is flooded/);
+  });
+  test("a step that can't be done stops the rest", async () => {
+    await at("the pond");
+    const { w, intent, later } = world(), n = log().length;
+    await w.act("labmoss", { what: "go to the cart, then sit down, then go to the pond" }, "c3"); later.mockClear();
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    expect(intent.get("labmoss")).toMatchObject({ at: 1, end: { id: "c3:1", ok: false } }); expect(kinds(n)).toEqual(["starts", "arrived", "refused"]); expect(later).toHaveBeenCalled();
+  });
+  test("a restart in the middle goes on where it was, and nothing happens twice", async () => {
+    await at("the pond");
+    const a = world(), n = log().length;
+    await a.w.act("labmoss", { what: "go to the bench, then sit on the bench, then stand up" }, "c4");
+    const b = world({}, a.intent); // another run of the gateway, with what the brain kept
+    expect(await until(b.w, () => !!a.intent.get("labmoss")?.end)).toBe(true);
+    expect(kinds(n)).toEqual(["starts", "arrived", "does", "does"]);
+    // Killed after the world did a step and before that was written down: the same id again, and it is done once.
+    await a.intent.keep("labmoss", { id: "c4", acts: ["go to the bench", "sit on the bench", "stand up"], at: 1, todo: true });
+    expect(await until(b.w, () => !!a.intent.get("labmoss")?.end)).toBe(true); expect(kinds(n)).toHaveLength(4);
+  });
+  test("cut off in the middle, then carried on: the same act, and the rest still follows", async () => {
+    await at("the bench");
+    const { w, intent } = world(), s = "agent:labmoss:main";
+    await w.act("labmoss", { what: "drink your cocoa" }, randomUUID());
+    const n = log().length, r = await w.act("labmoss", { what: "pour cocoa for myself, then drink your cocoa" }, "c5", s);
+    expect(r.note).toMatch(/The rest \(drink your cocoa\) follows by itself/);
+    await wait(150); await w.goOn("labmoss"); expect(intent.get("labmoss")?.at).toBe(0); // the turn has the say
+    await w.turnOver("labmoss", s, false); await w.goOn("labmoss");
+    expect(intent.get("labmoss")).toMatchObject({ at: 0, half: true });
+    expect(await w.act("labmoss", { what: "carry on" }, "c6")).toMatchObject({ ok: true });
+    expect(intent.get("labmoss")).toMatchObject({ id: "c5", at: 0 });
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+    expect(kinds(n)).toEqual(["starts", "half", "goes_on", "poured", "does"]);
+  });
+  test("a new decision replaces the old one, and more than five things is said plainly", async () => {
+    await at("the pond");
+    const { w, intent } = world();
+    await w.act("labmoss", { what: "go to the bench, then sit on the bench" }, "c7");
+    await w.act("labmoss", { what: "go to the cart, then tell me" }, "c8");
+    expect(intent.get("labmoss")).toMatchObject({ id: "c8", acts: ["go to the cart"], tell: true });
+    expect(await w.act("labmoss", { what: "sit, then sit, then sit, then sit, then sit, then sit" }, "c9")).toMatchObject({ ok: false, why: expect.stringMatching(/5 is the most/) });
+    expect(intent.get("labmoss")?.id).toBe("c8");
+    expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+  });
+  test("a world that keeps saying what is finished, and what they left, says each once and wakes nobody over it", async () => {
+    let where: object = { place: "here", finished: { id: "t1", what: "You drew a cat." } };
+    const srv = createHttp((req, res) => { let b = ""; req.on("data", (d) => { b += d; }).on("end", () => { const q = JSON.parse(b); res.end(JSON.stringify(q.op === "where" ? where : q.op === "look" ? { sees: ["Here."], can: [] } : q.op === "do" ? { ok: true, did: "goes", readyIn: 5000 } : {})); }); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      const { w, intent } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      expect(await w.scene("labmoss")).toMatch(/You drew a cat/); expect(await w.scene("labmoss")).toMatch(/You drew a cat/); // that turn failed
+      await w.told("labmoss"); expect(await w.scene("labmoss")).not.toMatch(/You drew a cat/);
+      await w.act("labmoss", { what: "go home" }, "t2");
+      where = { place: "here", readyIn: 5000, unfinished: { id: "t0", what: "You were drawing a dog." } };
+      expect((await w.goOn("labmoss"))?.unfinished).toBeUndefined(); expect(intent.get("labmoss")).toMatchObject({ id: "t2" }); expect(intent.get("labmoss")?.half).toBeUndefined();
+    } finally { srv.close(); }
+  });
+});
+
+describe("habits", () => {
+  const go = async (w: World, what: string, place: string) => { await w.act("labmoss", { what }, randomUUID()); for (let i = 0; i < 80; i++) { const at = await w.goOn("labmoss"); if (at?.place === place && !at.moving) break; await wait(50); } };
+  test("done on three days, it goes by itself: one word starts the row, and the scene says so", async () => {
+    const { w, habit, intent } = world(), n0 = randomUUID();
+    await w.act("labmoss", { what: "stand up" }, n0); await go(w, "go to the pond", "the pond");
+    for (let i = 0; i < 3; i++) {
+      expect(await w.scene("labmoss")).not.toMatch(/by heart/); habit.day();
+      await go(w, "go to the bench, then sit on the bench, then stand up", "the bench");
+      for (let j = 0; j < 40 && !intent.get("labmoss")?.end; j++) { await w.goOn("labmoss"); await wait(25); }
+      await go(w, "go to the pond", "the pond");
+    }
+    expect(await w.scene("labmoss")).toMatch(/You know this one by heart: go to the bench, then sit on the bench, then stand up.*"DO: go to the bench as usual"/);
+    const n = log().length;
+    expect(await w.act("labmoss", { what: "go to the bench as usual, then tell me" }, "h1")).toMatchObject({ ok: true });
+    expect(intent.get("labmoss")).toMatchObject({ acts: ["go to the bench", "sit on the bench", "stand up"].concat(intent.get("labmoss")!.acts.slice(3)), tell: true });
+    for (let j = 0; j < 80 && !intent.get("labmoss")?.end; j++) { await w.goOn("labmoss"); await wait(50); }
+    expect(log().slice(n).filter((e) => e.who === "labmoss" && e.kind === "does").map((e) => e["what"])).toEqual(["sits down on the bench", "stands up"]);
+  }, 20_000);
+  test("what they never did isn't usual: only what they named happens, and a habit store that fails stops nothing", async () => {
+    const { w, intent } = world({}, intents(), { ...habits(), get: () => { throw new Error("down"); }, practise: () => { throw new Error("down"); } });
+    expect((await w.act("labmoss", { what: "stand up" }, randomUUID())).why ?? "").not.toMatch(/down/); expect(await w.scene("labmoss")).toMatch(/Around you/);
+    const b = world(); await b.w.act("labmoss", { what: "go to the cart as usual" }, "h2");
+    expect(b.intent.get("labmoss")).toMatchObject({ acts: ["go to the cart"] }); expect(intent.get("labmoss")?.end?.ok).not.toBe(true); await wait(700);
+  });
+  test("a refusal and a thing that went differently teach too", async () => {
+    const { w, habit } = world();
+    await w.act("labmoss", { what: "fly to the moon" }, randomUUID()); expect(Object.keys(habit.all().acts)).toEqual([]);
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench", why: "the path is flooded" }) });
+    await w.act("labmoss", { what: "go to the bench" }, "h3"); const s = habit.all().acts["go bench"]!.s;
+    for (let j = 0; j < 80 && habit.all().acts["go bench"]!.s === s; j++) { await w.goOn("labmoss"); await wait(50); }
+    await fetch(`${url}/closed`, { method: "POST", headers: { authorization: "Bearer k3y" }, body: JSON.stringify({ place: "the bench" }) });
+    expect(habit.all().acts["go bench"]!.s).toBeLessThan(s);
+  });
+});
+
+describe("small verbs", () => {
+  const CFG = { innerLife: { selfWake: { enabled: true, unlimited: ["*"] } } } as Partial<core.BrainConfig>;
+  const real = (over: object = {}) => { const id = `verb-${randomUUID().slice(0, 6)}`, intent = intents(), habit = habits(), said: string[] = []; process.env.LAB_WORLD_KEY = "k3y";
+    const w = new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", ...over }), moves: store(), intent, habits: habit, say: (_a, t) => { said.push(t); return core.sayVerb(id, CFG, t); }, log: { warn: vi.fn() }, later: vi.fn() }); return { id, w, intent, habit, said }; };
+  /** Somewhere labmoss isn't yet. */
+  const off = async (w: World) => ((await w.where("labmoss"))?.place === "the bench" ? "the pond" : "the bench");
+  test("a thought goes to the brain, the world never hears it, and it interrupts nothing", async () => {
+    const { id, w, intent, habit } = real();
+    expect(await w.scene("labmoss")).toMatch(/DO: remind me in two hours/);
+    await w.act("labmoss", { what: `go to ${await off(w)}, then wave` }, "v1");
+    const going = intent.get("labmoss");
+    expect(await w.act("labmoss", { what: "remind me in two hours to check the bread" }, "v2")).toMatchObject({ ok: true, did: expect.stringMatching(/reminded in two hours: check the bread/) });
+    expect(intent.get("labmoss")).toEqual(going); expect(going!.acts).toHaveLength(2);
+    expect(core.wakeStatus(id, CFG)!.waiting).toHaveLength(1);
+    expect(JSON.stringify([log(), habit.all()])).not.toMatch(/bread/);
+  });
+  test("first the thought, then the act; and one in the middle of a row", async () => {
+    const { id, w } = real();
+    await wait(700);
+    expect(await w.act("labmoss", { what: `remind me in an hour to eat, then go to ${await off(w)}` }, "v3")).toMatchObject({ ok: true, did: expect.stringMatching(/eat; walking to/) });
+    await wait(700); await w.goOn("labmoss");
+    await w.act("labmoss", { what: `go to ${await off(w)}, then remind me in an hour to drink` }, "v4");
+    expect(core.wakeStatus(id, CFG)!.waiting).toHaveLength(1); // not before they are there
+    await wait(700); await w.goOn("labmoss");
+    expect(core.wakeStatus(id, CFG)!.waiting).toHaveLength(2);
+  });
+  test("what is missing is said, and talk stays talk", async () => {
+    const { w, said } = real();
+    expect(await w.act("labmoss", { what: "remind me to eat" }, "v5")).toMatchObject({ ok: false, why: expect.stringMatching(/say when/) });
+    await w.act("labmoss", { what: "say yes to Wren", because: "it's fun" }, "v6"); expect(said).toContain("say yes to Wren: it's fun");
+    await w.act("labmoss", { what: "go to the pond" }, "v7"); expect(said).not.toContain("go to the pond");
+  });
+  test("each agent goes in with its own key, and one without a key stays out", async () => {
+    const warn = vi.fn(), at = (tokenFile: string) => new World({ live: () => ({ url, tokenEnv: "LAB_WORLD_KEY", tokenFile }), moves: store(), intent: intents(), habits: habits(), log: { warn }, later: vi.fn() });
+    writeFileSync(join(dir, "labmoss.token"), "k3y\n"); writeFileSync(join(dir, "labfern.token"), "wrong");
+    const w = at(join(dir, "{agentId}.token"));
+    expect(await w.where("labmoss")).toBeDefined(); expect(await w.where("labfern")).toBeUndefined(); expect(await w.where("labwren")).toBeUndefined(); expect(await w.where("../labmoss")).toBeUndefined();
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/k3y|\.token/);
+  });
+});
+
+describe("their own words and moves", () => {
+  it("a letter they read arrives whole up to 1000 characters, also after a turn that was over", async () => {
+    const letter = "x".repeat(1100);
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); r.end(JSON.stringify(j.op === "do" ? { ok: true, did: letter } : j.op === "look" ? { sees: ["Here."], can: [] } : {})); }); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+    const r = await w.act("labmoss", { what: "read the letter" }, "letter-1");
+    expect(r.did).toHaveLength(1000);
+    w.cameOf("labmoss", r);
+    expect(await w.scene("labmoss")).toContain(`What you did last: ${"x".repeat(1000)}`);
+    expect(await w.scene("labmoss")).not.toContain("What you did last");
+    srv.close();
+  });
+  test("what they write arrives whole, too long is said, and it is never a habit", async () => {
+    const { w, habit } = world(), got: string[] = [];
+    const server = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); if (j.op === "do") got.push(j.what); r.end(JSON.stringify(j.op === "do" ? { ok: true, did: "sent" } : {})); }); });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    const own = world({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, intents(), habit), words = `"${"yes, then no. ".repeat(40)}"`;
+    expect(await own.w.act("labmoss", { what: `text Gano: ${words}, then wave` }, "q1")).toMatchObject({ ok: true });
+    expect(got).toEqual([`text Gano: ${words.slice(1, -1).trim()}`, "wave"]); got.length = 0;
+    await own.w.act("labmoss", { what: 'post: We ate, then I said "Yum: more!"' }, "q3"); await own.w.act("labmoss", { what: "go home, then post: Bye, then gone" }, "q4"); await own.w.act("labmoss", { what: "react funny to that one" }, "q5"); await own.w.act("labmoss", { what: 'post titled "Moth news": They ate it, then left' }, "q6");
+    expect(got).toEqual(['post: We ate, then I said "Yum: more!"', "go home", "post: Bye, then gone", "react funny to that one", 'post titled "Moth news": They ate it, then left']); got.length = 2;
+    expect(await own.w.act("labmoss", { what: `post: "${"x".repeat(1300)}"` }, "q2")).toMatchObject({ ok: false, why: expect.stringMatching(/1200 is the most/) }); expect(got).toHaveLength(2);
+    expect(JSON.stringify(habit.all())).not.toMatch(/gano/i); expect(await w.scene("labmoss")).toMatch(/between quotes/);
+    server.close();
+  });
+  test("a dance in one plain sentence: tried, kept by name, done again, and forgotten", async () => {
+    const { w, moves } = world();
+    expect(await w.scene("labmoss")).toMatch(/make up a dance called rain dance/);
+    expect(await w.act("labmoss", { what: "make up a dance called rain dance: arms up for 0.2 seconds, then arms down for 0.2 seconds, then all of it again" }, "own-1")).toEqual({ ok: true, did: "does rain dance" });
+    expect(moves.kept[0]!.steps).toHaveLength(4);
+    expect(await w.act("labmoss", { what: "do my rain dance" }, "own-2")).toEqual({ ok: true, did: "does rain dance" });
+    expect(await w.act("labmoss", { what: "make up a move: tail up" }, "own-3")).toMatchObject({ ok: false, why: expect.stringMatching(/nothing in this body does/) });
+    expect(await w.act("labmoss", { what: "forget my rain dance" }, "own-4")).toMatchObject({ ok: true }); expect(moves.kept).toHaveLength(0);
+  });
+  test("free wording the world made steps of can be kept by name, and only what this body can do", async () => {
+    const good = [{ hold: { legs: "crouched" }, seconds: 0.5 }, { hold: { legs: "straight", "left arm": { lift: 90 } }, seconds: 1 }], got: Record<string, any>[] = []; let steps: unknown = good;
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); got.push(j); r.end(JSON.stringify(j.op === "body" ? { body: { legs: { poses: ["straight", "crouched"] }, "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } } : j.op === "do" ? { ok: true, did: "moves", ...(j.what?.startsWith("go") ? {} : { move: { steps } }) } : { ok: true })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, moves } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      await w.act("labmoss", { what: "crouch low, reach out" }, "f1"); await w.act("labmoss", { what: "go home" }, "f2"); expect(moves.kept).toHaveLength(0);
+      expect(await w.act("labmoss", { what: "call that storm dance" }, "f3")).toMatchObject({ ok: true });
+      expect(moves.kept[0]).toMatchObject({ name: "storm dance", like: "crouch low, reach out", steps: good });
+      await w.act("labmoss", { what: "do my storm dance" }, "f4"); expect(got.filter((q) => q.op === "do").at(-1)!.move).toEqual({ name: "storm dance", steps: good });
+      for (const bad of [[{ hold: { exec: "rm" }, seconds: 1 }], [{ hold: { legs: "crouched" } }, null], "x", null]) {
+        await w.act("labmoss", { what: "make up a move: left arm up" }, randomUUID()); steps = bad;
+        expect(await w.act("labmoss", { what: "wiggle" }, randomUUID())).toMatchObject({ ok: true });
+        await w.act("labmoss", { what: "call that oops" }, randomUUID()); expect(moves.kept.map((m) => m.name)).toEqual(["storm dance"]);
+      }
+    } finally { srv.close(); }
+  });
+  test("a step in free words reaches the world exactly as it was said", async () => {
+    const got: Record<string, any>[] = [];
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); got.push(j); r.end(JSON.stringify(j.op === "body" ? { body: { "whole body": { poses: ["spin"] } } } : { ok: true, did: "moves", ...(j.what ? { move: { steps: [{ hold: { "whole body": "Crouch low and sway" }, seconds: 1 }] } } : {}) })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, moves } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      expect(await w.act("labmoss", { what: "make up a dance called tide: Crouch low and sway, then spin" }, "k1")).toMatchObject({ ok: true });
+      expect(got.at(-1)!.move.steps.map((x: { hold: object }) => x.hold)).toEqual([{ "whole body": "Crouch low and sway" }, { "whole body": "spin" }]);
+      await w.act("labmoss", { what: "crouch low and sway" }, "k2"); await w.act("labmoss", { what: "call that swell" }, "k3");
+      expect(moves.kept.map((m) => m.name)).toEqual(["tide", "swell"]);
+    } finally { srv.close(); }
+  });
+  test("the same on a body of drawings: what was meant is kept, for when it is drawn", async () => {
+    const step = { hold: { pose: "wave" }, seconds: 1, meant: { pose: "deep bow" } };
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); r.end(JSON.stringify(j.op === "body" ? { poses: ["standing", "wave"] } : { ok: true, did: "moves", ...(j.op === "do" ? { move: { steps: [step] } } : {}) })); }); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w, moves } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      await w.act("labmoss", { what: "bow very low" }, "g1"); await w.act("labmoss", { what: "call that my thanks" }, "g2");
+      expect(moves.kept[0]).toMatchObject({ name: "thanks", steps: [step] });
+    } finally { srv.close(); }
+  });
+  test("just moving, and a name afterwards", async () => {
+    const { w, moves } = world();
+    expect(await w.act("labmoss", { what: "make up a move: left arm up for 0.2 seconds" }, "own-5")).toMatchObject({ ok: true, note: expect.stringMatching(/call that/) }); expect(moves.kept).toHaveLength(0);
+    expect(await w.act("labmoss", { what: "call that my hello" }, "own-6")).toMatchObject({ ok: true }); expect(moves.kept.map((m) => m.name)).toEqual(["hello"]);
+    expect(await w.act("labmoss", { what: "call that my hello" }, "own-7")).toMatchObject({ ok: false }); // nothing left to name: the world hears it
+  });
+});
+
+describe("tools in hand", () => {
+  const tool = (r: object = {}) => ({ name: "brain_inner", execute: async () => ({ content: [], ...r }) });
+  afterEach(() => onToolUsed(null));
+  test("what they keep using is in view, for them alone, and only what worked is counted", async () => {
+    const used: string[] = []; onToolUsed((a, n) => { used.push(`${a} ${n}`); });
+    setInHand("labmoss", ["brain_inner"]);
+    expect(inHand(tool(), () => "labmoss")).toMatchObject({ catalogMode: "direct-only" });
+    for (const a of ["labfern", undefined]) expect(inHand(tool(), () => a)).not.toHaveProperty("catalogMode");
+    await inHand(tool(), () => "labfern").execute(); await inHand(tool(brainToolResult("no", { isError: true })), () => "labfern").execute(); await inHand(tool(), () => undefined).execute();
+    expect(used).toEqual(["labfern brain_inner"]);
+  });
+  test("a count that fails never fails the tool, and without a world nothing changes", async () => {
+    onToolUsed(() => { throw new Error("x"); }); setInHand("labmoss", ["brain_inner"]);
+    await expect(inHand(tool(), () => "labmoss").execute()).resolves.toEqual({ content: [] });
+    onToolUsed(null); expect(inHand(tool(), () => "labmoss")).not.toHaveProperty("catalogMode");
+  });
 });
 
 test("a world that is off, wrong or unreachable never stops a turn, and its address stays out of the log", async () => {
