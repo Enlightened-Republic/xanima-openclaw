@@ -263,7 +263,7 @@ export class SelfWaker {
   /** Ask one brain, one question at a time: whoever is asked next already knows which chats are being answered. */
   private claim(agentId: string): Promise<core.WakeClaim | null> {
     const p = this.claiming.then(async () => {
-      const world = this.o.world?.on ? await this.o.world.goOn(agentId) : undefined, saw = world && this.o.eyes?.on ? this.o.eyes.saw(agentId) : undefined;
+      const world = this.o.world?.has(agentId) ? await this.o.world.goOn(agentId) : undefined, saw = world && this.o.eyes?.on ? this.o.eyes.saw(agentId) : undefined;
       const c = await this.o.store.claim(agentId, [...this.busyChats.keys()], { ...(world ? { world: { ...world, ...(saw ? { saw } : {}) } } : {}), ...(this.o.host ? { host: this.o.host } : {}) });
       for (const x of c?.wake?.chats ?? []) this.busyChats.set(x, (this.busyChats.get(x) ?? 0) + 1);
       return c;
@@ -302,7 +302,7 @@ export class SelfWaker {
     this.lastWoke.set(agentId, ++this.wokeCount);
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
     // A turn that was cut off may never say that it ended.
-    const session = selfWakeSessionKey(agentId, wake.session), world = this.o.world?.on ? this.o.world : undefined;
+    const session = selfWakeSessionKey(agentId, wake.session), world = this.o.world?.has(agentId) ? this.o.world : undefined;
     shared().inTurn.delete(turnKey(agentId, session));
     if (world) {
       await world.turnOver(agentId, session, r.ok);
@@ -346,7 +346,7 @@ export class SelfWaker {
     }
   }
   private async run(rt: SubagentRuntime, agentId: string, wake: core.WakeOrder): Promise<core.FinishInput> {
-    const { text: scene, heard } = this.o.world?.on ? await this.o.world.read(agentId, wake.prompt) : { text: "", heard: undefined }, session = selfWakeSessionKey(agentId, wake.session);
+    const session = selfWakeSessionKey(agentId, wake.session), { text: scene, heard } = this.o.world?.has(agentId) ? await this.o.world.read(agentId, wake.prompt, session) : { text: "", heard: undefined };
     // What happened to them there, or what they saw, can have somebody's words in it too.
     const woke = wake.kind === "world" ? { text: wake.prompt, others: othersSpeak(wake.prompt) } : undefined;
     for (const h of [woke, heard]) outsideWords().willRead(session, h);
@@ -371,21 +371,24 @@ export class SelfWaker {
   /** `brain_do`: the same in any turn of theirs. */
   async doTool(agentId: string, sessionKey: string | undefined, callId: string, p: { do?: unknown; because?: unknown; move?: unknown } | undefined): Promise<{ text: string; isError?: boolean; heard?: Heard }> {
     const world = this.o.world;
-    if (!world?.on) return { text: "There is no world to do that in (innerLife.selfWake.world).", isError: true };
+    if (!world?.has(agentId)) return { text: "There is no world to do that in (innerLife.selfWake.world).", isError: true };
     if (!this.o.isOn(agentId)) return { text: "You have no body in this world.", isError: true };
     const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined), what = str(p?.do), because = str(p?.because);
     const act: Act | null = p?.move && typeof p.move === "object" ? { move: p.move as core.MoveInput, ...(because ? { because } : {}) } : what ? { what, ...(because ? { because } : {}) } : null;
     const r = act ? await world.act(agentId, act, `${sessionKey ?? ""}:${callId}`, sessionKey ?? "") : null;
-    const { text: scene, heard: around } = await world.read(agentId);
+    const busy = r?.ok ? await world.busy(agentId) : null;
+    const { text: scene, heard: around } = await world.read(agentId, "", sessionKey);
     await world.told(agentId);
     const heard: Heard = { text: [r?.did, r?.why, around?.text].filter(Boolean).join("\n"), others: r?.others === true || around?.others === true };
-    return { heard, text: `${r ? (r.ok ? `Done: ${r.did || what}.${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
+    // Said as plain done, they would take themselves to be there already, find they aren't, and set off again and again.
+    const did = r?.ok ? (busy ? `You're at it: ${r.did || what}. What takes time goes on by itself, also after this turn${busy.ms ? `, for about ${Math.ceil(busy.ms / 1000)} seconds more` : ""}. No need to do it again.` : `Done: ${r.did || what}.`) : "";
+    return { heard, text: `${r ? (r.ok ? `${did}${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
   }
 
   /** The "DO:" line of a turn somebody else started, once that turn is over. */
   async sayDo(agentId: string, sessionKey: string, act: Act, id: string): Promise<ActResult> {
     const world = this.o.world;
-    if (!world?.on || !this.o.isOn(agentId)) return { ok: false, why: "you have no body in this world" };
+    if (!world?.has(agentId) || !this.o.isOn(agentId)) return { ok: false, why: "you have no body in this world" };
     await world.turnOver(agentId, sessionKey, true); // what the tool began in that turn comes first
     return world.act(agentId, act, id);
   }
@@ -531,7 +534,7 @@ export function registerSelfWake(api: HostApi, o: {
   const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf, isOn: (a) => startsOn(o.liveInner(), a), posted: o.store.posted });
   const around = async (a: string, mine: boolean, waitMs: number) => {
     const late = <T>(p: Promise<T>): Promise<T | undefined> => { let t: NodeJS.Timeout | undefined; return Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { t = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(t)); };
-    const [where, news] = await Promise.all([world.on ? late(world.where(a)) : undefined, mine ? feed.for(a, waitMs) : undefined]);
+    const [where, news] = await Promise.all([world.has(a) ? late(world.where(a)) : undefined, mine ? feed.for(a, waitMs) : undefined]);
     return { ...(where ? { world: where } : {}), ...(news ? { news } : {}) };
   };
   if (o.agents().some((a) => startsOn(o.innerLife, a)))
@@ -571,12 +574,13 @@ export function registerSelfWake(api: HostApi, o: {
   api.on("agent_end", (e: { success?: boolean } | undefined, ctx: { sessionKey?: string; trigger?: string }) => { void (shared().owner ?? w).noteTurn(o.resolveAgentId(ctx), ctx, e?.success !== false); });
   onToolUsed(world.on ? (a, name) => { if (o.agents().includes(a) && core.selfWakeOn(inner(o.liveInner()), a)) return o.store.habits.tool(a, name); } : null);
   if (world.on) registerSaidDo(api, {
-    isOn: (a) => world.on && o.agents().includes(a) && core.selfWakeOn(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, log: o.log,
+    isOn: (a) => world.has(a) && o.agents().includes(a) && core.selfWakeOn(inner(o.liveInner()), a), resolveAgentId: o.resolveAgentId, log: o.log,
     act: (a, session, act, id) => (shared().owner ?? w).sayDo(a, session, act, id),
   });
   // Whoever has no body or eyes here has no tools for them to think about. The host also asks for no agent, to learn what there is.
   const idle = (ctx: { agentId?: string; sessionKey?: string } | undefined) => { if (!ctx?.agentId && !ctx?.sessionKey) return false; const a = o.resolveAgentId(ctx); return o.agents().includes(a) && !core.selfWakeOn(inner(o.liveInner()), a); };
-  if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => (idle(ctx) ? null : {
+  const nowhere = (ctx: { agentId?: string; sessionKey?: string } | undefined) => !!(ctx?.agentId || ctx?.sessionKey) && !world.has(o.resolveAgentId(ctx));
+  if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => (idle(ctx) || nowhere(ctx) ? null : {
     name: DO_TOOL, ...DO_TOOL_DEF, catalogMode: "direct-only",
     async execute(callId: string, params: Record<string, unknown> | undefined) {
       const a = o.resolveAgentId(ctx);
