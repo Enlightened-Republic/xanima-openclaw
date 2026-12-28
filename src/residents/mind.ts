@@ -181,7 +181,9 @@ export function happened(woke: string): string {
   return lines.map((l) => { const at = / says to you: "|^And: "/.test(l) ? -1 : l.lastIndexOf("Nobody asked you for anything. This came from you."); return at < 0 ? l : l.slice(0, at).trim(); }).filter(Boolean).join("\n") || "Nobody had asked for anything.";
 }
 /** What they do next, on the same line as what they say, would be heard as a part of it. */
-export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then ").replace(/["”][ \t.,;—–-]*(?:and )?then\b[ \t,]*(?:then|still)?:[ \t]*["“]/gi, " ").replace(/(["”])[ \t.,;]*[—–-]+[ \t]*(?:and )?then[ \t]+/gi, "$1, then "));
+export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then ").replace(/["”][ \t.,;—–-]*(?:and )?then\b[ \t,]*(?:then|still)?:[ \t]*["“]/gi, " ").replace(/(["”])[ \t.,;—–-]*(?:and then|then|and)[ \t]+(?=[a-z])/gi, "$1, then ")
+  // "smoke outside. Then what, a nap? No, first this": that is them thinking.
+  .replace(/^([^"“”]*?)[ \t.,;]*\bthen\b[^"“”?]*\?[^"“”]*$/i, "$1"));
 /** The model stopped in the middle of what they say. Better a sentence less than half of one. */
 export function whole(said: string): string {
   const m = /^([\s\S]*\bDO:[^\n"]*")([^"\n]*)$/i.exec(said);

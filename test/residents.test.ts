@@ -348,6 +348,10 @@ test("strangers can only take up their part of the day", async () => {
 test("a second DO on the line of what they say is the next thing they do, not a part of it", () => {
   expect(oneByOne('Tea, then.\nDO: say to Ann: "Sit down." DO: make tea')).toBe('Tea, then.\nDO: say to Ann: "Sit down.", then make tea');
   expect(oneByOne('DO: say to Ann: "Sure." — then nod at Zed')).toBe('DO: say to Ann: "Sure.", then nod at Zed');
+  expect(oneByOne('DO: say to Ann: "Over there.", and point at the oven')).toBe('DO: say to Ann: "Over there.", then point at the oven');
+  expect(oneByOne("DO: go to the oven. Then a nap in the morning? No, first this")).toBe("DO: go to the oven");
+  expect(oneByOne('DO: go to the oven, then say to Ann: "Tea?"')).toBe('DO: go to the oven, then say to Ann: "Tea?"');
+  expect(oneByOne('DO: say to Ann: "Hi.", then wave')).toBe('DO: say to Ann: "Hi.", then wave');
   expect(oneByOne('DO: say to Ann: "No." Then, then: "Sit down."')).toBe('DO: say to Ann: "No. Sit down."');
   expect(oneByOne('DO: say to Ann: "First this — then that."')).toBe('DO: say to Ann: "First this — then that."');
   expect(oneByOne('DO: say to Ann: "I wrote DO: on the wall."')).toBe('DO: say to Ann: "I wrote DO: on the wall."');
