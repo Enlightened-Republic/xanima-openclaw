@@ -267,6 +267,9 @@ describe("worlds of their own", () => {
     for (const a of ["labwren", "labgull"]) { expect(w.has(a)).toBe(false); expect(await w.where(a)).toBeUndefined(); expect(await w.scene(a)).toBe(""); }
     expect(w.has("constructor")).toBe(true); // a name like any other: everybody's world
     for (const [name, a, key] of got) expect([name, key]).toEqual(a === "labmoss" ? ["the harbor", "Bearer new-key"] : a === "labrook" ? ["the harbor", undefined] : ["the valley", "Bearer old-key"]);
+    cfg = { ...cfg, agents: { labmoss: { url: fresh, tokenEnv: "LAB_NEW", as: "captain-moss" }, labwren: { url: fresh, as: "not an id" } } }; got.length = 0; // known by another id there
+    expect((await w.where("labmoss"))?.place).toBe("the harbor"); expect((await w.where("labfern"))?.place).toBe("the valley"); expect(w.has("labwren")).toBe(false);
+    expect(got).toEqual([["the harbor", "captain-moss", "Bearer new-key"], ["the valley", "labfern", "Bearer old-key"]]);
     cfg = { ...cfg, agents: {} }; // back again, without a restart
     expect((await w.where("labmoss"))?.place).toBe("the valley");
     cfg = { agents: { labmoss: { url: fresh } } };

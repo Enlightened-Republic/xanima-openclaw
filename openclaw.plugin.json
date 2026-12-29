@@ -989,6 +989,10 @@
                                     "tokenFile": {
                                       "type": "string",
                                       "description": "Instead of tokenEnv, a file with the bearer token; {agentId} in the path is the agent."
+                                    },
+                                    "as": {
+                                      "type": "string",
+                                      "description": "The id this agent goes by in that world, when it isn't the one it has here."
                                     }
                                   }
                                 }

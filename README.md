@@ -470,7 +470,8 @@ one's key.
 
 Agents can live in different worlds. `agents` names those who live somewhere else, each with
 its own address and key, and `false` is for who has none. Their eyes go with them, and no key
-goes to another world than its own. To move somebody back, take their line out.
+goes to another world than its own. When that world knows an agent by another id, say it with `"as": "captain-moss"`;
+`{agentId}` in `tokenFile` stays the id it has here. To move somebody back, take their line out.
 
 ```jsonc
 "world": {

@@ -241,6 +241,9 @@ function tokenOf(file: string, agentId: string): string {
   return t;
 }
 
+/** A world of one agent. `as`: the id it goes by there, when that world knows it by another. */
+type OwnWorld = core.WorldConfig & { as?: string };
+
 type Hold = { agentId: string; turn: string; timer: NodeJS.Timeout };
 const HOLDS = Symbol.for("xanima.worldHolds");
 /** Turns that have something going on in the world, by conversation. For the whole process: a chat can run in another registration. */
@@ -263,9 +266,10 @@ export class World {
   constructor(private readonly o: WorldOptions) {}
 
   private worlds(): { all: core.WorldConfig | null; own: Record<string, unknown> } {
+    const named = (c: object): boolean => { const as = (c as OwnWorld).as; return as === undefined || (typeof as === "string" && /^[\w-]{1,64}$/.test(as)); };
     const good = (c: unknown): c is core.WorldConfig => !!c && typeof c === "object" && typeof (c as { url?: unknown }).url === "string" && /^https?:\/\//.test((c as { url: string }).url);
     const c = this.o.live() as { agents?: unknown } | null | undefined, own = c && typeof c === "object" ? c.agents : undefined;
-    return { all: good(c) ? c : null, own: own && typeof own === "object" ? Object.fromEntries(Object.entries(own).map(([a, v]) => [a, good(v) ? v : null])) : {} };
+    return { all: good(c) ? { ...c, as: undefined } as OwnWorld : null, own: own && typeof own === "object" ? Object.fromEntries(Object.entries(own).map(([a, v]) => [a, good(v) && named(v) ? v : null])) : {} };
   }
   /** The world this one lives in: their own (`agents`), or else everybody's. Whoever has one that can't be read is in none, never in the wrong one. */
   private source(agent: string): core.WorldConfig | null { const { all, own } = this.worlds(); return Object.hasOwn(own, agent) ? (own[agent] as core.WorldConfig | null) : all; }
@@ -280,7 +284,7 @@ export class World {
     if (!s) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
-      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more, mark: true }) });
+      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true }) });
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
       if (text.length > max) throw new Error("its answer is too long");
