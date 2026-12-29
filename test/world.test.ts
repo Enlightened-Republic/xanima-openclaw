@@ -246,6 +246,10 @@ describe("decided once", () => {
       await w.act("labmoss", { what: "go home" }, "t2");
       where = { place: "here", readyIn: 5000, unfinished: { id: "t0", what: "You were drawing a dog." } };
       expect((await w.goOn("labmoss"))?.unfinished).toBeUndefined(); expect(intent.get("labmoss")).toMatchObject({ id: "t2" }); expect(intent.get("labmoss")?.half).toBeUndefined();
+      where = { place: "here", unfinished: { id: "t2-go", what: "You were walking out with Ann." } }; // what follows from what they asked is theirs too
+      await w.goOn("labmoss"); expect(intent.get("labmoss")?.half).toBe(true);
+      where = { place: "here", finished: { id: "t2-go", what: "Ann turned back.", ok: false } };
+      await w.goOn("labmoss"); expect(intent.get("labmoss")?.end).toMatchObject({ ok: false, why: "Ann turned back." });
     } finally { srv.close(); }
   });
 });

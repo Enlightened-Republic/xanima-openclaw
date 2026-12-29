@@ -23,7 +23,7 @@
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
-const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.slice(-20).map(obj) : []);
+const list = (v: unknown, most = 20): Obj[] => (Array.isArray(v) ? v.slice(-most).map(obj) : []);
 const plain = (s: unknown, max: number) => (typeof s === "string" || typeof s === "number" ? String(s) : "").replace(/[\s\u0000-\u001f]+/g, " ").replace(/["“”]/g, "'").trim().slice(0, max);
 const letters = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
@@ -70,8 +70,20 @@ export class Waits {
     }
     return (w) => this.there.get(key(w))?.id ?? key(w);
   }
+  /** Too much at once, a pile of old reports for example: only the newest reach them. The others stay where they are, and don't come up one by one as the newer ones are dealt with. */
+  private left = new Set<string>();
+  newest(all: Obj[], most: number): Obj[] {
+    const id = (o: Obj) => plain(o["id"], 80), ago = (o: Obj) => (typeof o["ago"] === "number" ? o["ago"] : 0);
+    if (all.length) this.left = new Set(all.map(id).filter((x) => this.left.has(x)));
+    const open = all.filter((o) => !this.left.has(id(o))).sort((a, b) => ago(b) - ago(a));
+    for (const o of open.splice(0, Math.max(0, open.length - most))) this.left.add(id(o));
+    return open;
+  }
 }
 const key = (w: Obj) => [w["what"] ?? w["says"], w["id"], w["fromId"], w["from"]].map((x) => plain(x, 24)).join("-");
+
+/** The brain reads the last 20 of what is heard. Half of it is for what comes from afar, always, so that a busy room hides no text, and nothing drops out and comes back as new. */
+const nearest = (all: Obj[]): Obj[] => { const held = (o: Obj) => plain(o["id"], 100).startsWith("waiting-"), out = all.filter(held).slice(-MOST_AFAR), left = MOST_AFAR - out.length; return [...out, ...(left > 0 ? all.filter((o) => !held(o)).slice(-left) : [])]; };
 
 /** Everything within earshot: is it for them, maybe, or not? `me` is their name. */
 function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "maybe" | "no" }> {
@@ -106,6 +118,8 @@ export function offers(where: Obj | null): Offer[] {
 const sure = (o: Obj) => o["owner"] === true || o["mayor"] === true;
 export type Afar = { says: string; words: string };
 const list0 = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
+/** What happens on a phone is no matter of who stands there. "Calls you over" is. */
+const BY_PHONE = /\b(?:text(?:s|ed)?|rang|phone|voicemail|message[sd]?)\b|\bcall(?:s|ed) you(?! over)\b/i, MOST_AFAR = 10;
 const WAVES = /^(.{1,40}?) wave[sd] (?:to|at) you\b/i;
 const KNOCKS = /^(.{1,40}?) is knocking on (?:the|your) door\W*$/i, isKnock = (o: Obj) => letters(plain(o["kind"] ?? o["what"], 40)) === "knock";
 /** One and the same knock, however the world tells of it. */
@@ -116,7 +130,7 @@ const knock = (o: Obj): Obj => ({ ...o, kind: undefined, id: undefined, what: "k
     `lines` go with what is around them, and `held` is what they can say yes or no to. */
 export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; lines: (woke: string) => string[]; held: Offer[]; /** What came from afar, and what an answer in words looks like there: "text Ann: ...". Empty when there is none. */ afar: Afar[] } {
   const senses = obj(where["senses"]), vouch = (o: Obj): Obj => { if (!sure(o)) return o; const { visitor: _v, mayor: _m, ...rest } = o; return { ...rest, owner: true, fromId: "owner" }; };
-  const all = (v: unknown) => list(v).map(vouch), waiting = all(senses["waiting"]), heard = all(where["heard"]), news = all(senses["news"]);
+  const all = (v: unknown, most = 20) => list(v, most).map(vouch), waiting = all(senses["waiting"]), heard = all(where["heard"]), news = all(senses["news"]);
   const inFront = (w: Obj) => Array.isArray(w["answer"]) || Object.hasOwn(TAKES, letters(plain(w["what"], 40)));
   // A knock can be in what they hear, in what waits and in the news at once.
   const told = [...waiting.filter(isKnock), ...heard.filter(isKnock)], seen = new Set<string>();
@@ -126,22 +140,24 @@ export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; 
   const near = all(senses["near"]), busy = new Set([...front, ...heard].map((x) => letters(plain(x["from"], 40))));
   const touched = (n: Obj): Obj | null => {
     const what = plain(n["what"], 160).replace(/[.\s]+$/, ""), wave = WAVES.exec(what)?.[1], by = near.find((p) => { const who = plain(p["name"], 40); return who && what.startsWith(`${who} `); }), from = plain(by?.["name"], 40) || wave;
-    if (!from || n["says"] || /: ['"]/.test(what) || !/\byou(?:r|rs)?\b/i.test(what.slice(from.length)) || (!wave && busy.has(letters(from)))) return null;
+    if (!from || n["says"] || BY_PHONE.test(what.slice(from.length)) || /: ['"]/.test(what) || !/\byou(?:r|rs)?\b/i.test(what.slice(from.length)) || (!wave && busy.has(letters(from)))) return null;
     return { visitor: by?.["visitor"], owner: by?.["owner"], fromId: by?.["owner"] === true ? "owner" : undefined, ...n, id: `news-${plain(n["id"], 80)}`, from, says: `(without a word: ${what.slice(from.length).trim()})`, toYou: true };
   };
   const touches = news.map(touched), done = touches.filter((t): t is Obj => t !== null);
   // What reaches them from afar: a text, a phone that rings, a voice on the line, a report. It wakes them like a word, and is answered in its own way.
-  const afar = [...all(where["texts"]).map((x): Obj => ({ kind: x["group"] ? "text to a group" : "by text", ...x })), ...all(where["alerts"])].filter((x) => x["id"] !== undefined && (plain(x["says"], 300) || plain(x["kind"], 40))).map((x) => {
+  const afar = waits.newest([...all(where["texts"], 500).map((x): Obj => ({ kind: x["group"] ? "text to a group" : "by text", ...x })), ...all(where["alerts"], 500)].filter((x) => x["id"] !== undefined && (plain(x["says"], 300) || plain(x["kind"], 40))), MOST_AFAR).map((x) => {
     const how = list0(x["answer"]).map((a) => plain(a, 100)).filter(Boolean), says = `(${plain(x["kind"], 40) || "from afar"}) ${plain(x["says"], 300)}`.trim();
-    return { how, words: how.find((a) => /(?:\.\.\.|\u2026)$/.test(a)) ?? "", h: { ...x, id: `afar-${plain(x["id"], 80)}`, says, toYou: true } as Obj };
+    return { how, words: how.find((a) => /(?:\.\.\.|\u2026)$/.test(a)) ?? "", h: known({ ...x, id: `afar-${plain(x["id"], 80)}`, says, toYou: true }) };
   });
-  const w: Obj = { ...where, ...(where["heard"] || done.length || afar.length ? { heard: [...afar.map((x) => x.h), ...done, ...heard.filter((h) => !isKnock(h))] } : {}), ...(where["senses"] ? { senses: { ...senses, waiting: front, ...(senses["news"] ? { news: news.filter((n, i) => !touches[i] && !KNOCKS.test(plain(n["what"], 80))) } : {}), ...(senses["near"] ? { near } : {}) } } : {}) };
+  const w: Obj = { ...where, ...(where["heard"] || done.length ? { heard: [...done, ...heard.filter((h) => !isKnock(h))] } : {}), ...(where["senses"] ? { senses: { ...senses, waiting: front, ...(senses["news"] ? { news: news.filter((n, i) => !touches[i] && !KNOCKS.test(plain(n["what"], 80))) } : {}), ...(senses["near"] ? { near } : {}) } } : {}) };
   // Held out again later it is new. What is said has an id of its own, and keeps it when this starts again.
   const idOf = waits.idOf(w), fit = fitted(w, me, (x) => (front.includes(x) ? idOf(x) : plain(x["id"], 80))), maybe = sorted(w, me).filter((x) => x.to === "maybe").at(-1)?.h, who = (o: Obj) => plain(o["from"], 40) || "somebody";
   return {
-    where: { ...fit, ...(where["senses"] ? { senses: { ...obj(fit["senses"]), waiting: senses["waiting"] ? rest : undefined } } : {}) },
+    // Whoever texted isn't there, so they are not looked for among those who are.
+    where: { ...fit, ...(Array.isArray(where["texts"]) || Array.isArray(where["alerts"]) ? { heard: [...afar.map((x) => x.h), ...nearest(list(fit["heard"], 100))] } : {}), ...(where["senses"] ? { senses: { ...obj(fit["senses"]), waiting: senses["waiting"] ? rest : undefined } } : {}) },
     lines: (woke) => [
-      ...afar.map(({ how, words, h }) => `${who(h)} isn't here with you, "${plain(h["says"], 60)}".${how.length ? ` What you can do about it: ${how.join("; ")}.` : ""}${words && woke.includes(plain(h["says"], 300)) ? ` What you put between quotes at the start of your answer goes to ${who(h)} that way.` : ""}`),
+      ...afar.filter((x) => woke.includes(plain(x.h["says"], 300))).map(({ how, words, h }) => `${who(h)} isn't here with you, "${plain(h["says"], 60)}".${how.length ? ` What you can do about it: ${how.join("; ")}.` : ""}${words ? ` What you put between quotes at the start of your answer goes to ${who(h)} that way.` : ""}`),
+      ...(afar.length > afar.filter((x) => woke.includes(plain(x.h["says"], 300))).length ? [`Still open from afar: ${afar.filter((x) => !woke.includes(plain(x.h["says"], 300))).slice(-3).reverse().map((x) => `${who(x.h)}, "${plain(x.h["says"], 60)}"${x.how.length ? ` (${x.how.join("; ")})` : ""}`).join("; ")}.`] : []),
       ...(front.length ? [`Right in front of you, waiting for what you do: ${front.map((x) => `${who(x)}, "${wish(x)}"`).join("; ")}. ${front.map(ways).join(" ")} Which one is up to you. Only saying something leaves them standing there.`] : []),
       ...(maybe && (!woke || letters(woke).includes(letters(plain(maybe["says"], 200)))) ? [`What ${who(maybe)} said last may be for you or for somebody else. You can tell better than anyone: if it isn't for you, let it be.`] : []),
     ],

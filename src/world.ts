@@ -301,7 +301,7 @@ export class World {
     if (!s || (extra && this.without.has(s.url))) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
-      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true }) });
+      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true, ...(this.o.facing && (op === "where" || op === "look") ? { phone: true } : {}) }) });
       if (extra && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
@@ -444,8 +444,8 @@ export class World {
       if (!w || (!mine && [...holds().values()].some((h) => h.agentId === agentId && !h.thinks))) return w; // a turn of theirs is doing something: it has the say
       const it = await this.o.intent.get(agentId);
       if (!it || it.end) return w;
-      const id = core.intentStep(it), done = w.finished?.id === id ? w.finished : undefined;
-      if (w.unfinished?.id === id) { if (!it.half) await this.o.intent.keep(agentId, { ...it, half: true }); return w; }
+      const id = core.intentStep(it), own = (x?: { id: string }) => x?.id === id || x?.id === `${id}-go`, done = own(w.finished) ? w.finished : undefined; // "-go": the walk that follows once somebody they asked along said yes
+      if (own(w.unfinished)) { if (!it.half) await this.o.intent.keep(agentId, { ...it, half: true }); return w; }
       delete w.unfinished; // something they left for this: no reason to ask about it while they are at it
       if (it.half && !done) { await this.o.intent.keep(agentId, null); return w; } // it was put down
       if (!it.todo && !done && (runs || (it.until ?? 0) > Date.now())) return w;
