@@ -66,4 +66,11 @@ describe("what is right in front of somebody", () => {
     const say = (says: string) => one({ heard: [{ id: "1", says, from: "Ann", visitor: true, toYou: false, far: 8 }], senses: { near: [{}, {}, {}] } }).where.heard;
     expect(say("hey what's up Moss, you awake?")).toHaveLength(1); expect(say("the mossy stone")).toHaveLength(0);
   });
+  it("what comes from afar reaches them once, with its own way to answer", () => {
+    const v = one({ texts: [{ id: "t1", from: "Ann", fromId: "a", owner: true, says: "are you up?", answer: ["text Ann: ..."] }, { id: "t2", from: "Bo", group: "band", says: "hey all" }, { id: "t3" }], alerts: [{ id: "c1#ring", kind: "call", from: "Fern", answer: ["answer the phone", "decline the call"] }] });
+    expect(v.where.heard.filter((h: O) => h.kind !== undefined).map((h: O) => [h.id, h.from, h.says]).slice(0, 4)).toEqual([["afar-t1", "Ann", "(by text) are you up?"], ["afar-t2", "Bo", "(text to a group) hey all"], ["afar-t3", undefined, "(by text)"], ["afar-c1#ring", "Fern", "(call)"]]);
+    const L = v.lines('Ann says to you: "(by text) are you up?"').join("\n");
+    expect(L).toContain('Ann isn\'t here with you, "(by text) are you up?". What you can do about it: text Ann: .... What you put between quotes at the start of your answer goes to Ann that way.');
+    expect(L).toContain("What you can do about it: answer the phone; decline the call."); expect(L.match(/goes to/g)).toHaveLength(1);
+  });
 });

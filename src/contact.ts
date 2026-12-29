@@ -35,6 +35,8 @@ export interface ContactWatchOptions {
   agents: () => string[];
   isOn: (agentId: string) => boolean;
   nameOf?: (agentId: string) => string | undefined;
+  /** Another name of theirs. */
+  alsoNamed?: (agentId: string) => string | undefined;
   /** true = news to that brain, false = not, null = the brain could not be asked. */
   record: (agentId: string, a: core.ContactAlert) => Promise<boolean | null> | boolean | null;
   /** Something happened. How many triggers it set off, null = the brain could not be asked. */
@@ -63,6 +65,8 @@ export class ContactWatch {
   /** Last count passed on, so an unread text costs nothing after the first look. */
   private readonly told = new Map<string, number>();
   private readonly failing = new Set<string>();
+  /** Who was found to have no phone, and said so. */
+  private readonly phoneless = new Set<string>();
   /** Unread texts when a phone was last looked at, by chat: what came since is new. */
   private readonly unread = new Map<string, { n: number; unread: number }>();
   /** The newest letter seen, by agent and mailbox. */
@@ -140,6 +144,13 @@ export class ContactWatch {
         const from: core.ContactFrom = c.from === "mayor" || c.from === "owner" ? "owner" : c.from === "citizen" ? "citizen" : "visitor", a = out.get(key)?.alert;
         out.set(key, { agentId, alert: { kind, chat, count: Math.max(n, a?.count ?? 0), messages: came + (a?.messages ?? 0), from: a && core.CONTACT_FROM.indexOf(a.from) > core.CONTACT_FROM.indexOf(from) ? a.from : from } });
       }
+    }
+    // A service may list only the phones with something unread, so somebody missing means nothing by itself. A phone that is nobody's here does.
+    const strays = phones.some((p) => typeof (p as Phone)?.who === "string" && !this.whosePhone((p as { who: string }).who));
+    for (const a of strays ? on : []) {
+      if (this.phoneless.has(a) || phones.some((p) => typeof (p as Phone)?.who === "string" && this.whosePhone((p as { who: string }).who) === a)) continue;
+      this.phoneless.add(a); // once, not with every pulse
+      this.o.log.warn(`[xanima] ${JSON.stringify({ agentId: a, op: "contact.phone", outcome: "none", source: `alerts[${i}]`, names: this.names(a), note: "a phone there has a name no agent here goes by; if it is this agent's, its texts wake nobody" })}`);
     }
     for (const k of this.unread.keys()) { if (this.unread.size <= MAX_EVENTS_SEEN) break; this.unread.delete(k); }
     return [...out.values()].map((x) => ({ ...x, alert: { ...x.alert, messages: Math.max(1, x.alert.messages) } }));
@@ -225,7 +236,7 @@ export class ContactWatch {
     return fit.length === 1 ? fit[0] : undefined;
   }
   private byName(on: string[]): Map<string, string> { return new Map(on.flatMap((a) => this.names(a).map((n) => [n.toLowerCase(), a] as const))); }
-  private names(agentId: string): string[] { return [agentId, this.o.nameOf?.(agentId)?.trim()].filter((n): n is string => !!n); }
+  private names(agentId: string): string[] { return [agentId, this.o.nameOf?.(agentId)?.trim(), this.o.alsoNamed?.(agentId)?.trim()].filter((n): n is string => !!n); }
 }
 
 /** Safe to log: written here, never from what was read. */

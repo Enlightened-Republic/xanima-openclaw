@@ -794,6 +794,8 @@ export default definePluginEntry({
         return e?.config ? e.config.innerLife : config.innerLife;
       } catch { return config.innerLife; }
     };
+    /** The name in their identity, when the config gives them another one besides. */
+    const alsoNamed = (id: string): string | undefined => { try { return listConfiguredAgents(api.runtime?.config?.current?.()).find((a) => a.id === id)?.called; } catch { return undefined; } };
     const agentName = (id: string): string | undefined => { try { return listConfiguredAgents(api.runtime?.config?.current?.()).find((a) => a.id === id)?.name; } catch { return undefined; } };
 
     // ─── Remote brain mode ──────────────────────────────────────────────────────
@@ -1801,7 +1803,7 @@ export default definePluginEntry({
     // Self-waking (innerLife.selfWake, off by default): see self-wake.ts.
     try {
       registerSelfWake(api, {
-        innerLife: config.innerLife, liveInner, agents: () => config.agents, nameOf: agentName, log,
+        innerLife: config.innerLife, liveInner, agents: () => config.agents, nameOf: agentName, alsoNamed, log,
         store: localWakeStore((agentId) => ({ ...configFor(agentId), innerLife: liveInner() as OpenwaveConfig["innerLife"] })),
         resolveAgentId: (ctx) => resolveAgentId(undefined, ctx, config.agents),
       });

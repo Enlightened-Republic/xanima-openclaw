@@ -104,6 +104,8 @@ export function offers(where: Obj | null): Offer[] {
 }
 /** The world is sure that this is the person it belongs to. */
 const sure = (o: Obj) => o["owner"] === true || o["mayor"] === true;
+export type Afar = { says: string; words: string };
+const list0 = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
 const WAVES = /^(.{1,40}?) wave[sd] (?:to|at) you\b/i;
 const KNOCKS = /^(.{1,40}?) is knocking on (?:the|your) door\W*$/i, isKnock = (o: Obj) => letters(plain(o["kind"] ?? o["what"], 40)) === "knock";
 /** One and the same knock, however the world tells of it. */
@@ -112,7 +114,7 @@ const knock = (o: Obj): Obj => ({ ...o, kind: undefined, id: undefined, what: "k
 /** The same for somebody who lives there with a mind and a life elsewhere too, `me` by name. What is right in front of them wakes them like a word: a knock,
     a wave, a hand held out, a question that waits for a yes or a no. The rest of what waits, a mention or a trade, stays what it was.
     `lines` go with what is around them, and `held` is what they can say yes or no to. */
-export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; lines: (woke: string) => string[]; held: Offer[] } {
+export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; lines: (woke: string) => string[]; held: Offer[]; /** What came from afar, and what an answer in words looks like there: "text Ann: ...". Empty when there is none. */ afar: Afar[] } {
   const senses = obj(where["senses"]), vouch = (o: Obj): Obj => { if (!sure(o)) return o; const { visitor: _v, mayor: _m, ...rest } = o; return { ...rest, owner: true, fromId: "owner" }; };
   const all = (v: unknown) => list(v).map(vouch), waiting = all(senses["waiting"]), heard = all(where["heard"]), news = all(senses["news"]);
   const inFront = (w: Obj) => Array.isArray(w["answer"]) || Object.hasOwn(TAKES, letters(plain(w["what"], 40)));
@@ -128,16 +130,22 @@ export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; 
     return { visitor: by?.["visitor"], owner: by?.["owner"], fromId: by?.["owner"] === true ? "owner" : undefined, ...n, id: `news-${plain(n["id"], 80)}`, from, says: `(without a word: ${what.slice(from.length).trim()})`, toYou: true };
   };
   const touches = news.map(touched), done = touches.filter((t): t is Obj => t !== null);
-  const w: Obj = { ...where, ...(where["heard"] || done.length ? { heard: [...done, ...heard.filter((h) => !isKnock(h))] } : {}), ...(where["senses"] ? { senses: { ...senses, waiting: front, ...(senses["news"] ? { news: news.filter((n, i) => !touches[i] && !KNOCKS.test(plain(n["what"], 80))) } : {}), ...(senses["near"] ? { near } : {}) } } : {}) };
+  // What reaches them from afar: a text, a phone that rings, a voice on the line, a report. It wakes them like a word, and is answered in its own way.
+  const afar = [...all(where["texts"]).map((x): Obj => ({ kind: x["group"] ? "text to a group" : "by text", ...x })), ...all(where["alerts"])].filter((x) => x["id"] !== undefined && (plain(x["says"], 300) || plain(x["kind"], 40))).map((x) => {
+    const how = list0(x["answer"]).map((a) => plain(a, 100)).filter(Boolean), says = `(${plain(x["kind"], 40) || "from afar"}) ${plain(x["says"], 300)}`.trim();
+    return { how, words: how.find((a) => /(?:\.\.\.|\u2026)$/.test(a)) ?? "", h: { ...x, id: `afar-${plain(x["id"], 80)}`, says, toYou: true } as Obj };
+  });
+  const w: Obj = { ...where, ...(where["heard"] || done.length || afar.length ? { heard: [...afar.map((x) => x.h), ...done, ...heard.filter((h) => !isKnock(h))] } : {}), ...(where["senses"] ? { senses: { ...senses, waiting: front, ...(senses["news"] ? { news: news.filter((n, i) => !touches[i] && !KNOCKS.test(plain(n["what"], 80))) } : {}), ...(senses["near"] ? { near } : {}) } } : {}) };
   // Held out again later it is new. What is said has an id of its own, and keeps it when this starts again.
   const idOf = waits.idOf(w), fit = fitted(w, me, (x) => (front.includes(x) ? idOf(x) : plain(x["id"], 80))), maybe = sorted(w, me).filter((x) => x.to === "maybe").at(-1)?.h, who = (o: Obj) => plain(o["from"], 40) || "somebody";
   return {
     where: { ...fit, ...(where["senses"] ? { senses: { ...obj(fit["senses"]), waiting: senses["waiting"] ? rest : undefined } } : {}) },
     lines: (woke) => [
+      ...afar.map(({ how, words, h }) => `${who(h)} isn't here with you, "${plain(h["says"], 60)}".${how.length ? ` What you can do about it: ${how.join("; ")}.` : ""}${words && woke.includes(plain(h["says"], 300)) ? ` What you put between quotes at the start of your answer goes to ${who(h)} that way.` : ""}`),
       ...(front.length ? [`Right in front of you, waiting for what you do: ${front.map((x) => `${who(x)}, "${wish(x)}"`).join("; ")}. ${front.map(ways).join(" ")} Which one is up to you. Only saying something leaves them standing there.`] : []),
       ...(maybe && (!woke || letters(woke).includes(letters(plain(maybe["says"], 200)))) ? [`What ${who(maybe)} said last may be for you or for somebody else. You can tell better than anyone: if it isn't for you, let it be.`] : []),
     ],
-    held: offers(w),
+    held: offers(w), afar: afar.map((x) => ({ says: plain(x.h["says"], 400), words: x.words })),
   };
 }
 /** "say yes to Ann" with Ann's hand held out takes it, and "say no to Ann" turns it down. Anything else stays what it is. */

@@ -361,7 +361,9 @@ export class SelfWaker {
         await world.told(agentId);
         const to = /^spoken to by (?:.*, )?(?:A visitor called )?(.+)$/.exec(wake.kind === "world" ? wake.reason : "")?.[1], aloud = to && saidAloud(words, act);
         if (aloud) {
-          const a = await world.aloud(agentId, to === "A visitor" || to === "Someone you don't know" ? "them" : to, aloud, `${wake.id}:said`);
+          // Whoever wrote or rang isn't there to hear it.
+          const back = world.wayBack(agentId, wake.prompt);
+          const a = back !== undefined ? (back ? await world.act(agentId, { what: back.replace(/(?:\.\.\.|\u2026)$/, () => `"${aloud}"`) }, `${wake.id}:said`) : { ok: false, why: "nobody is there to hear it" }) : await world.aloud(agentId, to === "A visitor" || to === "Someone you don't know" ? "them" : to, aloud, `${wake.id}:said`);
           this.o.log.info(fields({ agentId, op: "self_wake.said", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));
           if (a.ok) r.did = true;
         }
@@ -619,7 +621,7 @@ export type HostApi = {
  * `liveInner` is re-read on every pulse; `store` is given the same view.
  */
 export function registerSelfWake(api: HostApi, o: {
-  innerLife: unknown; liveInner: () => unknown; agents: () => string[]; nameOf?: (agentId: string) => string | undefined; log: Log;
+  innerLife: unknown; liveInner: () => unknown; agents: () => string[]; nameOf?: (agentId: string) => string | undefined; alsoNamed?: (agentId: string) => string | undefined; log: Log;
   store: WakeStore; resolveAgentId: (ctx: unknown) => string;
 }): SelfWaker | null {
   const inner = (v: unknown) => ({ innerLife: v }) as Partial<core.BrainConfig>;
@@ -652,7 +654,7 @@ export function registerSelfWake(api: HostApi, o: {
   const raw = (o.innerLife as { selfWake?: { pulseSeconds?: unknown } | boolean }).selfWake;
   const secs = raw && typeof raw === "object" ? Number(raw.pulseSeconds ?? 60) : 60;
   const contact = new ContactWatch({
-    agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, log: o.log, record: (a, c) => o.store.contact(a, c), signal: (a, e) => o.store.signal(a, e),
+    agents: o.agents, isOn: (a) => core.contactOn(inner(o.liveInner()), a), nameOf: o.nameOf, ...(o.alsoNamed ? { alsoNamed: o.alsoNamed } : {}), log: o.log, record: (a, c) => o.store.contact(a, c), signal: (a, e) => o.store.signal(a, e),
     live: () => (o.liveInner() as { selfWake?: { contact?: unknown } } | undefined)?.selfWake?.contact,
     sawFeed: (url, j) => feed.saw(url, j),
   });

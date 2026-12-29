@@ -95,7 +95,7 @@ import { randomUUID } from "node:crypto";
 import * as core from "xanima-core";
 import { setInHand } from "./tools-in-hand.js";
 import { isSelfWakeSessionKey } from "./system-noise.js";
-import { answering, type Offer } from "./residents/town.js";
+import { answering, type Afar, type Offer } from "./residents/town.js";
 import { LONG, marksOf, opened, othersSpeak, quoted, visitorsIn, type Heard } from "./world-words.js";
 
 type Awaitable<T> = T | Promise<T>;
@@ -136,7 +136,7 @@ export interface WorldOptions {
   /** What `where` says, made to fit before anything reads it. */
   fit?: (where: Record<string, unknown>, agentId: string) => Record<string, unknown>;
   /** The same for whoever has a life outside it too: what is right in front of them, and what they can say yes or no to. Instead of `fit`. */
-  facing?: (where: Record<string, unknown>, agentId: string) => { where: Record<string, unknown>; lines: (woke: string) => string[]; held: readonly Offer[] };
+  facing?: (where: Record<string, unknown>, agentId: string) => { where: Record<string, unknown>; lines: (woke: string) => string[]; held: readonly Offer[]; afar?: readonly Afar[] };
   /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
   forgets?: true;
   moves: MoveStore;
@@ -351,12 +351,26 @@ export class World {
   private fits(said: Record<string, unknown>, agentId: string): Record<string, unknown> {
     if (this.o.fit) return this.o.fit(said, agentId);
     const f = this.o.facing?.(said, agentId);
-    if (f) { this.faced.set(agentId, f); return { ...f.where }; }
+    if (f) { this.faced.set(agentId, f); this.fromAfar(agentId, f.afar ?? []); return { ...f.where }; }
     // Two others talking within earshot: nobody spoke to them, so it wakes nobody and is not told as if somebody had. `fit` and `facing` decide that themselves.
     if (Array.isArray(said["heard"])) said["heard"] = said["heard"].filter((h) => (h as Record<string, unknown> | null)?.["toYou"] !== false);
     return said;
   }
   /** What was right in front of them when they were asked about last. */
+  /** What came from afar lately, by its words, with what an answer looks like there. Kept, because it is off the list as soon as they have read it. */
+  private readonly came = new Map<string, Map<string, string>>();
+  private fromAfar(agentId: string, all: readonly Afar[]): void {
+    if (!all.length) return;
+    const m = this.came.get(agentId) ?? new Map<string, string>();
+    this.came.set(agentId, m);
+    for (const x of all) { m.delete(core.moveKey(x.says)); m.set(core.moveKey(x.says), x.words); }
+    while (m.size > 50) m.delete(m.keys().next().value!);
+  }
+  /** They were woken for what these say. When all of it came from afar, an answer isn't said aloud: how it goes back ("text Ann: ..."), or "" when there is no way. */
+  wayBack(agentId: string, woke: string): string | undefined {
+    const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!)));
+    return ways.length && ways.every((w) => w !== undefined) ? ways.at(-1) : undefined;
+  }
   private readonly faced = new Map<string, { lines: (woke: string) => string[]; held: readonly Offer[] }>();
   /** The ids of what they hear now and is or may be for them. null: no answer. Without `heard` this world doesn't say what is heard. */
   async hears(agentId: string): Promise<{ heard?: string[] } | null> {

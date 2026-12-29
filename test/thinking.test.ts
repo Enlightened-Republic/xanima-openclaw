@@ -1,6 +1,7 @@
 /** A world can show that they are thinking: from the moment they are woken until the turn is over, with one beginning and one end. */
 import { createServer } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { facing } from "../src/residents/town.js";
 import { SelfWaker } from "../src/self-wake.js";
 import { World } from "../src/world.js";
 
@@ -34,4 +35,12 @@ it("in a chat too, never for whoever has no body there, and not for ever", async
   await me.noteTurn("labmoss", { sessionKey: "c" }, true); await rest(); expect(turns()).toEqual(["on", "ended"]);
   const now = vi.spyOn(Date, "now"); me.turnStarted("labmoss", "c"); now.mockReturnValue(Date.now() + 11 * 60_000);
   await rest(2200); now.mockRestore(); expect(turns()).toEqual(["on", "ended", "on", "cut"]); await rest(2200); expect(turns()).toHaveLength(4);
+});
+it("an answer to a text goes back as a text, to a voice on the line down the line, and to words it is said aloud", async () => {
+  answer = async () => ({ status: "ok", terminalReply: { text: '"Wide awake."' } });
+  const afar = { texts: [{ id: "t", from: "Fern", says: "are you up?", answer: ["text Fern: ..."] }], alerts: [{ id: "c#2", kind: "on the phone", from: "Fern", says: "it's me", answer: ["say on the phone: ...", "hang up"] }, { id: "r", kind: "report", from: "Fern", says: "a lamp is gone" }] };
+  (w as any).o.facing = (x: object) => facing({ ...x, ...afar }, "Moss"); await w.where("labmoss");
+  let n = 0; const woke = (says: string) => (me as any).turn({ run: async () => ({ runId: "r" }), waitForRun: () => answer() }, "labmoss", { id: `w${n++}`, kind: "world", reason: "spoken to by Fern", prompt: `Fern says to you: "${says}"`, session: "s", urge: 1, line: 1 });
+  for (const s of ["(by text) are you up?", "(on the phone) it's me", "(report) a lamp is gone", "are you up?"]) await woke(s);
+  expect(got.filter((g) => g["op"] === "do").map((g) => g["what"])).toEqual(['text Fern: Wide awake.', 'say on the phone: Wide awake.', "say to Fern: Wide awake."]);
 });
