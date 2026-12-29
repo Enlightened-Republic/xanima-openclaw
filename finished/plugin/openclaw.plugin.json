@@ -1,0 +1,1213 @@
+{
+  "id": "xanima",
+  "name": "xanima",
+  "legacyPluginIds": [
+    "openwave"
+  ],
+  "version": "0.7.0",
+  "description": "Xanima (formerly openwave): autonomic memory and agent continuity for OpenClaw agents. Injects identity, goals and query-relevant recall (with confidence and relative-time labels) into every turn, and runs the sleep system. Powered by xanima-core. 0.2.0 adds a decision ledger, versioned goals with drift detection, alignment notes and goal triggers; 0.3.0 adds reflection, experience replay, hypotheses / questions / assumptions, commitments and plans (park / resume briefings) and meta-tools; 0.4.0 adds the portable Soul Package (brain_export_soul for the agent's own brain, and the brain_review queue for imported identity / goal changes); 0.5.0 adds shared rooms on the brain service (brain_room / brain_publish / brain_room_query / brain_subscribe), brain_focus and injection categories, and the poisoning quarantine; 0.6.0 keeps every memory (dormant, never deleted), turns plans carried out into verified procedures, and changes identity only with the owner.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "brain_query",
+      "brain_write",
+      "brain_link",
+      "brain_supersede",
+      "brain_stats",
+      "brain_history",
+      "brain_expand",
+      "brain_review",
+      "brain_forget",
+      "brain_edges",
+      "brain_reset",
+      "brain_retract",
+      "brain_status",
+      "brain_update_self_model",
+      "brain_reflect",
+      "brain_generate_skill",
+      "brain_workspace",
+      "brain_docs",
+      "brain_record_decision",
+      "brain_update_decision_outcome",
+      "brain_query_decisions",
+      "brain_set_goal",
+      "brain_update_goal",
+      "brain_list_goals",
+      "brain_replay",
+      "brain_hypothesis",
+      "brain_question",
+      "brain_list_open",
+      "brain_commit",
+      "brain_commitments",
+      "brain_plan",
+      "brain_now",
+      "brain_changes",
+      "brain_conflicts",
+      "brain_briefing",
+      "brain_forget_impact",
+      "brain_export_soul",
+      "brain_focus",
+      "brain_room",
+      "brain_publish",
+      "brain_unpublish",
+      "brain_room_query",
+      "brain_subscribe",
+      "brain_identity",
+      "brain_inner",
+      "brain_do",
+      "brain_look",
+      "brain_visit"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agents": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "string",
+            "enum": [
+              "*"
+            ]
+          }
+        ],
+        "default": [
+          "main"
+        ],
+        "description": "OpenClaw agent ids xanima serves, or \"*\" for every agent in the OpenClaw config (remote mode picks up new agents live, no restart). Local mode routes each to ~/.xanima/<id>/brain.db (or ~/.sharpwave/<id> until `xanima-server migrate` has run)."
+      },
+      "allowAgentReset": {
+        "type": "boolean",
+        "default": false,
+        "description": "Let the agent call brain_reset on its own brain (confirm = its own agent id, which it knows). Off by default: with it on, a prompt injection can wipe the agent's memory (a backup is taken, nothing is restored automatically). Local and remote mode."
+      },
+      "contextBudget": {
+        "type": "number",
+        "default": 2000
+      },
+      "workingMemorySlots": {
+        "type": "number",
+        "default": 7
+      },
+      "spreadingActivationHops": {
+        "type": "number",
+        "default": 1
+      },
+      "activationThreshold": {
+        "type": "number",
+        "default": 0.1
+      },
+      "inhibitionStrength": {
+        "type": "number",
+        "default": 0.6
+      },
+      "recallTopK": {
+        "type": "number",
+        "default": 10
+      },
+      "bootstrapTopK": {
+        "type": "number",
+        "default": 15
+      },
+      "efDefault": {
+        "type": "number",
+        "default": 2.5
+      },
+      "retrievabilityFloor": {
+        "type": "number",
+        "default": 0.05
+      },
+      "consolidationTimeGateHours": {
+        "type": "number",
+        "default": 4
+      },
+      "consolidationEpisodeGate": {
+        "type": "number",
+        "default": 10
+      },
+      "pruneAfterDays": {
+        "type": "number",
+        "default": 90
+      },
+      "forgetting": {
+        "type": "string",
+        "enum": [
+          "dormant",
+          "delete"
+        ],
+        "default": "dormant",
+        "description": "What sleep does with a memory whose retrievability has decayed to nothing: dormant (default) keeps it on disk, out of recall, revivable with brain_query include_dormant; delete removes the row (pre-0.6 behaviour). Local mode; the brain service has its own setting."
+      },
+      "procedures": {
+        "type": "boolean",
+        "default": true,
+        "description": "Sleep compiles plans the agent carried out (brain_plan ... done, at least two done steps) into step-by-step procedures with a success / failure ledger. Local mode."
+      },
+      "procedureVerifyAfter": {
+        "type": "number",
+        "minimum": 1,
+        "default": 2,
+        "description": "Successful runs before a compiled procedure counts as verified and is injected as an operational rule (default 2). A matching abandoned plan counts as a failure; when failures catch up the procedure is demoted."
+      },
+      "currentTask": {
+        "type": "boolean",
+        "default": true,
+        "description": "Each conversation carries a current task (brain_now; set automatically by brain_plan create / step / resume and from the owner's words). Injected every turn as [BRAIN: now], kept across context compaction; a bare \"continue\" / \"go on\" / \"ok\" then means this task: topic recall is skipped and goal / commitment nudges are held. false restores the pre-0.7 behaviour."
+      },
+      "taskFrameTtlHours": {
+        "type": "number",
+        "minimum": 1,
+        "default": 48,
+        "description": "Hours a conversation's current task stays current without being touched (default 48)."
+      },
+      "handoffDetection": {
+        "type": "boolean",
+        "default": true,
+        "description": "The owner's own words update task state: \"hand X off to Y\" / \"Y will take over X\" marks the matching plan or goal handed off (out of the goals header, drift checks, heartbeats and briefings until resumed), \"let's work on X\" / \"switching to X\" pins the current task. Owner turns and compaction summaries only; never tool output or another sender."
+      },
+      "ingestionModel": {
+        "type": "string",
+        "default": "openrouter/deepseek/deepseek-v4-flash"
+      },
+      "remModel": {
+        "type": "string"
+      },
+      "openRouterApiKey": {
+        "type": "string",
+        "default": ""
+      },
+      "embeddingModel": {
+        "type": "string",
+        "default": "ollama/qwen3-embedding:0.6b"
+      },
+      "llmExtractionEnabled": {
+        "type": "boolean",
+        "default": false
+      },
+      "llmExtractionMinImportance": {
+        "type": "number",
+        "default": 0.4
+      },
+      "skipSystemTurns": {
+        "type": "boolean",
+        "default": true,
+        "description": "Skip OpenClaw system turns (heartbeat polls, exec/cron/session-event wakes, NO_REPLY / HEARTBEAT_OK replies, memory-flush runs) on every memory-writing path: no episode, no extraction."
+      },
+      "systemTurnPatterns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Extra case-insensitive regexes; a turn whose trimmed text matches is skipped like a system turn."
+      },
+      "skillEvolution": {
+        "type": "boolean",
+        "default": false
+      },
+      "skillEvolveMinPatternCount": {
+        "type": "number",
+        "default": 5
+      },
+      "workspaceSkillsDir": {
+        "type": "string",
+        "default": ""
+      },
+      "brainDocsDir": {
+        "type": "string",
+        "default": ""
+      },
+      "curatedTierDedupe": {
+        "type": "boolean",
+        "default": true,
+        "description": "When true (default), pass externalMemoryActive to sharpwave-core when MEMORY.md/USER.md is present so durable identity/goals are not double-injected."
+      },
+      "consolidationCron": {
+        "type": "string",
+        "default": "30 4 * * *",
+        "description": "Host cron expression for openwave:consolidation (LLM consolidation). Staggered after memory-core dreaming (0 3 * * *)."
+      },
+      "consolidationCronEnabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "When true (default), register openwave:consolidation on gateway_start. Still registered when dreaming is disabled."
+      },
+      "personaOverrides": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "contextBudget": {
+              "type": "number"
+            },
+            "workingMemorySlots": {
+              "type": "number"
+            },
+            "spreadingActivationHops": {
+              "type": "number"
+            },
+            "activationThreshold": {
+              "type": "number"
+            },
+            "inhibitionStrength": {
+              "type": "number"
+            },
+            "efDefault": {
+              "type": "number"
+            },
+            "retrievabilityFloor": {
+              "type": "number"
+            },
+            "consolidationTimeGateHours": {
+              "type": "number"
+            },
+            "consolidationEpisodeGate": {
+              "type": "number"
+            },
+            "pruneAfterDays": {
+              "type": "number"
+            },
+            "emotionalProfile": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Reserved for sharpwave-core's valence/arousal split (not yet shipped -- see research/emotional-memory-openclaw-integration.md proposal 3). Accepted and stored but has no runtime effect until sharpwave-core exposes these fields on computeSalience.",
+              "properties": {
+                "valenceBias": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 1
+                },
+                "arousalScale": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2
+                }
+              }
+            }
+          }
+        },
+        "default": {},
+        "description": "Per-agent-id overrides layered over the flat config above, keyed by OpenClaw agent id (e.g. \"mila\"). Mirrors the agents.entries.<id> override idiom (docs/gateway/config-agents/entries-and-multi-agent.md) applied to openwave's own config. Missing keys inherit the flat value above; emotionalProfile fields are accepted ahead of the engine work that will consume them."
+      },
+      "brainMode": {
+        "type": "string",
+        "enum": [
+          "local",
+          "remote"
+        ],
+        "default": "local",
+        "description": "local (default): open ~/.sharpwave/<agent>/brain.db in-process, exactly as before. remote: use the SharpWave brain service (sharpwave-server) over MCP Streamable HTTP at brainUrl; no local brain.db is opened, and local sleep, the openwave:consolidation host cron and the hourly local harvest are disabled (the service owns sleep)."
+      },
+      "brainUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18790",
+        "description": "Remote mode: base URL of the brain service (MCP endpoint is <brainUrl>/mcp, health is <brainUrl>/health)."
+      },
+      "brainTokenFile": {
+        "type": "string",
+        "description": "Remote mode (preferred): path to a file containing the per-agent bearer token minted by `sharpwave-server token mint`. `~` and `{agentId}` are expanded, so one entry can serve several agents (e.g. ~/.sharpwave/tokens/{agentId}.token). Takes precedence over $OPENWAVE_BRAIN_TOKEN and brainToken."
+      },
+      "brainToken": {
+        "type": "string",
+        "description": "Remote mode (discouraged): inline bearer token. Prefer brainTokenFile or the OPENWAVE_BRAIN_TOKEN env var so the secret is not stored in openclaw.json. Never logged."
+      },
+      "sharedRecall": {
+        "type": "boolean",
+        "default": true,
+        "description": "Remote mode: include the shared brain (visibility shared) in per-turn recall alongside the agent private brain."
+      },
+      "remoteTimeoutMs": {
+        "type": "number",
+        "default": 2500,
+        "minimum": 100,
+        "maximum": 30000,
+        "description": "Remote mode: per-call budget for the brain service. If the service does not answer in time the turn proceeds with no recall injected."
+      },
+      "autoAgents": {
+        "type": "boolean",
+        "default": false,
+        "description": "Same as agents: \"*\"."
+      },
+      "excludeAgents": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Agent ids openwave never serves (applies to agents: \"*\" and explicit lists)."
+      },
+      "autoProvision": {
+        "type": "boolean",
+        "default": false,
+        "description": "Remote mode: when a served agent has no token file, provision its brain + token on the brain service (brain_provision_agent) and write brainTokenFile ({agentId} required)."
+      },
+      "provisionTokenFile": {
+        "type": "string",
+        "description": "Path to a brain-service token with the narrow `provision` scope (or admin), used only for autoProvision. Never logged."
+      },
+      "rosterPollMs": {
+        "type": "number",
+        "default": 30000,
+        "description": "Remote + agents:\"*\"/autoProvision: how often to re-read the agent list in the background (ms). 0 = only on gateway start and per turn."
+      },
+      "beliefMetadata": {
+        "type": "boolean",
+        "default": true,
+        "description": "Xanima belief metadata: confidence, source and status on every memory; low-confidence recall lines get a (?) marker and disputed ones say so."
+      },
+      "relativeTimeLabels": {
+        "type": "boolean",
+        "default": true,
+        "description": "Label recalled memories with when they were learned (\"3 days ago\")."
+      },
+      "selfStatus": {
+        "type": "boolean",
+        "default": true,
+        "description": "Add a one-line [BRAIN: status] footer to the injection when the memory system needs attention (disputed beliefs, items flagged by sleep, sleep overdue)."
+      },
+      "lowConfidenceThreshold": {
+        "type": "number",
+        "default": 0.4,
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Confidence score below which a belief counts as low confidence (marker + review flag)."
+      },
+      "sleepBeliefReview": {
+        "type": "boolean",
+        "default": true,
+        "description": "Sleep flags low-confidence and contradicted beliefs for review (and keeps them out of the prune) instead of letting them silently decay."
+      },
+      "decisionLedger": {
+        "type": "boolean",
+        "default": true,
+        "description": "Decision ledger: brain_record_decision / brain_update_decision_outcome / brain_query_decisions, a light recall boost for matching decisions, and the sleep decision pass."
+      },
+      "decisionAutoExtract": {
+        "type": "boolean",
+        "default": true,
+        "description": "Draft low-confidence decisions from the agent's own first-person choices (\"I'll go with X over Y because ...\"). Heuristic, no LLM."
+      },
+      "decisionLessonPromotion": {
+        "type": "boolean",
+        "default": false,
+        "description": "Sleep promotes recurring / high-value lessons from resolved decisions to skill nodes."
+      },
+      "decisionBoost": {
+        "type": "number",
+        "default": 1.2,
+        "minimum": 1,
+        "maximum": 2,
+        "description": "Activation multiplier for decisions that match the current context."
+      },
+      "intentDriftCheck": {
+        "type": "string",
+        "enum": [
+          "sleep",
+          "daily",
+          "off"
+        ],
+        "default": "sleep",
+        "description": "Compare recent activity with active goals and flag drift: during sleep, at most once a day at turn time, or off."
+      },
+      "driftDays": {
+        "type": "number",
+        "default": 7,
+        "minimum": 1,
+        "maximum": 90,
+        "description": "Days without progress before a goal counts as drifting."
+      },
+      "goalTriggers": {
+        "type": "boolean",
+        "default": true,
+        "description": "Keyword / time triggers that surface a goal when it becomes relevant."
+      },
+      "soulHeader": {
+        "type": "string",
+        "enum": [
+          "off",
+          "identity",
+          "identity+goals"
+        ],
+        "description": "No schema default on purpose: unset behaves as \"identity\" with the workspace dedupe. Remote mode (0.4.0): show the brain's identity line (and optionally its top 3 active goals) each turn, like local mode's header. Nothing is shown while identity is empty; when left unset it is also skipped while MEMORY.md / USER.md own identity (set it explicitly to show it anyway)."
+      },
+      "soulExportProfile": {
+        "type": "string",
+        "enum": [
+          "compact",
+          "full"
+        ],
+        "default": "compact",
+        "description": "0.4.0 Soul Package: default export profile for brain_export_soul."
+      },
+      "soulTokenBudget": {
+        "type": "number",
+        "default": 2000,
+        "minimum": 200,
+        "description": "0.4.0 Soul Package: token budget (about chars / 4) for a compact package's content."
+      },
+      "soulMinFactConfidence": {
+        "type": "number",
+        "default": 0.6,
+        "minimum": 0,
+        "maximum": 1,
+        "description": "0.4.0 Soul Package: facts below this confidence score are left out of an export."
+      },
+      "soulImportConfidence": {
+        "type": "number",
+        "default": 0.5,
+        "minimum": 0,
+        "maximum": 1,
+        "description": "0.4.0 Soul Package: confidence score cap for imported memories (the original is kept in soul_provenance)."
+      },
+      "soulMergeApplyTheirs": {
+        "type": "boolean",
+        "default": true,
+        "description": "0.4.0 Soul Package three-way merge: apply theirs-only changes to skills / facts / lessons as supersedes (history kept). Identity, values and goals always go to review."
+      },
+      "soulPackageOnExport": {
+        "type": "boolean",
+        "default": false,
+        "description": "0.4.0 Soul Package: backups also write a compact package next to each private-brain snapshot."
+      },
+      "alignmentNoteMaxTokens": {
+        "type": "number",
+        "default": 60,
+        "minimum": 20,
+        "maximum": 400,
+        "description": "Token cap for the injected goals block (alignment note + trigger lines)."
+      },
+      "decisionDraftTtlDays": {
+        "type": "number",
+        "default": 14,
+        "minimum": 0,
+        "maximum": 365,
+        "description": "Auto-extracted decision drafts that stay unconfirmed, outcome-less and unlinked this many days are soft-retired by sleep (0 = never)."
+      },
+      "lessonMergeSimilarity": {
+        "type": "number",
+        "default": 0.86,
+        "minimum": 0.5,
+        "maximum": 0.99,
+        "description": "Embedding cosine at/above which a new lesson merges into an existing skill instead of creating one (lexical fallback without embeddings)."
+      },
+      "reflection": {
+        "type": "string",
+        "enum": [
+          "off",
+          "sleep"
+        ],
+        "default": "off",
+        "description": "Sleep reflection phase: \"sleep\" writes a templated what-worked / what-didn't / try-next reflection from recent outcomes (no LLM). brain_reflect works either way."
+      },
+      "reflectionLlm": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in: let the LLM phrase sleep reflections (falls back to the template on any failure)."
+      },
+      "reflectionWindowDays": {
+        "type": "number",
+        "default": 7,
+        "minimum": 1,
+        "maximum": 90,
+        "description": "Days a reflection looks back when no since/until is given."
+      },
+      "openItemCapture": {
+        "type": "boolean",
+        "default": true,
+        "description": "Capture \"I think … because …\", \"open question: …\" and \"assuming …\" from the agent's own replies as unconfirmed drafts."
+      },
+      "openItemDraftTtlDays": {
+        "type": "number",
+        "default": 14,
+        "minimum": 0,
+        "maximum": 365,
+        "description": "Captured open-item drafts nobody touched or linked expire (soft) after this many days (0 = never)."
+      },
+      "openItemSurfacing": {
+        "type": "boolean",
+        "default": true,
+        "description": "Surface one relevant open question / hypothesis / assumption per turn when the prompt is about it (6 h cooldown each)."
+      },
+      "commitmentNudges": {
+        "type": "boolean",
+        "default": true,
+        "description": "One-line nudge for an overdue or blocked commitment; consumed only by a real reply (like the alignment note)."
+      },
+      "replayMaxChars": {
+        "type": "number",
+        "default": 1600,
+        "minimum": 400,
+        "maximum": 8000,
+        "description": "Character cap for brain_replay."
+      },
+      "metaToolMaxChars": {
+        "type": "number",
+        "default": 2400,
+        "minimum": 400,
+        "maximum": 12000,
+        "description": "Character cap for brain_changes / brain_conflicts / brain_briefing / brain_forget_impact / brain_list_open."
+      },
+      "quarantine": {
+        "type": "string",
+        "enum": [
+          "off",
+          "log",
+          "enforce"
+        ],
+        "default": "log",
+        "description": "0.5.0 poisoning quarantine for identity / value / goal / rule writes from untrusted sources (tool output, other agents, imports, injection-looking text). log = record and still apply (measure false positives first); enforce = hold for review (brain_review); off = no checks. Local mode; on remote mode the brain service's own setting applies."
+      },
+      "identity": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "brain_identity: who the agent is changes only through conversations with its owner (applied at once, versioned, revertible). A change the agent proposes in its own reflection run (cron / heartbeat) is held for the owner to accept with brain_review; changes in runs that read outside content are refused. With no commands.ownerAllowFrom list the plugin cannot tell the owner from anyone else, so a clean conversational turn counts as the owner's (changesFrom owner_turn + agent_turn) unless changesFrom is set here. Each guardrail is one switch. Local mode; on remote mode set them in the brain service config.",
+        "properties": {
+          "changesFrom": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "owner_turn",
+                "reflection",
+                "agent_turn"
+              ]
+            },
+            "description": "Attested run origins that may change identity directly (engine default [\"owner_turn\"]; the plugin adds agent_turn when no owner list is configured). Others among reflection / agent_turn are held for the owner's review. Add reflection and agent_turn for the 0.5.0 self-evolution."
+          },
+          "selfEdit": {
+            "type": "boolean",
+            "description": "Agents may change their own identity (default true; false = read-only)."
+          },
+          "refuseUntrusted": {
+            "type": "boolean",
+            "description": "Refuse identity changes in runs that read tool / web / outside content; the agent is pointed to brain_write knowledge / skills instead (default true). No review queue."
+          },
+          "saveRefusedAsNote": {
+            "type": "boolean",
+            "description": "Keep a refused proposal as a candidate knowledge note, quarantine-checked (default true)."
+          },
+          "locked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Identity fields the agent can't change (default [\"Name\"]; [] = none)."
+          },
+          "maxChangesPerDay": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Applied agent changes per rolling 24 h (default 0 = no limit)."
+          },
+          "maxChars": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Cap on the identity header and on one value's text (default 2000; 0 = no cap)."
+          },
+          "requireAttestation": {
+            "type": "boolean",
+            "description": "Refuse identity changes that arrive without host attestation, e.g. bare MCP clients (default false)."
+          }
+        }
+      },
+      "identityMirror": {
+        "type": "boolean",
+        "default": false,
+        "description": "Write applied brain_identity changes back to the agent workspace: IDENTITY.md field lines and a managed 'Evolved values' block in SOUL.md. Off by default (the brain is the source of truth; the header shows changes either way)."
+      },
+      "identityTrustedTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Tools whose output does NOT mark a turn as tool-influenced for brain_identity (default none: any non-memory tool output means an identity change in that run is refused)."
+      },
+      "outsideTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "More tools whose output is written by other people (a name, or a beginning with * after it). What the agent saves in a turn that read such words is marked as coming from a tool instead of as its own idea. Web and browser tools, connected MCP servers and shell commands with a web address count already; identityTrustedTools never do."
+      },
+      "outsideCommands": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Commands that fetch what other people wrote without a web address in them: a program's name, or an address that is inside a script. Looked for as a whole word in the command and in the script files it runs."
+      },
+      "closedVisit": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Closed visits (brain_visit), off by default: an agent spends a few minutes at one address of the owner's, without tools, files or memories. See the README.",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Full path of a private JSON file with the address and the pass for each agent. Keep it outside the agents' own folders."
+          }
+        }
+      },
+      "injectionCategories": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "identity": {
+            "type": "boolean",
+            "description": "Header: identity line."
+          },
+          "goals": {
+            "type": "boolean",
+            "description": "Header: active goals."
+          },
+          "rules": {
+            "type": "boolean",
+            "description": "Header: operational rules (procedural block)."
+          },
+          "recall": {
+            "type": "boolean",
+            "description": "Selective recall block."
+          },
+          "decisions": {
+            "type": "boolean",
+            "description": "Decision nodes in recall."
+          },
+          "rooms": {
+            "type": "boolean",
+            "description": "Subscribed room items in recall (remote mode)."
+          },
+          "sensitive": {
+            "type": "string",
+            "enum": [
+              "relevant",
+              "never",
+              "always"
+            ],
+            "description": "Sensitive items: only when the turn names their topic (default), never, or always."
+          }
+        },
+        "description": "0.5.0: switch injection categories. Unset keys stay on (sensitive: relevant). Local mode; the brain service has its own setting in remote mode."
+      },
+      "focusDefaultTtl": {
+        "type": "number",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 50,
+        "description": "0.5.0: turns a brain_focus lasts when no ttl is given."
+      },
+      "rooms": {
+        "type": "boolean",
+        "default": true,
+        "description": "0.5.0: rooms (named shared namespaces with members) on the brain service; no room exists until an admin creates one. Local mode has no rooms."
+      },
+      "innerLife": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "selfWake": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean",
+                        "description": "Must be true for any agent to wake itself."
+                      },
+                      "agents": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Only these agents wake themselves. Unset: every served agent."
+                      },
+                      "unlimited": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Agents with no daily cap (\"*\" = all)."
+                      },
+                      "dailyMax": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Wakes per 24 h for every other agent (default 12)."
+                      },
+                      "restMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Rest after any wake (default 30)."
+                      },
+                      "sameWantHours": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Quiet for the want that caused a wake (default 6, doubled after \"let it pass\")."
+                      },
+                      "quietMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "No wake while the last conversation turn is newer than this (default 10)."
+                      },
+                      "maxFailures": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "Failed turns in a row before that agent's self-waking stops (default 3). Applies to unlimited agents too."
+                      },
+                      "pulseSeconds": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "How often to check (default 60). A check is arithmetic only, no model call."
+                      },
+                      "contact": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "enabled": {
+                                "type": "boolean",
+                                "description": "Must be true for a text or an @ to wake anyone."
+                              },
+                              "ownerName": {
+                                "type": "string",
+                                "maxLength": 40,
+                                "description": "How a wake names you (default \"your owner\")."
+                              },
+                              "howToCheck": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "phone": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  "mail": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  "feed": {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  }
+                                },
+                                "description": "Added to the wake: how they look at their phone, their mailbox and the feed."
+                              },
+                              "visitorWakesPerDay": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Wakes per 24 h that visitors can cause for each agent, unlimited ones too (default 3)."
+                              },
+                              "chatTextsPerHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Messages an agent receives in one chat in an hour before new ones wait for its next wake (default 20, 0 = no limit). Yours never wait, and unlimited agents have no such limit."
+                              },
+                              "feedDelayMinutes": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "How long an @ or a wall post waits for others to join it (default 3)."
+                              },
+                              "alerts": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "file": {
+                                      "type": "string"
+                                    },
+                                    "method": {
+                                      "type": "string",
+                                      "enum": [
+                                        "GET",
+                                        "POST"
+                                      ],
+                                      "description": "How the url is asked. Default GET."
+                                    },
+                                    "tokenEnv": {
+                                      "type": "string",
+                                      "description": "Name of the environment variable that holds the bearer token."
+                                    }
+                                  }
+                                },
+                                "description": "Where to ask who has something unread, and what has just happened: a url or a local file."
+                              },
+                              "feeds": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "ownerNames": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "description": "Names on that feed that only you can have. Posts under them count as yours."
+                                    }
+                                  },
+                                  "required": [
+                                    "url"
+                                  ]
+                                },
+                                "description": "Public feeds to look for @Name in."
+                              },
+                              "mailboxes": {
+                                "type": "array",
+                                "maxItems": 5,
+                                "items": {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "dir": {
+                                      "type": "string",
+                                      "description": "The folder new letters arrive in, one file for each. {agent} stands for the agent's id."
+                                    },
+                                    "from": {
+                                      "type": "string",
+                                      "enum": [
+                                        "owner",
+                                        "citizen",
+                                        "visitor"
+                                      ],
+                                      "description": "Who the letters are from, for the limits (default citizen)."
+                                    }
+                                  },
+                                  "required": [
+                                    "dir"
+                                  ]
+                                },
+                                "description": "Mailbox folders to watch for new letters."
+                              },
+                              "lettersPerHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Letters an agent receives in one mailbox in an hour before new ones wait for its next wake. For unlimited agents too. 0 = no limit (default 20)."
+                              }
+                            }
+                          }
+                        ],
+                        "description": "Texts, group chats, @s and wall posts may wake them. Off unless true or enabled: true."
+                      },
+                      "together": {
+                        "type": "boolean",
+                        "description": "Agents can make plans together: everyone who says yes is woken at the time, and they spend it together until they are done. Default: on with selfWake."
+                      },
+                      "idleMinutes": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "With a body in a world: minutes of nothing going on before they think of the next thing, by day. 0 is never. Default 90."
+                      },
+                      "overSeconds": {
+                        "type": "number",
+                        "minimum": 5,
+                        "description": "With a body in a world: the least time between two wakes because something they did there is over. Default 60."
+                      },
+                      "contactOnly": {
+                        "type": "boolean",
+                        "description": "Only somebody reaching out wakes them: a text, a letter, an @, a word to them in a world."
+                      },
+                      "sleeps": {
+                        "type": "boolean",
+                        "description": "Nothing of their own accord wakes them between 23 and 7 o'clock."
+                      },
+                      "perAgent": {
+                        "type": "object",
+                        "description": "How often one agent wakes, by its id: any of these settings, for this one alone. With a separate brain service, set it there.",
+                        "additionalProperties": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "dailyMax": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "restMinutes": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "sameWantHours": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "quietMinutes": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "hangoutTurns": {
+                              "type": "number",
+                              "minimum": 1
+                            },
+                            "talksPerHour": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "idleMinutes": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "overSeconds": {
+                              "type": "number",
+                              "minimum": 5
+                            },
+                            "contactOnly": {
+                              "type": "boolean",
+                              "description": "Only somebody reaching out wakes them: a text, a letter, an @, a word to them in a world."
+                            },
+                            "sleeps": {
+                              "type": "boolean",
+                              "description": "Nothing of their own accord wakes them between 23 and 7 o'clock."
+                            }
+                          }
+                        }
+                      },
+                      "talksPerHour": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Wakes in an hour because someone spoke to them face to face in a world (default 40). They don't count toward dailyMax. What comes after that waits."
+                      },
+                      "hangoutTurns": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": "Turns each in one hangout for agents not in unlimited (default 20; unlimited ones have 200)."
+                      },
+                      "world": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "description": "Where the world answers. It gets one POST with JSON for each question (see the README)."
+                          },
+                          "tokenEnv": {
+                            "type": "string",
+                            "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                          },
+                          "tokenFile": {
+                            "type": "string",
+                            "description": "Instead of tokenEnv, a file with each agent's own bearer token: {agentId} in the path is the agent, ~ is your home folder. An agent without one stays out of the world."
+                          },
+                          "present": {
+                            "type": "boolean",
+                            "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
+                          },
+                          "agents": {
+                            "type": "object",
+                            "description": "Agents who live in another world than the one above, each with its own address and key, or false for none. Their eyes go with them.",
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean",
+                                  "enum": [
+                                    false
+                                  ]
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "url"
+                                  ],
+                                  "properties": {
+                                    "url": {
+                                      "type": "string",
+                                      "description": "Where that world answers."
+                                    },
+                                    "tokenEnv": {
+                                      "type": "string",
+                                      "description": "Name of the environment variable that holds its bearer token. Never the token itself."
+                                    },
+                                    "tokenFile": {
+                                      "type": "string",
+                                      "description": "Instead of tokenEnv, a file with the bearer token; {agentId} in the path is the agent."
+                                    },
+                                    "as": {
+                                      "type": "string",
+                                      "description": "The id this agent goes by in that world, when it isn't the one it has here."
+                                    },
+                                    "present": {
+                                      "type": "boolean",
+                                      "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "description": "A world these agents have a body in: they sense it on every wake, act in it with their answer, and make up moves of their own. Off unless set."
+                      },
+                      "eyes": {
+                        "description": "Eyes in that world, and for pictures of their own (brain_look). Off unless true or an object. They see by themselves only with glance set.",
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "glance": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "url",
+                                  "model"
+                                ],
+                                "properties": {
+                                  "url": {
+                                    "type": "string",
+                                    "description": "An OpenAI-style chat completions address."
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "description": "A small model that sees pictures."
+                                  },
+                                  "tokenEnv": {
+                                    "type": "string",
+                                    "description": "Name of the environment variable that holds its key. Never the key itself."
+                                  },
+                                  "extra": {
+                                    "type": "object",
+                                    "description": "Sent along with each request, such as { \"reasoning\": { \"enabled\": false } }."
+                                  }
+                                },
+                                "description": "The small model that glances when something is new. It gets the last three pictures, and costs money."
+                              },
+                              "perHour": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Most glances an hour for each agent (default 240)."
+                              },
+                              "perDay": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Most glances in 24 hours for each agent, counted since OpenClaw started (default: no limit)."
+                              },
+                              "everySeconds": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "The least seconds between two glances (default 5)."
+                              },
+                              "keep": {
+                                "type": "string",
+                                "enum": [
+                                  "brain",
+                                  "here"
+                                ],
+                                "description": "Where what they saw is kept: their brain (default, schema v38), or a small file beside OpenClaw for a brain that does not have it yet. With here, nothing they see wakes them."
+                              },
+                              "folders": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Folders besides their workspace with pictures they may open."
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ],
+                "description": "Wants may start a turn. Off unless true or enabled: true, because each wake is a model turn. Stop at any time with /selfwake stop."
+              },
+              "leftOff": {
+                "type": "boolean",
+                "description": "Keep the end of every turn (heartbeats too) and give it back when the next one starts, in any session. Default: on with selfWake."
+              },
+              "everyday": {
+                "type": "boolean",
+                "description": "Start each turn with what anyone would simply know: the time, how long they were away, where they are, what they promised, what is waiting; and keep a copy of a file before they write over it. Default: on with selfWake."
+              },
+              "seen": {
+                "description": "Wanting to be seen: something good, something that stings or a long quiet makes them want to put something out there, and answers or silence move that. false turns it off. where: what they call the place they post, for example \"the Town Feed\". On the brain service, set it there. Default: on with selfWake.",
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "where": {
+                        "type": "string",
+                        "maxLength": 60
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Inner life (off by default): needs, moods and wants; see docs/INNER-LIFE.md in the xanima repo. true or an object turns it on. On the brain service the same block in its config.json holds the limits."
+      },
+      "roomRecallMax": {
+        "type": "number",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 20,
+        "description": "0.5.0: max subscribed-room items added to a turn's recall (tagged [type·room·writer])."
+      }
+    }
+  },
+  "controlUi": {
+    "entry": "dist/control-ui/a727fdf79963cf84/index.js"
+  },
+  "uiHints": {
+    "brainToken": {
+      "label": "Brain service token",
+      "help": "Prefer brainTokenFile or $OPENWAVE_BRAIN_TOKEN",
+      "sensitive": true
+    },
+    "brainTokenFile": {
+      "label": "Brain service token file",
+      "placeholder": "~/.sharpwave/tokens/{agentId}.token"
+    },
+    "brainUrl": {
+      "label": "Brain service URL",
+      "placeholder": "http://127.0.0.1:18790"
+    }
+  }
+}
