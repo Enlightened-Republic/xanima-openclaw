@@ -951,6 +951,25 @@
                           "type": "object",
                           "additionalProperties": false,
                           "properties": {
+                            "howToCheck": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "description": "How this one looks at their phone, mailbox and feed, instead of contact.howToCheck. Empty: nothing is said about it.",
+                              "properties": {
+                                "phone": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                },
+                                "mail": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                },
+                                "feed": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                }
+                              }
+                            },
                             "dailyMax": {
                               "type": "number",
                               "minimum": 0

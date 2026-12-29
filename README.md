@@ -490,7 +490,7 @@ started, `brain_do` answers when it is over, or as soon as somebody turns to the
 for as long as they feel like it (up to 24 things or 15 minutes, then in a new turn). `wait` stays with whoever is there. What
 ends after their turn wakes them, when it went well too, at most once a minute (`overSeconds`). It costs more turns, and `dailyMax` counts
 them unless the agent is in `unlimited`. `selfWake.perAgent` sets the pace of one agent: `"moss": { "restMinutes": 15, "idleMinutes": 20,
-"overSeconds": 20, "sleeps": true }`, or `"fern": { "contactOnly": true }` for one that wakes only when somebody reaches out. With a
+"overSeconds": 20, "sleeps": true }`, or `"fern": { "contactOnly": true }` for one that wakes only when somebody reaches out. `howToCheck` there is how this one looks at their own phone, instead of the one in `contact`; an empty text is none. With a
 separate brain service these go in its config file, which it reads again while it runs.
 
 Who is there can turn to them in more ways than words: a knock or a hand held out in `senses.waiting`
@@ -1248,7 +1248,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.32.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.33.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests
