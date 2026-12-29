@@ -359,11 +359,11 @@ export class SelfWaker {
         const { words, act } = splitAct(r.text ?? "");
         r.text = words;
         await world.told(agentId);
-        const to = /^spoken to by (?:.*, )?(?:A visitor called )?(.+)$/.exec(wake.kind === "world" ? wake.reason : "")?.[1], aloud = to && saidAloud(words, act);
+        const to = /^spoken to by (?:.*, )?(?:A visitor called )?(.+)$/.exec(wake.kind === "world" ? wake.reason : "")?.[1], aloud = to && saidAloud(words, act), here = world.standing(agentId, wake.prompt) ?? to;
         if (aloud) {
           // Whoever wrote or rang isn't there to hear it.
           const back = world.wayBack(agentId, wake.prompt);
-          const a = back !== undefined ? (back ? await world.act(agentId, { what: back.replace(/(?:\.\.\.|\u2026)$/, () => `"${aloud}"`) }, `${wake.id}:said`) : { ok: false, why: "nobody is there to hear it" }) : await world.aloud(agentId, to === "A visitor" || to === "Someone you don't know" ? "them" : to, aloud, `${wake.id}:said`);
+          const a = back !== undefined ? (back ? await world.act(agentId, { what: back.replace(/(?:\.\.\.|\u2026)$/, () => `"${aloud}"`) }, `${wake.id}:said`) : { ok: false, why: "nobody is there to hear it" }) : await world.aloud(agentId, here === "A visitor" || here === "Someone you don't know" ? "them" : here!, aloud, `${wake.id}:said`);
           this.o.log.info(fields({ agentId, op: "self_wake.said", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));
           if (a.ok) r.did = true;
         }

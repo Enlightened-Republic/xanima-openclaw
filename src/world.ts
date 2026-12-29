@@ -371,6 +371,10 @@ export class World {
     const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!)));
     return ways.length && ways.every((w) => w !== undefined) ? ways.at(-1) : undefined;
   }
+  /** With words from afar among those that woke them: the last one who really stands there. */
+  standing(agentId: string, woke: string): string | undefined {
+    return [...woke.matchAll(/^(?:A visitor called )?(.{1,60}?) says to you: "([^"]*)"/gm)].filter((m) => this.came.get(agentId)?.get(core.moveKey(m[2]!)) === undefined).at(-1)?.[1];
+  }
   private readonly faced = new Map<string, { lines: (woke: string) => string[]; held: readonly Offer[] }>();
   /** The ids of what they hear now and is or may be for them. null: no answer. Without `heard` this world doesn't say what is heard. */
   async hears(agentId: string): Promise<{ heard?: string[] } | null> {

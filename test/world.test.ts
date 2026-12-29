@@ -1,4 +1,5 @@
 // A body in a world, through the plugin: real brains, a mock host, and a real little world over HTTP (lab/pretend-world.mjs).
+import { facing } from "../src/residents/town.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
@@ -234,6 +235,19 @@ describe("decided once", () => {
     expect(await w.act("labmoss", { what: "sit, then sit, then sit, then sit, then sit, then sit" }, "c9")).toMatchObject({ ok: false, why: expect.stringMatching(/5 is the most/) });
     expect(intent.get("labmoss")?.id).toBe("c8");
     expect(await until(w, () => !!intent.get("labmoss")?.end)).toBe(true);
+  });
+  test("an answer to a text goes back as one, and with somebody there it is said to them", async () => {
+    const srv = createHttp((req, res) => { req.resume().on("end", () => res.end(JSON.stringify({ place: "here", senses: {}, texts: [{ id: "t", from: "Ann", says: "hi", answer: ["text Ann: ..."] }] }))); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` });
+      (w as unknown as { o: { facing: unknown } }).o.facing = (x: Record<string, unknown>) => facing(x, "Moss");
+      await w.where("labmoss");
+      const far = 'Ann says to you: "(by text) hi" (from afar)';
+      expect(w.wayBack("labmoss", far)).toBe("text Ann: ..."); expect(w.standing("labmoss", far)).toBeUndefined();
+      expect(w.wayBack("labmoss", `Bo says to you: "hey"\n${far}`)).toBeUndefined(); expect(w.standing("labmoss", `Bo says to you: "hey"\n${far}`)).toBe("Bo");
+      expect(w.standing("labmoss", `A visitor called Bo says to you: "hey"\n${far}`)).toBe("Bo");
+    } finally { srv.close(); }
   });
   test("a world that keeps saying what is finished, and what they left, says each once and wakes nobody over it", async () => {
     let where: object = { place: "here", finished: { id: "t1", what: "You drew a cat." } };

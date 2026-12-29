@@ -86,6 +86,17 @@ describe("what is right in front of somebody", () => {
     const h = one({ texts: Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, from: "Ann", says: `text ${i}`, ago: 50 - i })), heard: talk, senses: { waiting: [{ id: "w", what: "handshake", from: "Bo", answer: ["shake Bo's hand", "refuse Bo"] }] } }).where.heard.map((x: O) => String(x.id));
     expect(h).toHaveLength(20); expect(h.filter((x: string) => x.startsWith("afar-"))).toHaveLength(10); expect(h).toContain("afar-t11"); expect(h.some((x: string) => x.startsWith("waiting-"))).toBe(true); expect(h.at(-1)).toBe("h19");
   });
+  it("an emergency is never left out, and is read first", () => {
+    const pile = [{ id: "e", kind: "911 call", from: "Ann", says: "fire at the bakery", ago: 900 }, ...Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, kind: "non-emergency report", from: "Fern", says: `lamp ${i} is gone`, ago: 800 - i }))], talk = Array.from({ length: 12 }, (_, i) => ({ id: `h${i}`, from: "Bo", says: `word ${i}`, toYou: true }));
+    const v = one({ alerts: pile, heard: talk }), h = v.where.heard;
+    expect(h).toHaveLength(20); expect(h.at(-1)).toMatchObject({ id: "afar-e", afar: true }); expect(h.filter((x: O) => x.afar)).toHaveLength(10);
+    expect(v.lines("").join()).toContain('Still open from afar: Ann, "(911 call) fire at the bakery"');
+    expect(one({ alerts: [{ ...pile[0], kind: "call", urgent: true }, ...pile.slice(1)] }).where.heard.at(-1).id).toBe("afar-e");
+  });
+  it("with somebody standing there too, what they say out loud is for them", () => {
+    const v = one({ texts: [{ id: "t", from: "Ann", says: "hi", answer: ["text Ann: ..."] }] }), far = 'Ann says to you: "(by text) hi" (from afar)';
+    expect(v.lines(far).join()).toContain("goes to Ann that way"); expect(v.lines(`Bo says to you: "hey"\n${far}`).join()).not.toContain("goes to Ann"); expect(v.lines(`Bo says to you: "hey"\n${far}`).join()).toContain("text Ann: ...");
+  });
   it("whoever texted is nobody who stands there, and what the news says about a phone wakes nobody", () => {
     const v = one({ texts: [{ id: "t", from: "Bo", says: "hi", visitor: true }], senses: { near: [{ visitor: true }, { name: "Ann" }], news: [{ id: "n1", what: "Ann texted you." }, { id: "n2", what: "Ann called you." }, { id: "n3", what: "Ann calls you over." }] } });
     expect(v.where.senses.near[0].name).toBeUndefined(); expect(v.where.heard.map((h: O) => h.id)).toEqual(["afar-t", expect.stringContaining("n3")]);
