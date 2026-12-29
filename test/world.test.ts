@@ -279,6 +279,24 @@ describe("worlds of their own", () => {
   });
 });
 
+it("somebody who speaks to them is heard within seconds, once, and only where a world says what is heard", async () => {
+  let more: object = { senses: {} }, asked = 0;
+  const srv = createHttp((q, r) => { q.resume().on("end", () => { asked++; r.end(JSON.stringify({ place: "the pond", ...more })); }); });
+  await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+  const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), claim = vi.fn(async () => null);
+  const me = new SelfWaker({ agents: () => ["labmoss"], isOn: () => true, store: { claim }, log: { warn: vi.fn(), info: vi.fn() }, world: w, runtime: () => ({ run: vi.fn(), waitForRun: vi.fn() }), pulseMs: 60_000 } as never), rest = () => new Promise((ok) => setTimeout(ok, 40));
+  me.arm();
+  try {
+    await me.listen("labmoss"); await rest(); expect(claim).not.toHaveBeenCalled();
+    more = { senses: {}, heard: [{ id: "h1", says: "nice day", toYou: false }] }; await me.listen("labmoss"); await rest(); expect(claim).not.toHaveBeenCalled(); // two others talking
+    more = { senses: {}, heard: [{ id: "h2", says: "hello", from: "Fern", toYou: true }] }; await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(1);
+    await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(1);
+    more = { senses: {}, heard: [{ id: "h3", says: "still there?", from: "Fern" }] }; me.turnStarted("labmoss", "s"); await rest(); const n = asked; await me.listen("labmoss"); expect(asked).toBe(n); // in a turn they are left alone
+    await me.noteTurn("labmoss", { sessionKey: "s" }, true); await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(2);
+    more = {}; await me.listen("labmoss"); const m = asked; await me.listen("labmoss"); expect(asked).toBe(m); // this world doesn't say
+  } finally { me.disarm(); srv.close(); }
+});
+
 describe("how to act", () => {
   it("what still takes its time is not called done", async () => {
     let more: object = {}, then: object = { moving: true, readyIn: 6400 };

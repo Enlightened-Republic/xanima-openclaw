@@ -300,6 +300,11 @@ until you say so:
   after it for just one. Stop means no new wakes from that moment; a turn that is
   already running finishes. Setting `enabled` to `false` in the config file works
   too, without a restart.
+- With eyes, `/selfwake status` says when the last picture came, and `SEES NOTHING` when none has for
+  a minute although they are awake. The log says so once (`no_pictures`) and again when they are back
+  (`pictures_again`). The agent is told that it can't see right now, never that its eyes are open.
+- Where a world says what they hear, somebody who speaks to them is noticed within about 4 seconds.
+  Everything else is asked once a minute.
 - These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
   not delivered to any chat. What the agent does there is kept as its own memory,
   and never counts as the owner speaking.

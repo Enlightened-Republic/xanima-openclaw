@@ -432,8 +432,12 @@ export class World {
     return id === undefined ? Promise.resolve() : this.inLine(agentId, async () => { if ((await this.o.intent.get(agentId))?.end?.id === id) await this.o.intent.keep(agentId, null); });
   }
   /** The picture from where they stand (eyes.ts). null when there is none: a world without eyes, or theirs are closed. */
+  private readonly sleeping = new Set<string>();
+  /** Did the world last say that they are asleep? Then no picture is as it should be. */
+  asleep(agentId: string): boolean { return this.sleeping.has(agentId); }
   async see(agentId: string, o: { again?: string; sharp?: boolean; up?: boolean } = {}): Promise<Seen | null> {
     const j = await this.ask("see", agentId, o, MAX_PICTURE, PICTURE_MS);
+    if (j?.["ok"] === false && /\basleep\b/i.test(line(j["why"], 200))) this.sleeping.add(agentId); else this.sleeping.delete(agentId);
     if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
     const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);
     return id ? { id, jpeg: j["jpeg"], ...(typeof j["age"] === "number" && j["age"] > 0 ? { age: j["age"] } : {}), ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true, ...(Array.isArray(j["people"]) ? { people: inPicture(j["people"]) } : {}), ...(Array.isArray(j["who"]) ? { who: lines(j["who"], 20, 40), names: lines(j["names"], 200, 40), ...(typeof j["strangers"] === "number" && j["strangers"] >= 0 ? { strangers: Math.floor(j["strangers"]) } : {}) } : {}) } : null;

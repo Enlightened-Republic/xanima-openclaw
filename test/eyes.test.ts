@@ -179,6 +179,25 @@ describe("what can go wrong", () => {
   const done = async (id: string, w: ReturnType<typeof make>, n: number) => { await w.e.tick(id); await until(() => glances.length >= n); await wait(60); };
   afterEach(() => { glances.length = 0; });
 
+  it("no picture for a minute: the log says it once, the status too, and nobody is told that their eyes are open", async () => {
+    let gone = false, sleeps = false; answer = () => seen(1, "Wren sits by the pond.");
+    const info = vi.fn(), warn = vi.fn(), w = make({ log: { info, warn }, world: { has: () => true, act: vi.fn(), asleep: () => sleeps, see: async () => (gone ? null : { id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), moving: false, blocked: false }) } }), id = "dark";
+    const wait10 = async (n: number) => { for (let i = 0; i < n; i++) { w.on(10_001); await w.e.tick(id); } };
+    expect(w.e.status(id)).toBe("no picture yet");
+    await w.e.before(id, "s"); w.on(3000); expect(w.e.status(id)).toBe("last picture 3 s ago");
+    w.store.inFront = (() => ({ text: "In front of you, as you remember it from about 5 minutes ago: An empty bench." })) as never;
+    gone = true; await wait10(2); expect(await w.e.before(id, "s")).toMatch(/^\[Your eyes are open/); // a moment without one is nothing
+    await wait10(4); expect(warn).not.toHaveBeenCalled(); await wait10(6);
+    expect(warn).toHaveBeenCalledTimes(1); expect(warn.mock.calls[0]![0]).toMatch(/"agentId":"dark","op":"self_wake.eyes","outcome":"no_pictures","forSeconds":\d+/);
+    expect(w.e.status(id)).toMatch(/^SEES NOTHING, last picture \d+ (?:s|minutes) ago$/);
+    const said = await w.e.before(id, "s"); expect(said).toMatch(/^\[You can't see anything right now\.[^\n]*\]\nYou remember this from about 5 minutes ago: An empty bench\.$/); expect(said).not.toMatch(/eyes are open|before your eyes/);
+    w.store.inFront = (() => ({ text: "In front of you: A bench." })) as never; expect(await w.e.before(id, "s")).toMatch(/\]\nThe last you saw: A bench\./);
+    gone = false; await wait10(1); expect(info.mock.calls.filter((c) => /"pictures_again","afterSeconds":\d+/.test(c[0]))).toHaveLength(1); expect(w.e.status(id)).toBe("last picture 0 s ago");
+    expect(await w.e.before(id, "s")).toMatch(/right now/);
+    gone = sleeps = true; await wait10(20); expect(warn).toHaveBeenCalledTimes(1); expect(w.e.status(id)).toMatch(/^eyes closed \(asleep\), last picture/); // asleep is no trouble
+    await w.e["eye"](id).looking;
+  }, 20_000);
+
   it("a glance limit an hour, and the eyes stay free after it", async () => {
     answer = () => seen(1);
     const w = make({}, { perHour: 2, everySeconds: 0 });

@@ -107,6 +107,8 @@ export interface SelfWakerOptions {
   pulseMs: number;
 }
 
+/** This often they listen for somebody speaking to them, where a world says what they hear. Asking the brain about everything else has the pulse. */
+const EARS_MS = 4000;
 const WAIT_MS = 5 * 60_000;
 /** A turn still running after this is left to finish by itself; the wake is written off as "lost", not failed. */
 const MAX_TURN_MS = 30 * 60_000;
@@ -194,12 +196,17 @@ export class SelfWaker {
     s.owner = this;
     s.timer = setInterval(() => void this.pulse(), this.o.pulseMs);
     this.outside = AsyncLocalStorage.snapshot();
+    if (this.ears) clearInterval(this.ears);
+    this.ears = null;
+    if (this.o.world && this.o.pulseMs > EARS_MS) { this.ears = setInterval(() => { for (const a of this.o.agents()) void this.listen(a); }, EARS_MS); this.ears.unref?.(); }
     s.timer.unref?.();
     this.o.eyes?.open();
     this.o.log.info(fields({ op: "self_wake", outcome: "armed", pulseSeconds: this.o.pulseMs / 1000, agents: this.o.agents().filter(this.o.isOn).join(",") }));
   }
   disarm(): void {
     this.stopped = true;
+    if (this.ears) clearInterval(this.ears);
+    this.ears = null;
     const s = shared();
     if (s.owner !== this) return;
     if (s.timer) clearInterval(s.timer);
@@ -285,6 +292,26 @@ export class SelfWaker {
     return p;
   }
   private claiming: Promise<unknown> = Promise.resolve();
+  private ears: NodeJS.Timeout | null = null;
+  /** What each has heard lately, and when to listen again where nobody says what is heard. */
+  private readonly hears = new Map<string, { ids: string[]; next: number; busy?: boolean }>();
+  /** Has somebody just spoken to them? Then their brain is asked now, not at the next pulse. It decides as always. Never throws. */
+  async listen(agentId: string): Promise<void> {
+    if (shared().owner !== this) { if (this.ears) clearInterval(this.ears); this.ears = null; return; }
+    let h = this.hears.get(agentId);
+    if (!h) this.hears.set(agentId, (h = { ids: [], next: 0 }));
+    if (h.busy || Date.now() < h.next || !this.o.world?.has(agentId) || !this.o.isOn(agentId) || this.isBusy(agentId)) return;
+    h.busy = true;
+    try {
+      const j = await this.o.world.asSaid(agentId);
+      if (!j) return;
+      if (!Array.isArray(j["heard"])) { if (!j["senses"]) h.next = Date.now() + 60_000; return; }
+      const ids = j["heard"].filter((x) => x?.id !== undefined && x.toYou !== false).map((x) => String(x.id)), known = new Set(h.ids);
+      if (!ids.some((x) => !known.has(x)) || this.isBusy(agentId)) return; // in a turn they hear it anyway, or right after it
+      h.ids = [...new Set([...h.ids, ...ids])].slice(-50);
+      this.later(agentId, 0);
+    } catch { /* the pulse asks too */ } finally { h.busy = false; }
+  }
   private readonly timers = new Set<NodeJS.Timeout>();
   /** Something this agent started in the world is done by then: ask then, not at the next pulse. */
   later(agentId: string, ms: number): void {
@@ -448,8 +475,8 @@ export class SelfWaker {
     for (const a of them) {
       const s = await this.o.store.status(a);
       if (!s) { lines.push(`${a}: can't be read right now`); continue; }
-      const last = s.recent.at(-1);
-      lines.push(`${a}: ${s.paused ? `stopped (${s.pausedReason})` : "on"}, ${s.last24h} wakes in 24h${s.dailyMax === null ? ", no cap" : ` of ${s.dailyMax}`}${last ? `, last for: ${last.reason} (${last.status})` : ""}${s.contacts?.length ? `, ${s.contacts.length} waiting for them` : ""}${s.together?.length ? `, ${s.together.some((p) => p.state === "here") ? "out with someone" : `${s.together.length} plans`}` : ""}`);
+      const last = s.recent.at(-1), sight = this.o.eyes?.status(a);
+      lines.push(`${a}: ${s.paused ? `stopped (${s.pausedReason})` : "on"}, ${s.last24h} wakes in 24h${s.dailyMax === null ? ", no cap" : ` of ${s.dailyMax}`}${last && /^spoken to by /.test(last.reason) ? " (being spoken to isn't counted)" : ""}${last ? `, last for: ${last.reason} (${last.status})` : ""}${s.contacts?.length ? `, ${s.contacts.length} waiting for them` : ""}${s.together?.length ? `, ${s.together.some((p) => p.state === "here") ? "out with someone" : `${s.together.length} plans`}` : ""}${sight ? `, ${sight}` : ""}`);
     }
     return lines.join("\n");
   }
