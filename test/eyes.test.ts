@@ -412,6 +412,19 @@ describe("what a small model says, as they would have seen it", () => {
   it("a world that doesn't know who is there changes nothing about people", () => {
     expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
   });
+  it("a trade is somebody too, and somebody they know isn't one because of what lies there", () => {
+    const none = { who: [], names: ["Mila"], strangers: 0, people: [] }, mila = { who: ["Mila"], names: ["Mila"], strangers: 0, people: [{ name: "Mila", x: 0.5, y: 0.5 }] };
+    for (const t of ["A baker stands there.", "The driver sits at the front of the bus.", "Two musicians play."]) expect(plain(`${t} A lamp is on.`, none), t).toBe("A lamp is on.");
+    expect(plain("The baker is busy with the bread. A lamp is on.", mila)).toBe("A lamp is on. Mila is there.");
+    expect(plain("Mila, the baker, is busy with the bread.", mila)).toBe("Mila, the baker, is busy with the bread.");
+    expect(plain("A driver sits at the front.", { ...none, strangers: 1, people: [{ x: 0.5, y: 0.5 }] })).toBe("A driver sits at the front.");
+  });
+  it("words about people that are nobody there stay", () => {
+    const none = { who: [], names: ["Mila"], strangers: 0, people: [] };
+    for (const t of ["A brick building with a sign that says Visitors Center.", "The Visitors Center has a red roof.", "There are no people on the street.", "The street is empty of people.", "A poster is greeting visitors by the door.", "A sign reads \"Visitors welcome\".", "There is a men's room.", "A guard rail runs along the road.", "Someone's bike leans on the wall."]) expect(plain(t, none), t).toBe(t);
+    for (const t of ["A man stands beside a poster of a dog.", "People stand in front of a painting.", "A girl waits by a sign for the bakery.", "Visitors stop at the door."]) expect(plain(t, none), t).toBe("");
+    expect(things([{ what: "Visitors Center sign", x: 0.2, y: 0.5 }, { what: "a baker", x: 0.6, y: 0.5 }], none).map((x) => x.what)).toEqual(["Visitors Center sign"]);
+  });
   it("the list has nobody who isn't there, and nobody twice", () => {
     expect(things(["Mila", "character Mila", "person", "blue robot", "a customer", "two kids", "Gano", "Gion's Studio", "pixelated tree"].map((what) => ({ what })), s).map((x) => x.what)).toEqual(["Mila", "Gion's Studio", "tree"]);
   });

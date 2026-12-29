@@ -12,7 +12,7 @@
 // --out keeps the pictures and answers.json, on this computer only. Needs nothing but Node 22.18 or newer.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { PROMPT, plain, things } from "../src/glance-words.ts";
+import { PROMPT, nameless, plain, things } from "../src/glance-words.ts";
 
 const flag = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const URL_ = flag("url"), AGENTS = (flag("agents") ?? "").split(",").filter(Boolean), GLANCE = flag("glance-url"), MODEL = flag("model"), KEY_ENV = flag("key-env");
@@ -33,10 +33,9 @@ const ask = async (agent, o) => {
 };
 const still = async (agent) => { for (let i = 0; i < 45; i++) { await sleep(1000); const w = await ask(agent, { op: "where" }); if (!w.moving) return w; } return {}; };
 const T = { pictures: 0, none: 0, asked: 0, failed: 0, unreadable: 0, cost: 0, ms: [], alone: 0, invented: 0, company: 0, missed: 0, known: 0, named: 0, wrong: 0, empty: 0 }, answers = [];
-const SOMEBODY = /\b(?:person|people|man|men|woman|women|boys?|girls?|someone|somebody|characters?|figures?|pedestrians?|crowd|customers?|workers?|visitors?|guests?|child|children|kids?)\b/i;
 const PICTURED = /\b(?:tv|television|screen|poster|painting|picture|photo|mural|statue|mannequin|billboard|sign)s?\b/i;
 /** The model's own words before anything is put right: is there somebody in them, who isn't only in a picture on a wall? */
-const somebody = (a, names) => [...String(a.see ?? "").split(/(?<=[.!?])\s+/), ...(a.things ?? []).map((t) => String(t?.what ?? ""))].some((t) => !PICTURED.test(t) && (SOMEBODY.test(t) || names.some((n) => t.includes(n))));
+const somebody = (a, names) => [...String(a.see ?? "").split(/(?<=[.!?])\s+/), ...(a.things ?? []).map((t) => String(t?.what ?? ""))].some((t) => !PICTURED.test(t) && (nameless(t) > 0 || names.some((n) => t.includes(n))));
 let stopped = "";
 
 async function glance(frames, s, stop) {

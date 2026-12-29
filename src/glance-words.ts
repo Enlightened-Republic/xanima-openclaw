@@ -24,22 +24,36 @@ const OUTSIDE = /\b(?:video[- ]?game|digital|game|cartoon|retro|animated)[- ,\w]
 const ME = /\b(?:I|me|mine|myself)\b/;
 const COUNT: Record<string, number> = { both: 2, two: 2, couple: 2, pair: 2, three: 3, several: 3, group: 3, crowd: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 /** How many people without a name these words need at the least: "a man" one, "people" two, "three women in coats" three. */
-const nameless = (text: string): number => {
-  let most = 0;
+export const nameless = (said: string): number => {
+  const text = unpeopled(said); let most = 0;
   for (const m of text.matchAll(new RegExp(PERSON.source, "gi"))) {
     const before = text.slice(0, m.index).toLowerCase().match(/[a-z]+|\d+/g)?.slice(-4) ?? [], n = Math.max(0, ...before.map((x) => COUNT[x] ?? (/^\d+$/.test(x) ? Number(x) : 0)));
     most = Math.max(most, n || (/^crowd$/i.test(m[0]) ? 3 : /^(?:people|men|women|children|persons)$|(?:[^s]s)$/i.test(m[0]) ? 2 : 1));
   }
   return most;
 };
-const PERSON = /\b(?:person|people|persons|man|men|woman|women|boy|boys|girl|girls|someone|somebody|characters?|figures?|pedestrians?|crowd|robots?|customers?|employees?|workers?|visitors?|shopkeepers?|guests?|child|children|kids?)\b/i;
+/** What somebody does is somebody too: "the baker", never the bakery. */
+const WORK = "bakers?|drivers?|cooks|(?<=\\b(?:a|an|the|one|two|three) )cook|chefs?|waiters?|waitress(?:es)?|baristas?|bartenders?|cashiers?|clerks?|receptionists?|vendors?|sellers?|salesm[ae]n|florists?|butchers?|barbers?|hairdressers?|tailors?|librarians?|teachers?|students?|nurses?|doctors?|farmers?|gardeners?|fisherm[ae]n|mechanics?|janitors?|guards?|police officers?|officers?|firefighters?|musicians?|singers?|dancers?|drummers?|guitarists?|painters?|artists?|performers?|passengers?|shoppers?|travell?ers?|tourists?|residents?|neighbou?rs?|friends?|strangers?|passers-?by|lady|ladies|gentlem[ae]n|guys?";
+const PEOPLE = `person|people|persons|man|men|woman|women|boy|boys|girl|girls|someone|somebody|characters?|figures?|pedestrians?|crowd|robots?|customers?|employees?|workers?|visitors?|shopkeepers?|guests?|child|children|kids?|${WORK}`;
+const TRADE = new RegExp(`\\b(?:${WORK})\\b(?!['\u2019]s\\b)`, "gi");
+const PERSON = new RegExp(`\\b(?:${PEOPLE})\\b(?!['\u2019]s\\b)`, "i");
+/** Words about people that are nobody there: written on something, in a name for a place, in a picture, or said to be missing. */
+const NOBODY = [
+  /(?<!\w)(["\u201c]).*?["\u201d](?!\w)|(?<!\w)['\u2018][^'\u2018\u2019]*['\u2019](?!\w)/g,
+  new RegExp(String.raw`\b(?:${PEOPLE})(?:['\u2019]s?)?\s+(?:cent(?:er|re)|entrance|parking|area|lounge|room|desk|counter|office|information|info|seating|station|studio|house|school|hospital|museum|gallery|hall|street|road|avenue|lane|crossing|rail|railing|hat|uniform|outfit|clothes|clothing)s?\b`, "gi"),
+  new RegExp(String.raw`\b(?:no(?: other| one or)?|without(?: any)?|not any|n['\u2019]t any|empty of|free of|devoid of)\s+(?:[\w-]+\s+){0,2}?(?:${PEOPLE})\b`, "gi"),
+  new RegExp(String.raw`(?<=\b(?:posters?|paintings?|pictures?|photos?|murals?|billboards?|signs?|banners?|drawings?|statues?|sculptures?)\b[^.,;]{0,30}\b(?:of|with|showing|shows?|depicting|depicts?|featuring|features?|greeting|greets?|welcoming|welcomes?|inviting|invites?|telling|tells?|warning|warns?|for)\s(?:[\w-]+\s){0,4}?)(?:${PEOPLE})\b`, "gi"),
+];
+const unpeopled = (text: string): string => NOBODY.reduce((t, x) => t.replace(x, " "), text);
 /** "Gion's Studio" and 'TRIPP' on a sign are no people. */
 export const says = (n: string) => new RegExp(`(?<!['"\u2018\u201c\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!['\u2019]s\\b|\\w)`);
 /** Small models read a name above a head well, and add people who aren't there. So, when the world knows who lives there: somebody counts by name, and only if they can be in view. Somebody without a name counts when that many strangers can be, or, where no names are written over heads, people they know. */
 const met = (text: string, { who = [], names = [], strangers }: Company): { here: string[]; wrong: boolean } => {
   const all = [...new Set([...who, ...names])].filter((n) => says(n).test(text)), here = all.filter((n) => who.includes(n));
-  let rest = text; for (const n of here) rest = rest.replace(new RegExp(String.raw`(?:\b(?:character|person|man|woman|figure|robot)s?,?\s+)?(?:\b(?:named|called|labell?ed)\s+)?` + says(n).source, "g"), "");
-  return { here, wrong: all.length > here.length || nameless(rest) > (strangers === undefined ? 0 : strangers + who.length - here.length) };
+  let rest = text; for (const n of here) rest = rest.replace(new RegExp(String.raw`(?:\b(?:character|person|man|woman|figure|robot)s?,?\s+)?(?:\b(?:named|called|labell?ed)\s+)?` + says(n).source + `(?:,?\\s+(?:an?|the)\\s+(?:${WORK})\\b)?`, "g"), "");
+  // A trade is more than was asked for: somebody they know isn't "the baker" because of what is on the table.
+  const trades = [...unpeopled(rest).matchAll(TRADE)].length;
+  return { here, wrong: all.length > here.length || trades > (strangers ?? 0) || nameless(rest) > (strangers === undefined ? 0 : strangers + who.length - here.length) };
 };
 const ONE = /\b(?:(?:an?|the|one)\s+(?:(?!(?:an?|the|one|and|or|is|are|has|who|that|where|to|of|with|by|in|on|at|near|from|behind|beside)\b)[\w-]+,?\s+){0,4}(?:person|man|woman|boy|girl|character|figure|pedestrian|robot|customer|employee|worker|visitor|shopkeeper|guest|child|kid)|someone|somebody)\b/gi;
 /** To them these are people, not characters. */
