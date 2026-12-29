@@ -425,6 +425,32 @@ describe("what a small model says, as they would have seen it", () => {
     for (const t of ["A man stands beside a poster of a dog.", "People stand in front of a painting.", "A girl waits by a sign for the bakery.", "Visitors stop at the door."]) expect(plain(t, none), t).toBe("");
     expect(things([{ what: "Visitors Center sign", x: 0.2, y: 0.5 }, { what: "a baker", x: 0.6, y: 0.5 }], none).map((x) => x.what)).toEqual(["Visitors Center sign"]);
   });
+
+  it("who is at a desk is somebody they know, or someone, and what is said about looks stays out", () => {
+    const fern = { who: ["Fern"], names: ["Fern", "Mila"], strangers: 0 }, two = { who: ["Fern", "Mila"], names: ["Fern", "Mila"], strangers: 0 }, none = { who: [], names: ["Fern"], strangers: 0 }, new2 = { who: [], names: [], strangers: 2 };
+    const all = (c: typeof fern, l: Array<[string, string]>) => { for (const [said, told] of l) expect(plain(said, c), said).toBe(told); };
+    all(two, [
+      ["A receptionist sits behind the visitors center desk. Posters hang on the wall.", "Someone sits behind the visitors center desk. Posters hang on the wall."],
+      ["The visitor center stands ahead, with a receptionist working behind the central desk.", "The visitor center stands ahead, with someone working behind the central desk."],
+      ["The Visitors Center welcomes guests, where a receptionist sits behind the service desk.", "The Visitors Center welcomes guests, where someone sits behind the service desk."],
+    ]);
+    all(fern, [
+      ["The Visitors Center welcomes guests, where a receptionist sits behind the service desk.", "The Visitors Center welcomes guests, where Fern sits behind the service desk."],
+      ["The receptionist is behind the counter.", "Fern is behind the counter."],
+      ["The receptionist hands out a map. A lamp is on.", "A lamp is on."], ["A driver sits at the front of the bus.", ""], // a guess, and a figure that is part of the bus
+      ["A man with a brown hat stands in front, appearing to be a shopkeeper. A sign above his head reads COME BACK SOON.", "Fern with a brown hat stands in front. A sign above their head reads COME BACK SOON."],
+      ["A figure, appearing to be a man, stands by the door.", "Fern stands by the door."],
+      ["A man with a mustache stands still. He is looking directly forward.", "Fern with a mustache stands still. They are looking directly forward."],
+      ["Fern sits on a bench with her bag beside her.", "Fern sits on a bench with their bag beside them."],
+      ["Fern waves. She isn't alone and holds a cup.", "Fern waves. They aren't alone and hold a cup."],
+      ["Fern stands by a sign that says \"His and Hers\".", "Fern stands by a sign that says \"His and Hers\"."],
+      ["A man and a woman stand by the door.", ""], // only one can be there
+    ]);
+    all(none, [["A man sits here. He holds a cup. A lamp is on.", "A lamp is on."], ["He holds a cup.", ""], ["A receptionist sits at the desk.", ""]]);
+    all(new2, [["A man and a woman stand by the door. She's laughing.", "A man and a woman stand by the door. They are laughing."], ["A man waits while he reads his book.", "A man waits while they read their book."], ["He always passes a bus and his dog follows him.", "They always pass a bus and their dog follows them."]]);
+    const desk = [{ what: "receptionist", x: 0.5, y: 0.5 }, { what: "reception desk", x: 0.1, y: 0.1 }], what = (c: typeof fern) => things(desk, c).map((x) => x.what);
+    expect(what(fern)).toEqual(["Fern", "reception desk"]); expect(what(two)).toEqual(["Someone", "reception desk"]); expect(what(none)).toEqual(["reception desk"]);
+  });
   it("the list has nobody who isn't there, and nobody twice", () => {
     expect(things(["Mila", "character Mila", "person", "blue robot", "a customer", "two kids", "Gano", "Gion's Studio", "pixelated tree"].map((what) => ({ what })), s).map((x) => x.what)).toEqual(["Mila", "Gion's Studio", "tree"]);
   });
