@@ -8,7 +8,6 @@
 //        [--model-url https://.../v1 --model <name> [--model-key-env XANIMA_TRY_MODEL_KEY] [--max-calls 60] [--max-tokens 1000000]]
 //        [--eyes [--glance-model <name that sees pictures>] [--max-glances 40]] [--max-cost 0.25 --price 0.25,1.00]
 //        [--life "It's your first day here. You'd like to see what is outside."]      a line about them, so that they have a reason to go out
-//        [--knows known.json]      what they know from the first day, as brain_wake know takes it: [{ kind, name, note, how, when }]
 //
 // Without --model it costs nothing: a pretend model goes through what the world says they can do, one thing after
 // another. That shows whether everything fits together, not what somebody would make of the place. With --model a real
@@ -26,7 +25,7 @@
 // browser, so it can't look up what the world is made of. What the world says, and what the agent thinks of it, is
 // not printed unless --show is given.
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -42,7 +41,6 @@ if (!(MAX_COST > 0) || (MAX_COST < Infinity && !(PRICE_IN > 0 && PRICE_OUT > 0))
 const money = { spent: 0, open: 0 }, dollars = (i, o) => (i * PRICE_IN + o * PRICE_OUT) / 1e6, fits = (most) => money.spent + money.open + most <= MAX_COST;
 const OPENCLAW = resolve(flag("--openclaw", join(REPO, "node_modules", "openclaw", "openclaw.mjs")));
 if (!URL_ || !/^[a-z0-9][a-z0-9-]*$/.test(AGENT ?? "") || (MODEL && !MODEL_URL) || (MODEL_URL && !MODEL && !GLANCE) || !(MINUTES > 0) || !(MAX_CALLS > 0) || !(MAX_IN > 0) || (GLANCE && !MODEL_URL) || !(MAX_GLANCES > 0)) { console.error("Usage: see the top of lab/try-living.mjs"); process.exit(2); }
-const KNOWS = has("--knows") ? JSON.parse(readFileSync(flag("--knows"), "utf8")) : [];
 for (const f of [OPENCLAW, join(REPO, "dist", "index.js")]) if (!existsSync(f)) { console.error(`${f} is missing. Run npm ci && npm run build first.`); process.exit(2); }
 // Node's own fetch only takes the computer's way out to the internet when it is told to at the start.
 if (MODEL_URL && (process.env.HTTPS_PROXY || process.env.https_proxy) && process.env.NODE_USE_ENV_PROXY !== "1") {
@@ -92,11 +90,6 @@ function pretend(messages) {
   const list = /Here you can: (.+)\./.exec(messages.filter((m) => m.role === "user").map(words).findLast((t) => t.includes("Here you can: ")) ?? "")?.[1]?.split("; ") ?? [];
   if (messages.at(-1)?.role === "tool") return "There.";
   if (/ says to you: "/.test(words(messages.findLast((m) => m.role === "user" && !words(m).startsWith("OpenClaw runtime context")) ?? {}))) return '"Hello! I just got here."';
-  // What it has just read about a tool of its own it does once, one act after the other.
-  for (const [, how] of messages.filter((m) => m.role === "user").map(words).join("\n").matchAll(/ is yours to use\..*How you use it: (.+)\./g)) {
-    const next = how.split(", then ").find((x) => !done.has(x));
-    if (next) { done.set(next, 1); return `All right.\nDO: ${next}`; }
-  }
   list.unshift(...ALSO);
   const pick = list.sort((a, b) => (done.get(a) ?? 0) - (done.get(b) ?? 0))[0];
   if (!pick) return "I'll let it pass.";
@@ -191,12 +184,6 @@ writeFileSync(join(state, "openclaw.json"), JSON.stringify({
     innerLife: { needRates: { social: 3600, fun: 3600, inspiration: 3600, autonomy: 3600, competence: 3600, relatedness: 3600 }, selfWake: { enabled: true, unlimited: [AGENT], together: false, pulseSeconds: 2, restMinutes: 0.2, sameWantHours: 0.01, quietMinutes: 0, world: { url: at(door) }, ...(EYES ? { eyes: { glance: { url: at(sight, "/v1/chat/completions"), model: "sight" }, everySeconds: 3 } } : {}) } },
   } } } },
 }, null, 2));
-// In a process of its own, so that nothing here holds the brain open.
-if (KNOWS.length) {
-  const teach = 'const c = await import("xanima-core"); console.log(c.learn(process.argv[1], { innerLife: { selfWake: { enabled: true } } }, JSON.parse(process.argv[2])));';
-  const r = spawnSync(process.execPath, ["--input-type=module", "-e", teach, AGENT, JSON.stringify(KNOWS)], { cwd: REPO, env, encoding: "utf8" });
-  if (Number(r.stdout) !== KNOWS.length) { console.error(`--knows: ${r.stdout.trim() || "nothing"} of ${KNOWS.length} made sense. ${r.stderr.slice(-500)}`); process.exit(2); }
-}
 let g = null, wakes = [];
 const stop = () => { if (g && g.exitCode === null && !g.signalCode) g.kill("SIGKILL"); };
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { stop(); rmSync(root, { recursive: true, force: true }); process.exit(1); });
