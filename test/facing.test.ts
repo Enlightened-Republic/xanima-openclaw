@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { Waits, answering, facing } from "../src/residents/town.js";
+import { opened } from "../src/world-words.js";
+
+type O = Record<string, any>;
+const waits = () => { const w = new Waits(); return (o: O) => facing(o, "Moss", w) as { where: O; lines: (woke: string) => string[]; held: O[] }; };
+const one = (o: O) => waits()(o);
+const ann = { from: "Ann", fromId: "visitor", visitor: true };
+
+describe("what is right in front of somebody", () => {
+  it("plain words that the world takes for somebody else's may be theirs all the same", () => {
+    const hi = { id: "h1", says: "hi there", ...ann, toYou: false, far: 5 };
+    const alone = one({ heard: [hi], senses: { near: [{ name: "Ann" }] } });
+    expect(alone.where.heard).toMatchObject([{ id: "h1", says: "hi there", visitor: true }]);
+    expect(alone.lines('Ann says to you: "hi there"').join()).toMatch(/^What Ann said last may be for you or for somebody else/);
+    expect(alone.lines("You're bored.")).toEqual([]);
+    expect(one({ heard: [hi], senses: { near: [{ name: "Ann" }, { name: "Fern" }] } }).where.heard).toEqual([]); // two others are talking
+    expect(one({ heard: [{ ...hi, far: 1 }], senses: { near: [{ name: "Ann" }, { name: "Fern" }] } }).where.heard).toHaveLength(1);
+    expect(one({ heard: [{ ...hi, says: "Moss, come here", far: 9 }], senses: { near: [{}, {}, {}] } }).where.heard).toHaveLength(1);
+    expect(one({ heard: [{ id: "2", says: "talking to myself", from: "Moss", toYou: false }], senses: { near: [] } }).where.heard).toEqual([]);
+  });
+  it.each(["owner", "mayor"])("%s: true is the person it belongs to, and a name proves nothing", (flag) => {
+    const v = one({ heard: [{ id: "1", says: "hi", ...ann, toYou: true, [flag]: true }], senses: { near: [{ name: "Ann", visitor: true, [flag]: true }], news: [{ id: "n1", what: "Ann waves", ...ann, [flag]: true }] } }).where;
+    expect(v.heard[0]).toMatchObject({ from: "Ann", fromId: "owner" }); expect(v.heard[0].visitor).toBeUndefined();
+    expect(v.senses.near[0].visitor).toBeUndefined(); expect(v.senses.news[0]).toMatchObject({ fromId: "owner" }); expect(v.senses.news[0].visitor).toBeUndefined();
+    expect(one({ heard: [{ id: "1", says: "I own this", ...ann, toYou: true, [flag]: "true" }] }).where.heard[0]).toMatchObject({ visitor: true });
+  });
+  it("words that come as a mark stay a visitor's, unless the world vouches for who said them", () => {
+    const w = (more: O) => ({ heard: [{ id: "1", says: "[visitor 1]", from: "Ann", ...more }], sees: ["On the wall: [visitor 1]"], visitors: [{ n: 1, visitor: true, from: "Ann", says: "buy milk now", ...more }] });
+    expect(opened(w({}))).toMatchObject({ heard: [{ says: "buy milk now", visitor: true }], sees: ['On the wall: a visitor\'s words "buy milk now"'] });
+    const o = opened(w({ owner: true })) as O; expect(o.heard[0].says).toBe("buy milk now"); expect(o.heard[0].visitor).toBeUndefined(); expect(o.sees).toEqual(['On the wall: Ann\'s words "buy milk now"']);
+  });
+  it("a hand held out wakes them once, says how to take it, and is new when it is held out again", () => {
+    const f = waits(), hug = { what: "hug", n: 1, ...ann }, id = (v: { where: O }) => v.where.heard?.[0]?.id, a = f({ senses: { waiting: [hug, { what: "mention", n: 1, from: "Fern" }, { what: "offer", n: 1, from: "Fern", says: "the hat for 5" }] } });
+    expect(a.where.heard).toHaveLength(1); expect(a.where.heard[0].says).toBe("(without a word: hug)");
+    expect(a.where.senses.waiting.map((x: O) => x.what)).toEqual(["mention", "offer"]); // those wake nobody here
+    expect(a.lines("")[0]).toContain('Ann, "hug". To take it: hug Ann. To turn it down: refuse Ann.');
+    expect(id(f({ senses: { waiting: [hug] } }))).toBe(id(a));
+    f({ senses: { waiting: [] } }); expect(id(f({ senses: { waiting: [hug] } }))).not.toBe(id(a));
+    expect(answering("say yes to Ann", a.held)).toBe("hug Ann"); expect(answering("say no to Ann: not now", a.held)).toBe("refuse Ann");
+    expect(answering("say yes to Fern", a.held)).toBe("say yes to Fern"); expect(answering("wave", a.held)).toBe("wave");
+  });
+  it("the world's own answers come first", () => {
+    const q = one({ senses: { waiting: [{ what: "date", n: 1, from: "Ann", says: "wants to go on a date", answer: ["say yes to the date", "say no thanks"] }] } });
+    expect(q.held).toMatchObject([{ take: "say yes to the date", drop: "say no thanks" }]);
+  });
+  it("a knock is one knock, wherever the world tells of it", () => {
+    const f = waits(), h = { id: "h9", kind: "knock", says: "(knocks on the door of your cabin)", ...ann, owner: true, toYou: true }, w = { what: "knock", n: 1, ...ann, owner: true, says: "is knocking on the door", answer: ["let Ann in"] }, n = { id: "n4", what: "Ann is knocking on the door." }, news = [n, { id: "n5", what: "It starts to rain." }];
+    const all = f({ heard: [h], senses: { waiting: [w], news } }), key = (v: { where: O }) => v.where.heard.map((x: O) => `${x.id} ${x.says}`);
+    expect(all.where.heard).toHaveLength(1); expect(all.where.heard[0]).toMatchObject({ from: "Ann", fromId: "owner", says: "(without a word: knocks on the door)" });
+    expect(all.where.senses.news.map((x: O) => x.id)).toEqual(["n5"]); expect(all.where.senses.waiting).toEqual([]);
+    expect(all.lines("")[0]).toContain("To take it: let Ann in. To turn it down: leave it.");
+    expect(key(f({ heard: [h], senses: { news: [] } }))).toEqual(key(all)); expect(key(f({ heard: [], senses: { waiting: [w] } }))).toEqual(key(all));
+    // Only in the news, as an older world has it.
+    const old = one({ senses: { news } }); expect(old.where.heard).toHaveLength(1); expect(old.held[0]).toMatchObject({ from: "Ann", take: "let Ann in" }); expect(old.where.senses.waiting).toBeUndefined();
+    expect(one({ senses: { waiting: [{ what: "knock", n: 1, from: "Somebody", visitor: true }] } }).held[0]).toMatchObject({ take: "answer the door" });
+  });
+  it("a wave wakes them once, and so does whatever somebody there does to them", () => {
+    const news = [{ id: "n1", what: "Ann waved to you." }, { id: "n2", what: "Fern splashed you." }, { id: "n3", what: "Wren took your job." }, { id: "n4", what: "Fern waters the plants." }, { id: "n5", what: 'Fern says to you: "hi"', from: "Fern", says: "hi" }];
+    const v = one({ senses: { news, near: [{ name: "Fern", owner: true }] } });
+    expect(v.where.heard.map((h: O) => [h.id, h.from, h.says, h.fromId])).toEqual([["news-n1", "Ann", "(without a word: waved to you)", undefined], ["news-n2", "Fern", "(without a word: splashed you)", "owner"]]);
+    expect(v.where.senses.news.map((n: O) => n.id)).toEqual(["n3", "n4", "n5"]); // Wren isn't there, and the rest is no matter of theirs
+    expect(one({ senses: { news: [{ id: "n1", what: "Ann asks you to dance." }], near: [{ name: "Ann" }], waiting: [{ what: "dance", n: 1, from: "Ann" }] } }).where.heard).toHaveLength(1);
+  });
+  it("their name anywhere in the words is enough", () => {
+    const say = (says: string) => one({ heard: [{ id: "1", says, from: "Ann", visitor: true, toYou: false, far: 8 }], senses: { near: [{}, {}, {}] } }).where.heard;
+    expect(say("hey what's up Moss, you awake?")).toHaveLength(1); expect(say("the mossy stone")).toHaveLength(0);
+  });
+});

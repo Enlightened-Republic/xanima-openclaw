@@ -29,13 +29,14 @@ import { FeedNews, type OwnPost } from "./feed-news.js";
 import { KeptFiles, changes } from "./kept.js";
 import { registerTalks, type Talked } from "./talks.js";
 import { registerLeftOff, type LeftOffStore } from "./left-off.js";
-import { SELF_WAKE_SESSION, isHeartbeatSessionKey } from "./system-noise.js";
+import { SELF_WAKE_SESSION, isHeartbeatSessionKey, isSelfWakeSessionKey } from "./system-noise.js";
 import { brainToolResult } from "./tool-result.js";
 import { registerSaidDo } from "./said-do.js";
 import { registerOldScenes } from "./old-scenes.js";
 import { onToolUsed } from "./tools-in-hand.js";
 import { outsideWords } from "./outside-words.js";
 import { othersSpeak, type Heard } from "./world-words.js";
+import { Waits, facing } from "./residents/town.js";
 import { DO_TOOL, DO_TOOL_DEF, World, hostRun, saidAloud, splitAct, type Act, type ActResult, type HabitStore, type IntentStore, type MoveStore, type Say } from "./world.js";
 
 export const selfWakeSessionKey = (agentId: string, session?: string): string => `agent:${agentId}:${session ? `xanima-${session}` : SELF_WAKE_SESSION}`;
@@ -144,6 +145,11 @@ const SIGNED_OUT_REST_MAX_MS = 2 * 60 * 60_000;
 /** Agents that one pulse may wake because someone reached out or is with them. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
 /** A turn that never reported its end stops counting as running after this. */
+/** The most they do in one turn of their own while they stay with it. */
+const STINT = 24, STINT_MS = 15 * 60_000;
+/** "wait": they stay where they are, for somebody or something. */
+const WAITS = /^(?:just )?(?:wait|stay)(?: here| with [^,;:]{1,40})?(?: (?:for|until|to see) [^;:]{1,80}| a (?:bit|while|moment|minute))?[.!]?$/i;
+const STILL = (ms?: number): string => `It's still going on${ms ? `, for about ${Math.ceil(ms / 1000)} seconds more` : ""}. Use ${DO_TOOL} with nothing in it to stay with it. It goes on by itself too.`;
 const TURN_STALE_MS = 10 * 60_000;
 /** A first turn after this much quiet counts as "back" for notes like "wake me when Rowan's back". */
 const BACK_AFTER_MS = 60 * 60_000;
@@ -303,12 +309,13 @@ export class SelfWaker {
     if (h.busy || Date.now() < h.next || !this.o.world?.has(agentId) || !this.o.isOn(agentId) || this.isBusy(agentId)) return;
     h.busy = true;
     try {
-      const j = await this.o.world.asSaid(agentId);
+      const j = await this.o.world.hears(agentId);
       if (!j) return;
-      if (!Array.isArray(j["heard"])) { if (!j["senses"]) h.next = Date.now() + 60_000; return; }
-      const ids = j["heard"].filter((x) => x?.id !== undefined && x.toYou !== false).map((x) => String(x.id)), known = new Set(h.ids);
-      if (!ids.some((x) => !known.has(x)) || this.isBusy(agentId)) return; // in a turn they hear it anyway, or right after it
-      h.ids = [...new Set([...h.ids, ...ids])].slice(-50);
+      if (!j.heard) { h.next = Date.now() + 60_000; return; }
+      const ids = j.heard, known = new Set(h.ids);
+      if (this.isBusy(agentId)) return; // in a turn they hear it anyway, or right after it
+      h.ids = ids;
+      if (!ids.some((x) => !known.has(x))) return;
       this.later(agentId, 0);
     } catch { /* the pulse asks too */ } finally { h.busy = false; }
   }
@@ -340,6 +347,7 @@ export class SelfWaker {
     this.o.log.info(fields({ agentId, op: "self_wake", outcome: "woke", for: wake.reason, kind: wake.kind, urge: round(wake.urge), line: round(wake.line) }));
     const chats = wake.chats ?? [];
     this.lastWoke.set(agentId, ++this.wokeCount);
+    if (this.o.world?.has(agentId)) this.o.world.thinks(agentId, selfWakeSessionKey(agentId, wake.session));
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
     // A turn that was cut off may never say that it ended.
     const session = selfWakeSessionKey(agentId, wake.session), world = this.o.world?.has(agentId) ? this.o.world : undefined;
@@ -411,19 +419,34 @@ export class SelfWaker {
   /** before_prompt_build: a turn of any kind is starting. */
   turnStarted(agentId: string, sessionKey: string | undefined): void {
     shared().inTurn.set(turnKey(agentId, sessionKey), Date.now());
-    void this.o.world?.turnOver(agentId, sessionKey, false); // an earlier one here that never said it ended
+    const world = this.o.world;
+    if (!world) return;
+    // An earlier one here that never said it ended. One that only thinks is this one, seen from the moment it was woken.
+    if (!world.onlyThinks(agentId, sessionKey)) void world.turnOver(agentId, sessionKey, false);
+    if (this.o.isOn(agentId)) world.thinks(agentId, sessionKey ?? "");
   }
 
   /** `brain_do`: the same in any turn of theirs. */
-  async doTool(agentId: string, sessionKey: string | undefined, callId: string, p: { do?: unknown; because?: unknown; move?: unknown } | undefined): Promise<{ text: string; isError?: boolean; heard?: Heard }> {
+  async doTool(agentId: string, sessionKey: string | undefined, callId: string, p: { do?: unknown; because?: unknown; move?: unknown } | undefined, signal?: AbortSignal): Promise<{ text: string; isError?: boolean; heard?: Heard }> {
     const world = this.o.world;
     if (!world?.has(agentId)) return { text: "There is no world to do that in (innerLife.selfWake.world).", isError: true };
     if (!this.o.isOn(agentId)) return { text: "You have no body in this world.", isError: true };
     const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined), what = str(p?.do), because = str(p?.because);
     const act: Act | null = p?.move && typeof p.move === "object" ? { move: p.move as core.MoveInput, ...(because ? { because } : {}) } : what ? { what, ...(because ? { because } : {}) } : null;
+    // In a turn of their own they stay with what they do. In a chat somebody waits for the answer, and a heartbeat has other things to see to.
+    const stays = world.present(agentId) && isSelfWakeSessionKey(sessionKey) && this.staysOn(sessionKey!), known = new Set(stays ? (await world.hears(agentId))?.heard ?? [] : []);
+    const idles = stays && !!act && "what" in act && WAITS.test(act.what ?? "");
+    if (stays && (idles || !act)) {
+      const s = idles || (await world.busy(agentId)) ? await world.stay(agentId, known, { idle: idles, ...(signal ? { signal } : {}) }) : null;
+      return this.around(agentId, sessionKey, s?.how === "still" ? STILL(s.ms) : s?.how === "over" ? (idles ? "Nobody turned to you meanwhile." : "It's over.") : "");
+    }
     const wait = act ? await world.meanwhile(agentId, act) : null;
     if (wait) return { text: wait, heard: { text: wait, others: othersSpeak(wait) } };
     const r = act ? await world.act(agentId, act, `${sessionKey ?? ""}:${callId}`, sessionKey ?? "") : null;
+    if (stays && r?.ok) {
+      const s = await world.stay(agentId, known, signal ? { signal } : {});
+      return this.around(agentId, sessionKey, `${s.how === "over" ? "" : "You're at it: "}${full(r.did || what)}${r.note && !/ follows by itself /.test(r.note) ? ` ${r.note}` : ""}${s.how === "still" ? ` ${STILL(s.ms)}` : ""}`, r.others);
+    }
     const busy = r?.ok ? await world.busy(agentId) : null;
     const { text: scene, heard: around } = await world.read(agentId, "", sessionKey);
     await world.told(agentId);
@@ -433,6 +456,22 @@ export class SelfWaker {
     // Said as plain done, they would take themselves to be there already, find they aren't, and set off again and again.
     const did = r?.ok ? (busy ? `You're at it: ${full(r.did || what)} What takes time goes on by itself, also after this turn${busy.ms ? `, for about ${Math.ceil(busy.ms / 1000)} seconds more` : ""}. No need to do it again.` : `Done: ${full(r.did || what)}`) : "";
     return { heard, text: `${r ? (r.ok ? `${did}${r.note ? ` ${r.note}` : ""}` : `That didn't work: ${r.why}`) : ""}${words ? `\n${words}` : ""}\n${scene || "The world does not answer right now."}`.trim(), ...(r && !r.ok ? { isError: true } : {}) };
+  }
+
+  /** What a tool of theirs answers after they stayed with something: what became of it, what was said to them, and where they are now. */
+  private async around(agentId: string, session: string | undefined, first: string, others = false): Promise<{ text: string; heard: Heard }> {
+    const world = this.o.world!, w = await world.where(agentId), words = w?.heard?.length ? ((await Promise.resolve(this.o.store.hear(agentId, w)).catch(() => null)) ?? "") : "";
+    const { text: scene, heard } = await world.read(agentId, "", session);
+    await world.told(agentId);
+    return { heard: { text: [first, words, heard?.text].filter(Boolean).join("\n"), others: others || heard?.others === true || !!words }, text: [first, words, w?.place ? `Where you are: ${full(w.place)}` : "", scene || "The world does not answer right now."].filter(Boolean).join("\n") };
+  }
+  /** One turn can't go on for ever: the conversation has to be kept and slept on now and then. After that they are asked again in a turn of its own. */
+  private readonly stints = new Map<string, { from: number; n: number }>();
+  private staysOn(session: string): boolean {
+    const began = shared().inTurn.get(session) ?? [...shared().inTurn].find(([k]) => k.endsWith(`\n${session}`))?.[1] ?? 0, was = this.stints.get(session), s = was?.from === began ? was : { from: began, n: 0 };
+    s.n++;
+    this.stints.set(session, s);
+    return s.n <= STINT && (!began || Date.now() - began < STINT_MS);
   }
 
   /** The "DO:" line of a turn somebody else started, once that turn is over. */
@@ -587,7 +626,8 @@ export function registerSelfWake(api: HostApi, o: {
   let waker: SelfWaker | null = null;
   const startsOn = (v: unknown, a: string) => core.leftOffOn(inner(v), a) || core.everydayOn(inner(v), a);
   const liveSelf = () => (o.liveInner() as { selfWake?: { contact?: unknown; world?: unknown; eyes?: unknown } } | undefined)?.selfWake;
-  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
+  const waits = new Map<string, Waits>();
+  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, facing: (w, a) => { let s = waits.get(a); if (!s) waits.set(a, (s = new Waits())); return facing(w, o.nameOf?.(a), s); }, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
   const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf, isOn: (a) => startsOn(o.liveInner(), a), posted: o.store.posted });
   const around = async (a: string, mine: boolean, waitMs: number) => {
     const late = <T>(p: Promise<T>): Promise<T | undefined> => { let t: NodeJS.Timeout | undefined; return Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { t = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(t)); };
@@ -640,10 +680,10 @@ export function registerSelfWake(api: HostApi, o: {
   const nowhere = (ctx: { agentId?: string; sessionKey?: string } | undefined) => !!(ctx?.agentId || ctx?.sessionKey) && !world.has(o.resolveAgentId(ctx));
   if (world.on) api.registerTool?.((ctx: { sessionKey?: string } | undefined) => (idle(ctx) || nowhere(ctx) ? null : {
     name: DO_TOOL, ...DO_TOOL_DEF, catalogMode: "direct-only",
-    async execute(callId: string, params: Record<string, unknown> | undefined) {
+    async execute(callId: string, params: Record<string, unknown> | undefined, signal?: AbortSignal) {
       const a = o.resolveAgentId(ctx);
       if (!o.agents().includes(a)) return brainToolResult("No agent is known for this call.", { isError: true });
-      const r = await w.doTool(a, ctx?.sessionKey, callId, params);
+      const r = await w.doTool(a, ctx?.sessionKey, callId, params, signal);
       outsideWords().world(ctx?.sessionKey ?? "", r.heard, DO_TOOL);
       return withNotice(brainToolResult(r.text, { isError: r.isError === true }), ctx?.sessionKey);
     },

@@ -960,6 +960,10 @@
                             "type": "string",
                             "description": "Instead of tokenEnv, a file with each agent's own bearer token: {agentId} in the path is the agent, ~ is your home folder. An agent without one stays out of the world."
                           },
+                          "present": {
+                            "type": "boolean",
+                            "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
+                          },
                           "agents": {
                             "type": "object",
                             "description": "Agents who live in another world than the one above, each with its own address and key, or false for none. Their eyes go with them.",
@@ -993,6 +997,10 @@
                                     "as": {
                                       "type": "string",
                                       "description": "The id this agent goes by in that world, when it isn't the one it has here."
+                                    },
+                                    "present": {
+                                      "type": "boolean",
+                                      "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
                                     }
                                   }
                                 }

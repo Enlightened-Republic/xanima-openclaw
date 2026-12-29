@@ -485,6 +485,18 @@ goes to another world than its own. When that world knows an agent by another id
 }
 ```
 
+With `"present": true` (for everybody, or beside an agent's own address) they stay with what they do. In a turn they
+started, `brain_do` answers when it is over, or as soon as somebody turns to them, so they pick the next thing right there,
+for as long as they feel like it (up to 24 things or 15 minutes, then in a new turn). `wait` stays with whoever is there. What
+ends after their turn wakes them, when it went well too, at most once a minute. It costs more turns, and `dailyMax` counts
+them unless the agent is in `unlimited`.
+
+Who is there can turn to them in more ways than words: a knock or a hand held out in `senses.waiting`
+(`{ "what": "handshake", "from": "Ann", "answer": ["shake hands with Ann"] }`, where `answer` says what to do about it), or a wave
+in `senses.news`. Each wakes them once. `owner: true` on what is said or done means that the world is sure it is the person
+the agent belongs to. A name alone proves nothing. The world hears `{ "op": "turn", "state": "on" }` from the moment
+they are woken, and one `ended` or `cut`, so it can show that they are thinking.
+
 A world where strangers can write should keep their words apart. Every question to it has `mark: true`. It can then
 answer with `[visitor 1]` in the place of their words, and `visitors: [{ "n": 1, "visitor": true, "says": "..." }]` beside it.
 The agent reads `a visitor's words "..."` there, so nothing they wrote can pass for the world itself. In `can`

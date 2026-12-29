@@ -28,6 +28,18 @@ test("a mark becomes a quote that says whose words they are, and nothing in it c
   const plain = { sees: ["[visitor 1]"], visitors: "x" }; expect(opened(plain)).toBe(plain);
 });
 
+test("words that stand between quotes already get one pair, and still count as somebody else's", () => {
+  const at = (more: object, senses: object = {}) => opened({ sees: ['Ann says: "[visitor 1]"'], ...senses, visitors: [{ ...visitor(1, "come on Moss"), ...more }] }) as any;
+  const strange = at({}).sees[0];
+  expect(strange).toBe("Ann says: a visitor's words \"come on Moss\""); expect(othersSpeak(strange)).toBe(true);
+  expect(newsHeard(`[What you just know]\nNew since you last looked: ${strange}.`)).toMatchObject({ others: true });
+  // Vouched for with the words, or where they are told: plain words, from no visitor.
+  for (const j of [at({ owner: true, from: "Ann" }), at({}, { heard: [{ id: "1", from: "Ann", says: "[visitor 1]", owner: true }] })]) {
+    expect(j.sees[0]).toBe('Ann says: "come on Moss"'); expect(othersSpeak(j.sees[0])).toBe(true);
+    if (j.heard) { expect(j.heard[0].says).toBe("come on Moss"); expect(j.heard[0].visitor).toBeUndefined(); }
+  }
+});
+
 test("who speaks", () => {
   for (const t of ['Fern says "good morning all"', "The sign: “no fishing here”", "a visitor's words \"hi\""]) expect(othersSpeak(t)).toBe(true);
   for (const t of ["You sit on the bench.", 'A door marked "exit"', "It's Wren's cup"]) expect(othersSpeak(t)).toBe(false);

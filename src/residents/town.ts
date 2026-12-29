@@ -15,6 +15,7 @@
 //       What somebody wants of them right now wakes them like a word: a "customer", where `says` is what they want ("a loaf"), or
 //       what is held out to them, a "handshake" or a "hug". Without an `id` it is one and the same for as long as it stays there.
 //       What waits on a phone or in a mailbox doesn't wake them: that is for the brain, as before.
+//       A "knock" on their door is one too, and so is whatever comes with `answer: ["what takes it", "what turns it down"]`.
 //   senses.prices, senses.shop, senses.doing
 //       When `shop` changes ("The bakery is open"), it wakes them: that is when somebody with a shop goes to work, or is done.
 //
@@ -33,9 +34,13 @@ const isOffer = (w: Obj) => w["what"] !== "customer";
 /** The words that take what is held out. A town may know more of them: those are in what they can do there. */
 const TAKES: Record<string, (who: string) => string> = {
   handshake: (n) => `take ${n}'s hand`, highfive: (n) => `high five ${n}`, fistbump: (n) => `fist bump ${n}`, hug: (n) => `hug ${n}`, dance: (n) => `dance with ${n}`,
-  kiss: (n) => `kiss ${n}`, holdinghands: (n) => `hold hands with ${n}`, cuddle: (n) => `cuddle with ${n}`,
+  kiss: (n) => `kiss ${n}`, holdinghands: (n) => `hold hands with ${n}`, holdhands: (n) => `hold hands with ${n}`, knock: (n) => (/^(?:them|somebody|someone)$/i.test(n) ? "answer the door" : `let ${n} in`), cuddle: (n) => `cuddle with ${n}`,
 };
-const takes = (w: Obj) => { const k = letters(plain(w["what"], 40)); return Object.hasOwn(TAKES, k) ? TAKES[k]!(plain(w["from"], 40) || "them") : ""; };
+/** `answer: ["hug Ann", "say no to Ann"]`: the town says itself what takes it, and what turns it down. */
+const saysHow = (w: Obj, i: number) => (Array.isArray(w["answer"]) ? plain(w["answer"][i], 100) : "");
+const takes = (w: Obj) => { if (saysHow(w, 0)) return saysHow(w, 0); const k = letters(plain(w["what"], 40)); return Object.hasOwn(TAKES, k) ? TAKES[k]!(plain(w["from"], 40) || "them") : ""; };
+/** Nobody is refused at a door: it just stays shut. */
+const drops = (w: Obj) => saysHow(w, 1) || (letters(plain(w["what"], 40)) === "knock" ? "" : `refuse ${plain(w["from"], 40) || "somebody"}`);
 const wish = (w: Obj) => plain(w["says"], 80) || plain(w["what"], 40);
 /** The town vouches for its owner, so they are no stranger among all the visitors. */
 const known = (o: Obj): Obj => { if (o["owner"] !== true) return o; const { visitor: _v, ...rest } = o; return { ...rest, fromId: "owner" }; };
@@ -91,9 +96,54 @@ export function fitted(where: Obj, me = "", idOf: (w: Obj) => string = key, stra
   return heard.length || waits.length || near || news || where["heard"] ? { ...where, ...rest, ...(heard.length || waits.length || where["heard"] ? { heard: [...waits, ...heard] } : {}) } : where;
 }
 
+const ways = (w: Obj) => `To take it: ${takes(w) || "see what you can do here"}. To turn it down: ${drops(w) || "leave it"}.`;
 /** Somebody holds something out to them: how to take it, and how not to. */
-export function offers(where: Obj | null): Array<{ from: string; what: string; take: string }> {
-  return wants(where).filter(isOffer).map((w) => ({ from: plain(w["from"], 40) || "somebody", what: wish(w), take: takes(w) }));
+export interface Offer { from: string; what: string; take: string; drop: string }
+export function offers(where: Obj | null): Offer[] {
+  return wants(where).filter(isOffer).map((w) => ({ from: plain(w["from"], 40) || "somebody", what: wish(w), take: takes(w), drop: drops(w) }));
+}
+/** The world is sure that this is the person it belongs to. */
+const sure = (o: Obj) => o["owner"] === true || o["mayor"] === true;
+const WAVES = /^(.{1,40}?) wave[sd] (?:to|at) you\b/i;
+const KNOCKS = /^(.{1,40}?) is knocking on (?:the|your) door\W*$/i, isKnock = (o: Obj) => letters(plain(o["kind"] ?? o["what"], 40)) === "knock";
+/** One and the same knock, however the world tells of it. */
+const knock = (o: Obj): Obj => ({ ...o, kind: undefined, id: undefined, what: "knock", n: 1, says: "knocks on the door" });
+
+/** The same for somebody who lives there with a mind and a life elsewhere too, `me` by name. What is right in front of them wakes them like a word: a knock,
+    a wave, a hand held out, a question that waits for a yes or a no. The rest of what waits, a mention or a trade, stays what it was.
+    `lines` go with what is around them, and `held` is what they can say yes or no to. */
+export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; lines: (woke: string) => string[]; held: Offer[] } {
+  const senses = obj(where["senses"]), vouch = (o: Obj): Obj => { if (!sure(o)) return o; const { visitor: _v, mayor: _m, ...rest } = o; return { ...rest, owner: true, fromId: "owner" }; };
+  const all = (v: unknown) => list(v).map(vouch), waiting = all(senses["waiting"]), heard = all(where["heard"]), news = all(senses["news"]);
+  const inFront = (w: Obj) => Array.isArray(w["answer"]) || Object.hasOwn(TAKES, letters(plain(w["what"], 40)));
+  // A knock can be in what they hear, in what waits and in the news at once.
+  const told = [...waiting.filter(isKnock), ...heard.filter(isKnock)], seen = new Set<string>();
+  const knocks = (told.length ? told.map(knock) : news.flatMap((n) => { const m = KNOCKS.exec(plain(n["what"], 80)); return m ? [{ ...knock(n), id: n["id"], from: m[1]! }] : []; })).filter((k) => { const who = letters(plain(k["from"], 40)); return !seen.has(who) && !!seen.add(who); });
+  const front = [...waiting.filter((w) => inFront(w) && !isKnock(w)), ...knocks], rest = waiting.filter((w) => !inFront(w) && !isKnock(w));
+  // "Ann waved to you." Whoever is there and does something to them is noticed, like a word. What is said comes in `heard`, and what waits for an answer in `waiting`.
+  const near = all(senses["near"]), busy = new Set([...front, ...heard].map((x) => letters(plain(x["from"], 40))));
+  const touched = (n: Obj): Obj | null => {
+    const what = plain(n["what"], 160).replace(/[.\s]+$/, ""), wave = WAVES.exec(what)?.[1], by = near.find((p) => { const who = plain(p["name"], 40); return who && what.startsWith(`${who} `); }), from = plain(by?.["name"], 40) || wave;
+    if (!from || n["says"] || /: ['"]/.test(what) || !/\byou(?:r|rs)?\b/i.test(what.slice(from.length)) || (!wave && busy.has(letters(from)))) return null;
+    return { visitor: by?.["visitor"], owner: by?.["owner"], fromId: by?.["owner"] === true ? "owner" : undefined, ...n, id: `news-${plain(n["id"], 80)}`, from, says: `(without a word: ${what.slice(from.length).trim()})`, toYou: true };
+  };
+  const touches = news.map(touched), done = touches.filter((t): t is Obj => t !== null);
+  const w: Obj = { ...where, ...(where["heard"] || done.length ? { heard: [...done, ...heard.filter((h) => !isKnock(h))] } : {}), ...(where["senses"] ? { senses: { ...senses, waiting: front, ...(senses["news"] ? { news: news.filter((n, i) => !touches[i] && !KNOCKS.test(plain(n["what"], 80))) } : {}), ...(senses["near"] ? { near } : {}) } } : {}) };
+  // Held out again later it is new. What is said has an id of its own, and keeps it when this starts again.
+  const idOf = waits.idOf(w), fit = fitted(w, me, (x) => (front.includes(x) ? idOf(x) : plain(x["id"], 80))), maybe = sorted(w, me).filter((x) => x.to === "maybe").at(-1)?.h, who = (o: Obj) => plain(o["from"], 40) || "somebody";
+  return {
+    where: { ...fit, ...(where["senses"] ? { senses: { ...obj(fit["senses"]), waiting: senses["waiting"] ? rest : undefined } } : {}) },
+    lines: (woke) => [
+      ...(front.length ? [`Right in front of you, waiting for what you do: ${front.map((x) => `${who(x)}, "${wish(x)}"`).join("; ")}. ${front.map(ways).join(" ")} Which one is up to you. Only saying something leaves them standing there.`] : []),
+      ...(maybe && (!woke || letters(woke).includes(letters(plain(maybe["says"], 200)))) ? [`What ${who(maybe)} said last may be for you or for somebody else. You can tell better than anyone: if it isn't for you, let it be.`] : []),
+    ],
+    held: offers(w),
+  };
+}
+/** "say yes to Ann" with Ann's hand held out takes it, and "say no to Ann" turns it down. Anything else stays what it is. */
+export function answering(act: string, held: readonly Offer[]): string {
+  const m = /^(?:(?:say|answer) )?(yes|no) to (.+?)(?:['’]s? .*)?(?:\s*[:;,].*)?$/i.exec(act.trim()), o = m && held.find((h) => letters(h.from) === letters(m[2]!));
+  return (o && (/^yes$/i.test(m[1]!) ? o.take : o.drop)) || act;
 }
 /** "say no to Ann" is only words, and the hand stays out. "refuse Ann" is what they mean. */
 export function refusing(said: string, held: ReadonlyArray<{ from: string }>): string {
@@ -160,7 +210,7 @@ export function signs(where: Obj | null, me = "", owner = ""): string {
   return [
     prices && `What things cost here: ${prices}.`, shop && `The shop: ${shop}.`, doing && `What you're doing: ${doing}.`,
     guests.length && `Waiting for you: ${guests.map((w) => `${name(w)}, for "${plain(w["says"], 80)}"`).join("; ")}. Do it yourself or turn them down, or your hands do it out of habit in a moment.`,
-    others.length && `Right in front of you, waiting for what you do: ${others.map((w) => `${name(w)}, "${wish(w)}"`).join("; ")}. ${others.map((w) => `To take it: ${takes(w) || "see what you can do here"}. To turn it down: refuse ${name(w)}.`).join(" ")} Which one is up to you. Only saying something leaves them standing there.`,
+    others.length && `Right in front of you, waiting for what you do: ${others.map((w) => `${name(w)}, "${wish(w)}"`).join("; ")}. ${others.map(ways).join(" ")} Which one is up to you. Only saying something leaves them standing there.`,
     unsure && `Nobody says whether that is the ${unsure} you know. It may well be.`,
     maybe && `What ${name(maybe)} said last may be for you or for somebody else. You can tell better than anyone: if it isn't for you, let it be.`,
     own.length && `This is certain: ${own.map((n) => (letters(n) === letters(owner) ? `the ${n} here is really ${owner}` : `"${n}" here is really ${owner}`)).join(", ")}.`,
