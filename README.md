@@ -685,7 +685,8 @@ The agent can still look with `brain_look`, as long as their own model can be re
 and in remote mode a service that has it too.
 
 The world answers `POST <url>` with JSON: `where`, `look`, `body`, `do`, `try` and
-`turn`. The questions and answers are at the top of `src/world.ts`, and
+`turn`. It may also answer `ideas`, what people do there: an agent is told once in a
+conversation, and later only what is new. The questions and answers are at the top of `src/world.ts`, and
 `lab/pretend-world.mjs` is a small world that does all of it. What it says is given
 to agents as a description, never as an instruction. When it can't be reached,
 turns go on without it.

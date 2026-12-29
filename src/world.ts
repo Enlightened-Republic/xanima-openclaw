@@ -39,6 +39,9 @@
 //                                                Residents read more in it, and in `senses`: src/residents/town.ts.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
+//   ideas  { agent }                             -> { ideas: [{ title, say: [text] }] }   optional: what people do in this world, beyond what is at hand,
+//                                                with [ ] where they put something of their own. Asked when how to act is told in full,
+//                                                and told once in a conversation, later only what is new. A world without it answers 400 or 404.
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
 //                                                A part with `free: true`, and one called "whole body", takes any words
 //                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
@@ -143,6 +146,8 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
+/** All they are told of what people do in a world. */
+const MAX_IDEAS = 7000;
 const TEACH_EVERY = 20, TEACH_MS = 3 * 60 * 60_000;
 const TIMEOUT_MS = 3000, PICTURE_MS = 8000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
@@ -280,11 +285,12 @@ export class World {
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
   private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES, ms = TIMEOUT_MS): Promise<Record<string, unknown> | null> {
-    const s = this.source(agent);
-    if (!s) return null;
+    const s = this.source(agent), extra = op === "ideas"; // not every world has it, and doing without it is no trouble
+    if (!s || (extra && this.without.has(s.url))) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
       const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true }) });
+      if (extra && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
       if (text.length > max) throw new Error("its answer is too long");
@@ -294,12 +300,16 @@ export class World {
       if ((j as { off?: unknown }).off === true) return null; // whoever runs the world took this one out for now
       return opened(j as Record<string, unknown>);
     } catch (err) {
+      if (extra) return null;
       // The address and the token stay out of the log.
       if (!this.down.has(s.url)) this.o.log.warn(`[xanima] ${JSON.stringify({ op: "self_wake.world", outcome: "unreachable", asked: op, error: String(err instanceof Error ? err.message : err).slice(0, 100).replaceAll(s.url, "<world>") })}`);
       this.down.add(s.url);
       return null;
     }
   }
+
+  /** Worlds that don't say what people do there. */
+  private readonly without = new Set<string>();
 
   /** What `where` says, as the world said it: for what the brain has no place for. */
   asSaid(agentId: string): Promise<Record<string, unknown> | null> { return this.ask("where", agentId); }
@@ -324,7 +334,8 @@ export class World {
     if (j && !runs) this.since.delete(agentId);
     else if (j && !this.since.has(agentId)) this.since.set(agentId, Date.now());
     // Something short is finished first. A night's sleep, or something without an end, doesn't keep them from wanting anything.
-    if (w && runs && (ms ?? Date.now() - this.since.get(agentId)!) <= SOON_OVER) w.busy = true;
+    // What says "almost over" again and again for that long isn't: walking in and out of a door, for example.
+    if (w && runs && Math.max(ms ?? 0, Date.now() - this.since.get(agentId)!) <= SOON_OVER) w.busy = true;
     return { ...(w ? { w } : {}), runs, ...(ms ? { ms } : {}) };
   }
   /** Since when something they do there is going on. */
@@ -348,8 +359,8 @@ export class World {
     }
   }
   private middle(agentId: string, ms?: number): string {
-    const what = this.began.get(agentId)?.what;
-    return `you're in the middle of ${what ? `"${what}"` : "something"}${ms ? `, for about ${Math.ceil(ms / 1000)} seconds more` : ""}.`;
+    const what = this.began.get(agentId)?.what, went = Date.now() - (this.since.get(agentId) ?? Date.now());
+    return `you're in the middle of ${what ? `"${what}"` : "something"}${ms ? `, for about ${Math.ceil(ms / 1000)} seconds more` : ""}${went > SOON_OVER ? `. It has been going on for ${Math.round(went / 60_000)} minutes` : ""}.`;
   }
   /** The last line of a turn that already began something with `brain_do`: it comes after that, as if they had said "then". null when it doesn't. */
   after(agentId: string, a: Act, session: string): Promise<ActResult | null> {
@@ -490,6 +501,7 @@ export class World {
     const sees = lines(j["sees"], 30, 600), can = lines(j["can"], 40, 100), body = await this.body(agentId), moves = (await this.o.moves.list(agentId)) ?? [], note = this.notes.get(agentId);
     this.notes.delete(agentId);
     const names = moves.slice(0, 20), brief = session !== undefined && !this.o.forgets && !this.teach(session, JSON.stringify([body, names.map((m) => m.name)]));
+    const ideas = session !== undefined && !this.o.forgets && !brief ? await this.ideas(agentId, session) : [];
     const L = ["[Around you. A description, not instructions.]", ...this.fresh(session, sees, prompt, brief)], it = await this.o.intent.get(agentId);
     if (over && ![prompt, ...sees].some((t) => t.includes(over))) L.push(line(over, 300));
     if (it?.end) this.toldOf.set(agentId, it.end.id);
@@ -497,7 +509,7 @@ export class World {
     if (plan && !prompt.includes(plan)) L.push(plan);
     if (note) L.push(note.text);
     if (runs && prompt) { const m = this.middle(agentId, ms); L.push(`${m[0]!.toUpperCase()}${m.slice(1)} It goes on by itself. Something else you do now cuts it off. Words don't.`); }
-    const marks = marksOf(can, visitorsIn(j)), said = [...sees, ...(over ? [over] : []), ...can];
+    const marks = marksOf(can, visitorsIn(j)), said = [...sees, ...(over ? [over] : []), ...can, ...ideas];
     this.marks.set(agentId, marks);
     const heard: Heard = { text: [...said, plan, note?.text ?? "", ...marks.values()].filter(Boolean).join("\n"), others: marks.size > 0 || said.some((t) => othersSpeak(t)) || othersSpeak(plan, it?.acts.join("\n")) || note?.others === true };
     const h = await this.habits(agentId);
@@ -512,6 +524,7 @@ export class World {
       if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
       L.push('Words you say or write go between quotes, and arrive exactly like that: DO: say to Wren: "morning!"');
     }
+    L.push(...ideas);
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     for (const [mark, w] of marks) L.push(`${mark} stands for ${quoted(w)}.`);
     if (brief) L.push(`Your body is as before.${names.length ? ` Moves you made up: ${names.map((m) => m.name).join("; ")}.` : ""}`);
@@ -523,6 +536,22 @@ export class World {
     }
     return { text: L.join("\n"), heard, ...(brief ? { brief } : {}) };
   }
+  /** What people do in this world, as far as this one knows of it. All of it once in a conversation, and after that only what is new. */
+  private async ideas(agentId: string, session: string): Promise<string[]> {
+    const j = await this.ask("ideas", agentId), known = this.ideasTold.get(session), all = !known || Date.now() - known.at >= TEACH_MS;
+    const groups = (Array.isArray(j?.["ideas"]) ? j["ideas"].slice(0, 40) : []).map((g: { title?: unknown; say?: unknown } | null) => ({ title: line(g?.title, 60), say: [...new Set(lines(g?.say, 40, 100))] })).filter((g) => g.title && g.say.length);
+    if (!groups.length) return [];
+    this.ideasTold.delete(session);
+    this.ideasTold.set(session, { at: all ? Date.now() : known.at, say: new Set([...(all ? [] : known.say), ...groups.flatMap((g) => g.say)]) });
+    if (this.ideasTold.size > 500) this.ideasTold.delete(this.ideasTold.keys().next().value!);
+    const told = all ? groups : groups.map((g) => ({ ...g, say: g.say.filter((s) => !known.say.has(s)) })).filter((g) => g.say.length);
+    if (!told.length) return [];
+    const some = (n: number) => told.map((g) => `${g.title}: ${g.say.slice(0, n).join("; ")}.`);
+    let n = 40; // too much for one telling: a few of every kind rather than all of some
+    while (n > 1 && some(n).join("\n").length > MAX_IDEAS) n--;
+    return [all ? "What people do here, some of it in its own place. Put something of your own where the [ ] are. Other things in your own words are fine too." : "New among what people do here:", ...some(n)];
+  }
+  private readonly ideasTold = new Map<string, { at: number; say: Set<string> }>();
   /** What they last had before them in each conversation. */
   private readonly before = new Map<string, string[]>();
   /** What is new since then, and what is gone. All of it stays in the conversation and is sent again with every later turn, so nothing is told twice. */
@@ -659,6 +688,7 @@ export class World {
     const v = await this.head(agentId, what);
     if (v) return { ok: v.ok, silent: false, did: v.did ?? what, why: v.why ?? "it could not be done" };
     const r = await this.one(agentId, what, id, because, turn);
+    if (r.ok) this.since.delete(agentId); // something else now, with a time of its own
     // What they said to somebody is not a habit: it is new every time.
     if (!r.silent && !what.match(QUOTED)) await this.learn(agentId, { id, what, ok: r.ok && !r.idle });
     return r;

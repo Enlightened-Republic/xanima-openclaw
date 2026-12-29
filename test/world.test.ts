@@ -309,6 +309,42 @@ describe("how to act", () => {
     expect(await go("c2")).toMatch(/^Done: walking to the pond\./);
     srv.close();
   });
+  it("what says that it's almost over for more than ten minutes doesn't keep them from wanting something else", async () => {
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op } = JSON.parse(b); r.end(JSON.stringify(op === "do" ? { ok: true, did: "goes to the pond", readyIn: 4000 } : op === "where" ? { place: "the hall", moving: true, readyIn: 4000 } : { sees: [], can: ["wave"] })); }); }), clock = vi.spyOn(Date, "now");
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const { w } = world({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), t0 = Date.now(), at = (min: number) => clock.mockReturnValue(t0 + min * 60_000), busy = async () => (await w.where("labmoss"))?.busy;
+      at(0); await w.act("labmoss", { what: "go to the pond" }, "a1"); expect(await busy()).toBe(true);
+      at(9); expect(await busy()).toBe(true);
+      at(11); expect(await busy()).toBeUndefined();
+      expect((await w.read("labmoss", "What now?", "s")).text).toContain('You\'re in the middle of "go to the pond", for about 4 seconds more. It has been going on for 11 minutes. It goes on by itself.');
+      await w.act("labmoss", { what: "go to the hill" }, "a2"); expect(await busy()).toBe(true); // something else, with a time of its own
+    } finally { clock.mockRestore(); srv.closeAllConnections(); srv.close(); }
+  });
+  it("they are told once what people do in a world, and later only what is new", async () => {
+    let ideas: unknown = [{ title: "Play", say: ["play tag", "sing [a song]"] }, { title: "Money", say: ["read the job board"] }, null, { title: "Empty", say: [] }], status = 200, asked = 0;
+    const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op } = JSON.parse(b); if (op === "ideas") asked++; r.writeHead(op === "ideas" ? status : 200).end(JSON.stringify(op === "ideas" ? { ideas } : op === "where" ? { place: "the square" } : { sees: ["A bench."], can: ["wave"] })); }); }), clock = vi.spyOn(Date, "now");
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    try {
+      const over = { url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }, { w, warn } = world(over), t0 = Date.now(), read = async (s?: string) => (await w.read("labmoss", "", s)).text;
+      clock.mockReturnValue(t0);
+      const first = await read("s"); expect(first).toMatch(/^What people do here, .*\nPlay: play tag; sing \[a song\]\.\nMoney: read the job board\.\nHere you can: wave\.$/m); expect(first).not.toContain("Empty");
+      expect(await read("s")).not.toContain("play tag"); expect(asked).toBe(1);
+      expect(await read("another")).toContain("play tag"); // another conversation knows nothing of it
+      expect(await read()).not.toContain("play tag");
+      ideas = [{ title: "Play", say: ["play tag", "go fishing"] }];
+      let later = ""; for (let i = 0; i < 25 && !later; i++) { const x = await read("s"); if (x.includes("go fishing")) later = x; }
+      expect(later).toMatch(/^New among what people do here:\nPlay: go fishing\.$/m); expect(later).not.toContain("play tag");
+      clock.mockReturnValue(t0 + 4 * 3_600_000); expect(await read("s")).toContain("Play: play tag; go fishing."); // it may be a new conversation by now
+      // Too much: a few of every kind.
+      ideas = Array.from({ length: 20 }, (_, g) => ({ title: `Kind ${g}`, say: Array.from({ length: 40 }, (_, i) => `do number ${i} of the ${g} things there are`) }));
+      const much = await read("s3"); expect(much).toContain("Kind 19: do number 0"); expect(much.length).toBeLessThan(9000);
+      // A world without it is no trouble, isn't in the log, and isn't asked again.
+      status = 400; const n = asked; expect(await read("s4")).toContain("Here you can: wave."); await read("s5"); expect(asked).toBe(n + 1); expect(warn).not.toHaveBeenCalled();
+      // One that only fails now is asked again.
+      status = 500; const b = world(over), m = asked; await b.w.read("labmoss", "", "s6"); status = 200; expect((await b.w.read("labmoss", "", "s7")).text).toContain("Kind 19"); expect(asked).toBe(m + 2); expect(b.warn).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); srv.closeAllConnections(); srv.close(); }
+  });
   it("whoever is on a ride stays on it, unless they want off", async () => {
     let on: object = {}, sees = ["A bench.", "3 birds."]; const did: string[] = [];
     const srv = createHttp((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const { op, what } = JSON.parse(b); if (op === "do") { did.push(what); if (/bus/.test(what)) on = { moving: true, readyIn: 90_000 }; } r.end(JSON.stringify(op === "do" ? { ok: true, did: what } : op === "where" ? { place: "on the bus", ...on } : { sees, can: ["read the sign"] })); }); });
