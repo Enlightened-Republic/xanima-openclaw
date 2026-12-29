@@ -354,6 +354,11 @@ test("a second DO on the line of what they say is the next thing they do, not a 
   expect(oneByOne('DO: sweep up, then tell me. Say to Ann: "Two coins.", then wave')).toBe('DO: sweep up, then say to Ann: "Two coins.", then wave');
   expect(oneByOne('DO: say to Ann: "Go home, then tell me. Bye."')).toBe('DO: say to Ann: "Go home, then tell me. Bye."');
   expect(oneByOne("DO: go to the oven, then tell me.")).toBe("DO: go to the oven, then tell me.");
+  expect(oneByOne('DO: make Ann\'s tea, say to Ann: "Coming up, say to Bee: no."')).toBe('DO: make Ann\'s tea, then say to Ann: "Coming up, say to Bee: no."');
+  expect(oneByOne('DO: scratch the dog and say to Ann: "Sit." — then make tea')).toBe('DO: scratch the dog, then say to Ann: "Sit.", then make tea');
+  expect(oneByOne('DO: say to Ann: "Coming up.", make Ann\'s tea')).toBe('DO: say to Ann: "Coming up.", then make Ann\'s tea');
+  expect(oneByOne('DO: sit down, then say to Ann: "Hi, make yourself at home."')).toBe('DO: sit down, then say to Ann: "Hi, make yourself at home."');
+  expect(oneByOne('DO: say to Ann: "Hi.", with a grin')).toBe('DO: say to Ann: "Hi.", with a grin');
   expect(oneByOne('DO: tell me. Say to Ann: "Two coins.", then wave')).toBe('DO: say to Ann: "Two coins.", then wave');
   expect(oneByOne('DO: tell me about it: "Hi."')).toBe('DO: tell me about it: "Hi."');
   expect(oneByOne('DO: say to Ann: "Hi.", then wave')).toBe('DO: say to Ann: "Hi.", then wave');

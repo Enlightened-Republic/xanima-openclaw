@@ -185,6 +185,9 @@ export function happened(woke: string): string {
 }
 /** What they do next, on the same line as what they say, would be heard as a part of it. */
 export const oneByOne = (said: string): string => said.replace(/^([ \t>*_`]*DO:.*)$/gim, (l) => l.replace(/(["”])[ \t.,;]*\bDO:[ \t]*/g, "$1, then ").replace(/["”][ \t.,;—–-]*(?:and )?then\b[ \t,]*(?:then|still)?:[ \t]*["“]/gi, " ").replace(/(["”])[ \t.,;—–-]*(?:and then|then|and)[ \t]+(?=[a-z])/gi, "$1, then ")
+  // "pour a tea, say to Ann: ..." and "say to Ann: "...", pour a tea" are two things: in one, a world may turn down both.
+  .replace(/"[^"\n]*"|“[^”\n]*”|(?:[ \t]*[,;][ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+)(?=(?:say to|tell|answer|reply to) [^"“,;:]{1,40}:?[ \t]*["“])/g, (m) => /^["“]/.test(m) ? m : ", then ")
+  .replace(/(["”])[ \t]*[,;.][ \t]*(?=(?:make|pour|turn|go|give|hand|set|put|bring|stand|sit|walk|play|read|smoke|pet|wave|pick)\b)/g, "$1, then ")
   // "then tell me" only means something at the very end. In the middle, what follows would be heard as what they tell.
   .replace(/^([ \t>*_`]*DO:[*_`]*[ \t]*)tell me[.,;][ \t]*(?:then[ \t]+)?(\S)/i, (_m, before: string, c: string) => `${before}${c.toLowerCase()}`)
   .replace(/^((?:[^"]|"[^"]*")*?)\bthen tell me[.,;][ \t]*(?:then[ \t]+)?(\S)/i, (_m, before: string, c: string) => `${before}then ${c.toLowerCase()}`)
