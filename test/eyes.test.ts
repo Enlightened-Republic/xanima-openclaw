@@ -262,6 +262,27 @@ describe("what can go wrong", () => {
     grey = 200; answer = () => ({ status: 500, text: "" }); w.on(60_000);
     const old = await w.e.before("now", "s"); expect(old).not.toMatch(/right now/); expect(old).toMatch(/A view you know; about 5 minutes ago you saw here: An empty bench\./);
   });
+  it("the dark is said to be dark, a night with lights is looked at, and a wall stays a wall", async () => {
+    answer = () => seen(1, "Lit windows across the street."); let px = (_i: number) => 4, blocked = true;
+    const w = make({ store: sightsHere(mkdtempSync(join(tmpdir(), "xanima-dark-")), { warn: vi.fn() }) }, { everySeconds: 0 });
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.from(Array.from({ length: 768 }, (_, i) => px(i))).toString("base64"), moving: false, blocked, place: "home" }) as never);
+    for (const b of [true, false]) { blocked = b; w.on(5000); expect(await w.e.before("night", "s")).toMatch(/right now[^]*\nIt's dark here\. You can hardly see anything\.$/); }
+    expect(glances).toHaveLength(0); // nothing to make out, so no model is asked to make something up
+    blocked = true; px = (i) => (i % 40 === 0 ? 130 : 8); w.on(5000); // the world takes it for one colour
+    expect(await w.e.before("night", "s")).toMatch(/right now[^]*\nIn front of you: Lit windows across the street\.$/); expect(glances).toHaveLength(1);
+    px = () => 120; w.on(5000); const wall = await w.e.before("night", "s"); expect(glances).toHaveLength(1); expect(wall).not.toMatch(/dark|right now/); expect(wall).toMatch(/About 1 minute ago you saw: Lit windows/);
+  });
+  it("when what is there now has no words, they have the last they saw, with its age, and nothing they missed is lost", async () => {
+    let view = "a"; answer = () => seen(1, "Wren sits by the pond."); const w = make({}, { everySeconds: 0 });
+    w.store.see.mockImplementation(() => ({ look: false, why: "familiar", novelty: 0, change: 0, view }) as core.Glimpse);
+    expect(await w.e.before("lately", "s")).toMatch(/right now[^]*Wren sits by the pond/);
+    view = "b"; answer = () => ({ status: 500, text: "" }); w.on(3 * 60_000);
+    const said = await w.e.before("lately", "s"); expect(said).toMatch(/^\[Your eyes are open[^]*\nAbout 3 minutes ago you saw: Wren sits by the pond\. It can look different by now\.$/); expect(said).not.toMatch(/right now|Before that/);
+    expect(await w.e.before("lately", "other")).toMatch(/minutes ago you saw: Wren sits[^\n]*$/); // once, not twice
+    const e = (w.e as any).eye("lately"); e.seen.unshift({ ...e.seen[0], at: e.seen[0].at - 60_000, what: "A lantern swings over the bridge." });
+    expect(await w.e.before("lately", "third")).toMatch(/Before that you saw:\n- about 4 minutes ago: A lantern swings/);
+    w.on(20 * 60_000); expect(await w.e.before("lately", "s")).toMatch(/brain_look shows you what is in front of you/); // too long ago to stand for now
+  });
   it("a picture that isn't from just now is never said to be", async () => {
     let age = 50_000; answer = () => seen(1, "Wren sits by the pond."); const w = make();
     w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), age }) as never);

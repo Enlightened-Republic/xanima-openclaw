@@ -303,6 +303,9 @@ until you say so:
 - With eyes, `/selfwake status` says when the last picture came, and `SEES NOTHING` when none has for
   a minute although they are awake. The log says so once (`no_pictures`) and again when they are back
   (`pictures_again`). The agent is told that it can't see right now, never that its eyes are open.
+- A view that is dark is told as dark. A night with a few lights in it is looked at like any other view,
+  also when the world calls it blocked. When nothing is said yet about what is there now, a turn starts with
+  the last thing they saw, up to ten minutes old, and how long ago that was.
 - Where a world says what they hear, somebody who speaks to them is noticed within about 4 seconds.
   Everything else is asked once a minute.
 - These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
