@@ -309,8 +309,8 @@ it("somebody who speaks to them is heard within seconds, once, and only where a 
     more = { senses: {}, heard: [{ id: "h1", says: "nice day", toYou: false }] }; await me.listen("labmoss"); await rest(); expect(claim).not.toHaveBeenCalled(); // two others talking
     more = { senses: {}, heard: [{ id: "h2", says: "hello", from: "Fern", toYou: true }] }; await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(1);
     await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(1);
-    more = { senses: {}, heard: [{ id: "h3", says: "still there?", from: "Fern" }] }; me.turnStarted("labmoss", "s"); await rest(); const n = asked; await me.listen("labmoss"); expect(asked).toBe(n); // in a turn they are left alone
-    await me.noteTurn("labmoss", { sessionKey: "s" }, true); await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(2);
+    more = { senses: {}, heard: [{ id: "h3", says: "still there?", from: "Fern" }] }; me.turnStarted("labmoss", "agent:labmoss:xanima-self"); await rest(); const n = asked; await me.listen("labmoss"); expect(asked).toBe(n); // in a turn they were woken for they are left alone
+    await me.noteTurn("labmoss", { sessionKey: "agent:labmoss:xanima-self" }, true); await me.listen("labmoss"); await rest(); expect(claim).toHaveBeenCalledTimes(2);
     more = {}; await me.listen("labmoss"); const m = asked; await me.listen("labmoss"); expect(asked).toBe(m); // this world doesn't say
   } finally { me.disarm(); srv.close(); }
 });

@@ -811,6 +811,8 @@ export class World {
   thinks(agentId: string, session: string): void { if (this.has(agentId)) this.hold(agentId, session, randomUUID(), true); }
   /** Are they only thinking in this turn so far? */
   onlyThinks(agentId: string, session: string | undefined): boolean { return holds().get(key(agentId, session ?? ""))?.thinks === true; }
+  /** Has this turn done something here? Then it has the say until it is over. */
+  acts(agentId: string, session: string): boolean { const h = holds().get(key(agentId, session)); return !!h && !h.thinks; }
   /** A turn is over. Whatever it had going on is let run on, or, when it was cut off, stays as it is. Done once the world knows, whoever said it first. */
   turnOver(agentId: string, session: string | undefined, well: boolean): Promise<void> {
     const k = key(agentId, session ?? ""), h = holds().get(k), told = telling().get(k);

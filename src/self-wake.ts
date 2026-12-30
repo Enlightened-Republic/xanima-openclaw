@@ -164,7 +164,7 @@ type Shared = {
   /** Adds a line to a turn that is going on. Only the registration the gateway started with may do that; hooks can run in another. */
   steer?: Steer;
   timer: NodeJS.Timeout | null; owner: SelfWaker | null;
-  /** Turns running right now, by agent and conversation: nobody is woken in the middle of one. A chat turn can run in another registration than the one with the pulse (2026.11 does that), so this is the process's too. */
+  /** Turns running right now, by agent and conversation: nobody wakes by themselves in the middle of one. A chat turn can run in another registration than the one with the pulse (2026.11 does that), so this is the process's too. */
   inTurn: Map<string, number>;
 };
 const turnKey = (agentId: string, sessionKey: string | undefined): string => `${agentId}\n${sessionKey ?? ""}`;
@@ -248,7 +248,7 @@ export class SelfWaker {
       const reached = new Set<string>();
       this.reached = reached;
       for (const agentId of [...turns.filter((a) => this.called.has(a)), ...turns.filter((a) => !this.called.has(a))]) {
-        if (this.isBusy(agentId)) continue;
+        if (this.mustWait(agentId)) continue;
         const c = await this.claim(agentId);
         if (c?.out) for (const a of await this.carry(agentId)) reached.add(a);
         if (!c?.wake) continue;
@@ -306,16 +306,17 @@ export class SelfWaker {
     if (shared().owner !== this) { if (this.ears) clearInterval(this.ears); this.ears = null; return; }
     let h = this.hears.get(agentId);
     if (!h) this.hears.set(agentId, (h = { ids: [], next: 0 }));
-    if (h.busy || Date.now() < h.next || !this.o.world?.has(agentId) || !this.o.isOn(agentId) || this.isBusy(agentId)) return;
+    if (h.busy || Date.now() < h.next || !this.o.world?.has(agentId) || !this.o.isOn(agentId) || this.isTaken(agentId)) return;
     h.busy = true;
     try {
       const j = await this.o.world.hears(agentId);
       if (!j) return;
       if (!j.heard) { h.next = Date.now() + 60_000; return; }
       const ids = j.heard, known = new Set(h.ids);
-      if (this.isBusy(agentId)) return; // in a turn they hear it anyway, or right after it
+      if (this.isTaken(agentId)) return; // in such a turn they hear it anyway, or right after it
       h.ids = ids;
       if (!ids.some((x) => !known.has(x))) return;
+      this.near.add(agentId);
       this.later(agentId, 0);
     } catch { /* the pulse asks too */ } finally { h.busy = false; }
   }
@@ -335,7 +336,7 @@ export class SelfWaker {
       for (const agentId of agentIds.sort((a, b) => (this.lastWoke.get(a) ?? 0) - (this.lastWoke.get(b) ?? 0))) {
         const rt = this.o.runtime();
         if (this.stopped || shared().owner !== this || Date.now() < this.holdUntil || !rt?.run || !this.o.isOn(agentId)) return;
-        if (this.isBusy(agentId)) { this.called.add(agentId); continue; }
+        if (this.mustWait(agentId)) { this.called.add(agentId); continue; }
         const c = await this.claim(agentId);
         if (c?.wake) void this.turn(rt, agentId, c.wake);
         if (c?.out) void this.carry(agentId).then((r) => { if (r.length) return this.nudge(r); });
@@ -347,6 +348,7 @@ export class SelfWaker {
     this.o.log.info(fields({ agentId, op: "self_wake", outcome: "woke", for: wake.reason, kind: wake.kind, urge: round(wake.urge), line: round(wake.line) }));
     const chats = wake.chats ?? [];
     this.lastWoke.set(agentId, ++this.wokeCount);
+    this.near.delete(agentId);
     if (this.o.world?.has(agentId)) this.o.world.thinks(agentId, selfWakeSessionKey(agentId, wake.session));
     const r = await this.run(rt, agentId, wake).catch((err: unknown): core.FinishInput => ({ ok: false, error: err instanceof Error ? err.message : String(err), interrupted: this.stopped || cutOff(err) }));
     // A turn that was cut off may never say that it ended.
@@ -415,8 +417,20 @@ export class SelfWaker {
     return { ok: false, interrupted: true, error: "still running after 30 minutes; left to finish by itself" };
   }
 
-  /** In a turn, stopped a moment ago, or signed out. */
-  private isBusy(agentId: string): boolean { return [...shared().inTurn].some(([k, at]) => k.startsWith(`${agentId}\n`) && Date.now() - at < TURN_STALE_MS) || Date.now() < Math.max(this.halted.get(agentId)?.until ?? 0, this.signedOut.get(agentId)?.until ?? 0); }
+  /** In a turn of any kind, stopped a moment ago, or signed out. */
+  private isBusy(agentId: string): boolean { return this.turnsOf(agentId).length > 0 || this.isOut(agentId); }
+  /**
+   * Can nobody reach them right now? Only a turn they were woken for, or one that is doing something in the world, has the
+   * say there. A job, a check-in or a chat somewhere else doesn't stop them from hearing who stands beside them: each has
+   * its own conversation, and OpenClaw runs those side by side.
+   */
+  private isTaken(agentId: string): boolean { return this.isOut(agentId) || this.turnsOf(agentId).some((s) => isSelfWakeSessionKey(s) || this.o.world?.acts(agentId, s) === true); }
+  /** By themselves, or for a text, they only wake when nothing else of theirs runs. For somebody in the world, beside a job too. */
+  private mustWait(agentId: string): boolean { return this.near.has(agentId) ? this.isTaken(agentId) : this.isBusy(agentId); }
+  /** Who was spoken to in the world and hasn't been woken since. */
+  private readonly near = new Set<string>();
+  private turnsOf(agentId: string): string[] { return [...shared().inTurn].filter(([k, at]) => k.startsWith(`${agentId}\n`) && Date.now() - at < TURN_STALE_MS).map(([k]) => k.slice(agentId.length + 1)); }
+  private isOut(agentId: string): boolean { return Date.now() < Math.max(this.halted.get(agentId)?.until ?? 0, this.signedOut.get(agentId)?.until ?? 0); }
 
   /** before_prompt_build: a turn of any kind is starting. */
   turnStarted(agentId: string, sessionKey: string | undefined): void {
@@ -489,10 +503,10 @@ export class SelfWaker {
     shared().inTurn.delete(turnKey(agentId, ctx?.sessionKey));
     void this.o.world?.turnOver(agentId, ctx?.sessionKey, well);
     if (well) this.signedOut.delete(agentId); // a heartbeat's turn proves it as well
+    if (this.called.delete(agentId)) void this.outside(() => this.nudge([agentId])); // they were spoken to while busy
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
     const now = Date.now(), last = this.lastTurn.get(agentId);
     this.lastTurn.set(agentId, now);
-    if (this.called.delete(agentId)) void this.outside(() => this.nudge([agentId])); // they were spoken to while busy
     if (last !== undefined && now - last < BACK_AFTER_MS) return;
     const names = [...new Set([agentId, this.o.nameOf?.(agentId)].filter((n): n is string => !!n))];
     for (const other of this.o.agents()) {

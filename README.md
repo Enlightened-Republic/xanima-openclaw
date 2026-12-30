@@ -308,7 +308,9 @@ until you say so:
 - These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
   not delivered to any chat. What the agent does there is kept as its own memory,
   and never counts as the owner speaking.
-- Nobody is woken in the middle of a turn, a chat of yours included.
+- Nobody wakes by themselves, or for a text, in the middle of a turn, a chat of yours included. Whoever speaks to them
+  in the world still gets an answer beside a job, a check-in or a chat somewhere else: OpenClaw runs
+  those side by side. A turn that has done something in the world has the say there until it is over.
 - On OpenClaw before 2026.12.3, Stop in an agent's main chat also ends a turn this
   plugin started, and what it was helped by (openclaw#211855). That is not counted
   as a failure. What they were woken for waits, and is tried again after a minute.
