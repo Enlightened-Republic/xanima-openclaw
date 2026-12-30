@@ -365,7 +365,7 @@ export class SelfWaker {
         if (aloud) {
           // Whoever wrote or rang isn't there to hear it.
           const back = world.wayBack(agentId, wake.prompt);
-          const a = back !== undefined ? (back ? await world.act(agentId, { what: back.replace(/(?:\.\.\.|\u2026)$/, () => `"${aloud}"`) }, `${wake.id}:said`) : { ok: false, why: "nobody is there to hear it" }) : await world.aloud(agentId, here === "A visitor" || here === "Someone you don't know" ? "them" : here!, aloud, `${wake.id}:said`);
+          const a = back !== undefined ? (back ? await world.act(agentId, { what: back.replace(/(?:\.\.\.|\u2026)$/, () => `"${aloud}"`) }, `${wake.id}:said`) : { ok: false, why: "nobody is there to hear it" }) : await world.aloud(agentId, /^(?:A visitor|Someone you don't know|somebody|someone)$/i.test(here!) ? "them" : here!, aloud, `${wake.id}:said`);
           this.o.log.info(fields({ agentId, op: "self_wake.said", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));
           if (a.ok) r.did = true;
         }

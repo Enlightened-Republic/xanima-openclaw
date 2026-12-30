@@ -44,3 +44,9 @@ it("an answer to a text goes back as a text, to a voice on the line down the lin
   for (const s of ["(by text) are you up?", "(on the phone) it's me", "(report) a lamp is gone", "are you up?"]) await woke(s);
   expect(got.filter((g) => g["op"] === "do").map((g) => g["what"])).toEqual(['text Fern: Wide awake.', 'say on the phone: Wide awake.', "say to Fern: Wide awake."]);
 });
+it("what they say to whoever knocked without a name goes to them, not to someone called Somebody", async () => {
+  answer = async () => ({ status: "ok", terminalReply: { text: '"Evening! Did you need the sheriff?"' } });
+  let n = 0; const woke = (who: string) => (me as any).turn({ run: async () => ({ runId: "r" }), waitForRun: () => answer() }, "labmoss", { id: `k${n++}`, kind: "world", reason: `spoken to by A visitor called ${who}`, prompt: `A visitor called ${who} says to you: "(without a word: knocks on the door)"`, session: "s", urge: 1, line: 1 });
+  for (const who of ["Somebody", "someone", "Somebody Jones"]) await woke(who);
+  expect(got.filter((g) => g["op"] === "do").map((g) => g["what"])).toEqual(["say to them: Evening! Did you need the sheriff?", "say to them: Evening! Did you need the sheriff?", "say to Somebody Jones: Evening! Did you need the sheriff?"]);
+});

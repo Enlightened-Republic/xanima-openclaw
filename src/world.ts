@@ -636,7 +636,7 @@ export class World {
   aloud(agentId: string, to: string, says: string, id: string): Promise<ActResult> {
     return this.inLine(agentId, async () => {
       const r = await this.send(agentId, { what: `say to ${to}: ${says}` }, id);
-      if (!r.ok) this.notes.set(agentId, { text: `${to} didn't hear what you said: ${r.why}`, others: r.others === true });
+      if (!r.ok) this.notes.set(agentId, { text: `${to === "them" ? "They" : to} didn't hear what you said: ${r.why}`, others: r.others === true });
       return r.ok ? { ok: true, did: r.did } : { ok: false, why: r.why };
     });
   }
