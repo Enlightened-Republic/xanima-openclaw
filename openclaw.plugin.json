@@ -1146,6 +1146,12 @@
                                 "minimum": 0,
                                 "description": "Most glances in 24 hours for each agent, counted since OpenClaw started (default: no limit)."
                               },
+                              "calmSeconds": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 10,
+                                "description": "Seconds between two pictures while nothing before them changes (default 3; 0 is one each second, always)."
+                              },
                               "everySeconds": {
                                 "type": "number",
                                 "minimum": 0,
