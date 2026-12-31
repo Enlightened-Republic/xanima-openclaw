@@ -148,8 +148,9 @@ export function facing(where: Obj, me = "", waits = new Waits()): { where: Obj; 
     return { visitor: by?.["visitor"], owner: by?.["owner"], fromId: by?.["owner"] === true ? "owner" : undefined, ...n, id: `news-${plain(n["id"], 80)}`, from, says: `(without a word: ${what.slice(from.length).trim()})`, toYou: true };
   };
   const touches = news.map(touched), done = touches.filter((t): t is Obj => t !== null);
+  // On a silent phone a text comes in unheard, and is there as new once the phone is on again.
   // What reaches them from afar: a text, a phone that rings, a voice on the line, a report. It wakes them like a word, and is answered in its own way.
-  const afar = waits.newest([...all(where["texts"], 500).map((x): Obj => ({ kind: x["group"] ? "text to a group" : "by text", ...x })), ...all(where["alerts"], 500)].filter((x) => x["id"] !== undefined && (plain(x["says"], 300) || plain(x["kind"], 40))), MOST_AFAR).map((x) => {
+  const afar = waits.newest([...(obj(senses["phone"])["silent"] === true ? [] : all(where["texts"], 500)).map((x): Obj => ({ kind: x["group"] ? "text to a group" : "by text", ...x })), ...all(where["alerts"], 500)].filter((x) => x["id"] !== undefined && (plain(x["says"], 300) || plain(x["kind"], 40))), MOST_AFAR).map((x) => {
     const how = list0(x["answer"]).map((a) => plain(a, 100)).filter(Boolean), says = `(${plain(x["kind"], 40) || "from afar"}) ${plain(x["says"], 300)}`.trim();
     return { how, words: how.find((a) => /(?:\.\.\.|\u2026)$/.test(a)) ?? "", h: known({ ...x, id: `afar-${plain(x["id"], 80)}`, says, toYou: true, afar: true }) };
   });

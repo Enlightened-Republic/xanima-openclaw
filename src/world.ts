@@ -38,6 +38,10 @@
 //                                                or has `toYou: false` here, and then it wakes nobody.
 //                                                Residents read more in it, and in `senses`: src/residents/town.ts.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
+//                                                `senses.sleep: { hours, sleepy?, asleep?, minutesLeft? }`: hours since they last slept enough. While `asleep`,
+//                                                nothing of their own accord wakes them, the host's check-ins and the jobs in `quietJobs` are left out, and
+//                                                "stay asleep" isn't sent. Somebody who turns to them, an alarm (`alerts`) and a text still wake them.
+//                                                `senses.phone: { silent?, until?, unread? }`: on a silent phone a text wakes nobody, and is new when it is on again.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
 //   ideas  { agent }                             -> { ideas: [{ title, say: [text] }] }   optional: what people do in this world, beyond what is at hand,
 //                                                with [ ] where they put something of their own. Asked when how to act is told in full,
@@ -159,6 +163,11 @@ export const HOLD_MS = 2000;
 /** What they did can be reading a letter or a sign: then this is what it said. */
 export const MAX_DID = 1000;
 const MAX_LATER = 60 * 60_000;
+const LONGEST_SLEEP = 9 * 60 * 60_000;
+/** Going on sleeping is nothing to do: sent to the world, it would end the sleep they are in. */
+const SLEEPS_ON = /^(?:(?:just|simply|quietly|peacefully)\s+)?(?:(?:stay|remain|keep|continue|carry on|go on|lie|rest)\b.*\b(?:asleep|sleep(?:ing)?|in bed|dreaming|napping)\b|(?:go|fall|drift|slip|sink)\s+(?:right\s+)?back\s+(?:to\s+sleep|asleep|off)\b|sleep(?:\s+on)?$|sleep\s+(?:on|until|till|through|some more|a bit more|a little longer)\b)/i;
+const GETS_UP = /\b(?:awake|wake|get up|getting up|stay up|stop|don't|do not|not|instead)\b/i;
+export const sleepsOn = (what: string): boolean => SLEEPS_ON.test(what.trim()) && !GETS_UP.test(what.replace(/\b(?:until|till|before)\b.*$/i, ""));
 
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
 const lines = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => line(x, max)).filter(Boolean) : []);
@@ -309,7 +318,8 @@ export class World {
       const j = JSON.parse(text) as unknown;
       if (!j || typeof j !== "object") throw new Error("its answer is not an object");
       this.down.delete(s.url);
-      if ((j as { off?: unknown }).off === true) return null; // whoever runs the world took this one out for now
+      if ((j as { off?: unknown }).off === true) { this.rests.delete(agent); return null; } // whoever runs the world took this one out for now
+      if (op === "where") this.rested(agent, j as Record<string, unknown>);
       return opened(j as Record<string, unknown>);
     } catch (err) {
       if (extra) return null;
@@ -319,6 +329,17 @@ export class World {
       return null;
     }
   }
+
+  /** Who sleeps there, as the world said last (`senses.sleep`), and until when. An hour without an answer wakes nobody. */
+  private readonly rests = new Map<string, number>();
+  private rested(agent: string, said: Record<string, unknown>): void {
+    const sleep = core.readSleep((said["senses"] as { sleep?: unknown } | null | undefined)?.sleep);
+    if (sleep?.asleep) this.rests.set(agent, Date.now() + Math.min(sleep.minutesLeft !== undefined ? sleep.minutesLeft * 60_000 : LONGEST_SLEEP, LONGEST_SLEEP)); else this.rests.delete(agent);
+  }
+  /** Are they really asleep, by what the world said last? */
+  sleeps(agentId: string): boolean { return (this.rests.get(agentId) ?? 0) > Date.now(); }
+  /** The same, asked now. */
+  async sleepsNow(agentId: string): Promise<boolean> { if (this.has(agentId)) await this.ask("where", agentId); return this.has(agentId) && this.sleeps(agentId); }
 
   /** Worlds that don't say what people do there. */
   private readonly without = new Set<string>();
@@ -445,6 +466,7 @@ export class World {
   goOn(agentId: string, mine = false): Promise<core.Whereabouts | undefined> {
     return this.inLine(agentId, async () => {
       const { w, runs } = await this.now(agentId);
+      if (w && !mine && this.sleeps(agentId)) return w; // what comes next keeps until they are up
       if (!w || (!mine && [...holds().values()].some((h) => h.agentId === agentId && !h.thinks))) return w; // a turn of theirs is doing something: it has the say
       const it = await this.o.intent.get(agentId);
       if (!it || it.end) return w;
@@ -643,6 +665,7 @@ export class World {
   private async begin(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
     const fail = (why: string, others = false): ActResult => { if (!session) this.notes.set(agentId, { text: `What you tried last didn't work: ${why}`, others }); return { ok: false, why, ...(others ? { others } : {}) }; };
     if (a.error) return fail(a.error);
+    if (a.what && !a.at && sleepsOn(a.what.replace(TELL, "")) && splitSteps(a.what).acts.length === 1 && (await this.sleepsNow(agentId))) return { ok: true, did: "you sleep on" };
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
     const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
     if (a.at) { // turning their eyes to a spot in a picture: no step of a plan, no habit

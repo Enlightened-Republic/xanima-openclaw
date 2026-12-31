@@ -616,6 +616,14 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
   };
 }
 
+/** A check-in that is there because something happened, not because it is time. */
+const cameUp = (prompt: string): boolean => /^(?:An async command (?:completion event was triggered|you ran earlier)|A scheduled (?:reminder|cron event) (?:has been|was) triggered)\b/m.test(prompt);
+/** OpenClaw starts a job's words with "[cron:<id> <name>]". */
+const quietJob = (list: unknown, id: string | undefined, prompt: string): boolean => {
+  const name = /^\[cron:\S+\s+([^\]\n]*)\]/.exec(prompt)?.[1]?.trim().toLowerCase();
+  return Array.isArray(list) && list.some((x) => typeof x === "string" && x.trim() !== "" && (x === id || x.trim().toLowerCase() === name));
+};
+
 /** So long a step waits for what they notice to be on its way. */
 const NOTICE_HEAD_START_MS = 150;
 
@@ -626,7 +634,7 @@ export type HostApi = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerTool?: (t: any, o?: any) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  on: (hook: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number }) => void;
+  on: (hook: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number; eligibleTriggers?: readonly string[] }) => void;
   registerCommand?: (c: { name: string; description: string; acceptsArgs: boolean; requireAuth: boolean; handler: (ctx: { args?: string; senderIsOwner?: boolean }) => Promise<{ text: string }> }) => void;
   lifecycle: { registerRuntimeLifecycle: (l: { id: string; description?: string; cleanup?: (ctx: { reason: string }) => void }) => void };
 };
@@ -681,6 +689,16 @@ export function registerSelfWake(api: HostApi, o: {
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
     pulseMs: Math.max(1, Number.isFinite(secs) ? secs : 60) * 1000,
   });
+  // Really asleep: a check-in would only wake them, and so would a job that looks at where they are (`world.quietJobs`). It is left out before any model is asked.
+  // What came of something they are waiting for, and a reminder they set, still get through, and so does every other job.
+  if (world.on) api.on("before_agent_reply", async (e: { cleanedBody?: string } | undefined, ctx: { trigger?: string; jobId?: string } | undefined) => {
+    const a = o.resolveAgentId(ctx), body = e?.cleanedBody ?? "";
+    if (!["heartbeat", "cron"].includes(ctx?.trigger ?? "") || !o.agents().includes(a) || !core.selfWakeOn(inner(o.liveInner()), a)) return;
+    if (ctx!.trigger === "heartbeat" ? cameUp(body) : !quietJob((liveSelf()?.world as { quietJobs?: unknown } | undefined)?.quietJobs, ctx!.jobId, body)) return;
+    if (!(await world.sleepsNow(a))) return;
+    o.log.info(fields({ agentId: a, op: "self_wake.asleep", outcome: "left_out", what: ctx!.trigger }));
+    return { handled: true, reason: "asleep" };
+  }, { timeoutMs: 5000, eligibleTriggers: ["heartbeat", "cron"] });
   api.on("gateway_start", () => { w.arm(); const f = (api.session?.workflow as { steerActiveRun?: Steer } | undefined)?.steerActiveRun; if (f) shared().steer = f; });
   api.on("gateway_stop", () => { w.disarm(); });
   api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { w.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });

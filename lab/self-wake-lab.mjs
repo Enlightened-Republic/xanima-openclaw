@@ -15,6 +15,7 @@ import { PNG } from "pngjs";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
+import { createServer as createHttp } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -861,6 +862,31 @@ try {
   await stop(g); await stop(chatty);
   }
   await stop(model);
+
+  if (HAS_HEARTBEAT && part("asleep")) {
+  // The host's own check-ins and jobs, while the body is really asleep in its world.
+  let asleep = true;
+  const bed = createHttp((q, r) => { let b = ""; q.on("data", (d) => { b += d; }).on("end", () => { const op = JSON.parse(b || "{}").op; r.end(JSON.stringify(op === "where" ? { place: "home", senses: { sleep: asleep ? { hours: 0, asleep: true, minutesLeft: 400 } : { hours: 2 } } } : { ok: true, sees: [], can: [] })); }); });
+  await new Promise((ok) => bed.listen(tp, "127.0.0.1", ok));
+  for (const a of AGENTS) rmSync(join(brains, a), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const own = start([join(HERE, "pretend-model.mjs")]);
+  EXTRA = { heartbeat: { every: "13s", target: "none" } };
+  g = await gateway({ enabled: true, agents: ["labmoss"], unlimited: AGENTS, world: { url: town, quietJobs: ["Town patrol"] } }, {}, null);
+  const n0 = asked().length, left = () => g.out.split('"op":"self_wake.asleep"').length - 1;
+  await until("check-ins", 30, () => left() >= 2);
+  check("asleep: check-ins are left out and no model is asked", left() >= 2 && asked().slice(n0).filter((c) => c.who !== "labfern").length === 0, `${left()} left out, ${asked().length - n0} questions to the model`);
+  const job = (name) => { const r = call("cron.add", { name, enabled: true, agentId: "labmoss", schedule: { kind: "every", everyMs: 3_600_000 }, sessionTarget: "isolated", wakeMode: "now", payload: { kind: "agentTurn", message: `Do this: ${name}.` }, delivery: { mode: "none" } }), id = /"id":\s*"([^"]+)"/.exec(r)?.[1]; return id ? call("cron.run", { id, mode: "force" }) : r; };
+  const n1 = asked().length, l1 = left(), p1 = job("Town patrol"); await sleep(5000);
+  check("the job the owner named is left out too", !asked().slice(n1).some((c) => /Town patrol/.test(c.prompt)), p1.slice(0, 200));
+  job("Morning news"); await until("the other job", 30, () => asked().slice(n1).some((c) => /Morning news/.test(c.prompt)));
+  check("every other job runs", asked().slice(n1).some((c) => /Morning news/.test(c.prompt)));
+  asleep = false; const n2 = asked().length; await until("a check-in", 40, () => asked().length > n2); await sleep(1000);
+  check("up again: check-ins run as before", asked().length > n2, asked().at(-1)?.prompt?.slice(0, 160));
+  const failed = g.out.split("\n").filter((l) => /self_wake/.test(l) && /"outcome":"error"/.test(l));
+  check("nothing went wrong on the way", !failed.length, failed.slice(0, 2).join("\n"));
+  if (process.env.LAB_SHOW) console.log(call("last-heartbeat", {}), g.out.slice(-6000));
+  await stop(g); bed.closeAllConnections(); bed.close(); await stop(own); EXTRA = {};
+  }
 
   if (part("failures")) {
   const slow = start([join(HERE, "pretend-model.mjs")], { MODEL_MODE: "slow" });
