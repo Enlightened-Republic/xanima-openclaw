@@ -931,6 +931,88 @@
                         "minimum": 0,
                         "description": "With a body in a world: minutes of nothing going on before they think of the next thing, by day. 0 is never. Default 90."
                       },
+                      "overSeconds": {
+                        "type": "number",
+                        "minimum": 5,
+                        "description": "With a body in a world: the least time between two wakes because something they did there is over. Default 60."
+                      },
+                      "contactOnly": {
+                        "type": "boolean",
+                        "description": "Only somebody reaching out wakes them: a text, a letter, an @, a word to them in a world."
+                      },
+                      "sleeps": {
+                        "type": "boolean",
+                        "description": "Nothing of their own accord wakes them between 23 and 7 o'clock."
+                      },
+                      "perAgent": {
+                        "type": "object",
+                        "description": "How often one agent wakes, by its id: any of these settings, for this one alone. With a separate brain service, set it there.",
+                        "additionalProperties": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "howToCheck": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "description": "How this one looks at their phone, mailbox and feed, instead of contact.howToCheck. Empty: nothing is said about it.",
+                              "properties": {
+                                "phone": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                },
+                                "mail": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                },
+                                "feed": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                }
+                              }
+                            },
+                            "dailyMax": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "restMinutes": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "sameWantHours": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "quietMinutes": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "hangoutTurns": {
+                              "type": "number",
+                              "minimum": 1
+                            },
+                            "talksPerHour": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "idleMinutes": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "overSeconds": {
+                              "type": "number",
+                              "minimum": 5
+                            },
+                            "contactOnly": {
+                              "type": "boolean",
+                              "description": "Only somebody reaching out wakes them: a text, a letter, an @, a word to them in a world."
+                            },
+                            "sleeps": {
+                              "type": "boolean",
+                              "description": "Nothing of their own accord wakes them between 23 and 7 o'clock."
+                            }
+                          }
+                        }
+                      },
                       "talksPerHour": {
                         "type": "number",
                         "minimum": 0,
@@ -959,6 +1041,10 @@
                           "tokenFile": {
                             "type": "string",
                             "description": "Instead of tokenEnv, a file with each agent's own bearer token: {agentId} in the path is the agent, ~ is your home folder. An agent without one stays out of the world."
+                          },
+                          "present": {
+                            "type": "boolean",
+                            "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
                           },
                           "agents": {
                             "type": "object",
@@ -989,6 +1075,14 @@
                                     "tokenFile": {
                                       "type": "string",
                                       "description": "Instead of tokenEnv, a file with the bearer token; {agentId} in the path is the agent."
+                                    },
+                                    "as": {
+                                      "type": "string",
+                                      "description": "The id this agent goes by in that world, when it isn't the one it has here."
+                                    },
+                                    "present": {
+                                      "type": "boolean",
+                                      "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
                                     }
                                   }
                                 }

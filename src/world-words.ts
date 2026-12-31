@@ -40,24 +40,36 @@ export function visitorsIn(j: Json): Map<number, string> {
   }
   return m;
 }
+/** Said by the person the world belongs to, and the world is sure of it. Nobody else can say so: a name proves nothing. */
+const sure = (v: unknown): boolean => { const o = v as Json | null | undefined; return o?.["owner"] === true || o?.["mayor"] === true; };
 /** The same answer with the words where the marks are. `can` keeps its marks: what is there is what they say to do it. */
 export function opened(j: Json): Json {
   const said = visitorsIn(j);
   if (!said.size) return j;
+  // The marks that stand for words of whoever the world vouches for: it says so with the words, or where they are told.
+  const own = new Map((j["visitors"] as Array<Json | null>).filter(sure).map((v) => [Number(v!["n"]), tame(v!["from"], 40) || "somebody"]));
+  const vouch = (v: unknown, deep = 0): void => {
+    if (!v || typeof v !== "object" || deep > 6) return;
+    if (!Array.isArray(v) && sure(v)) { const o = v as Json, n = /^\s*\[visitor (\d{1,4})\]\s*$/.exec(typeof o["says"] === "string" ? o["says"] : "")?.[1]; if (n) own.set(Number(n), tame(o["from"], 40) || own.get(Number(n)) || "somebody"); }
+    for (const x of Object.values(v)) vouch(x, deep + 1);
+  };
+  vouch(j);
   const all = (s: string) => { const m = /^\s*\[visitor (\d{1,4})\]\s*$/.exec(s); return m ? said.get(Number(m[1])) : undefined; };
-  const open = (v: unknown, key: string, max: number, visitor: boolean): unknown => {
+  const open = (v: unknown, key: string, max: number, visitor: boolean, vouched = false): unknown => {
     if (typeof v === "string") {
       if (key === "says") { const w = all(v); if (w !== undefined) return w; }
-      if (key === "from" || key === "name") { const w = all(v)?.slice(0, 40); if (w !== undefined) return visitor ? w : `a visitor called ${w}`; }
-      return v.replace(MARK, (mark, n: string) => { const w = said.get(Number(n)); return w === undefined ? mark : quoted(w.slice(0, max)); });
+      if (key === "from" || key === "name") { const w = all(v)?.slice(0, 40); if (w !== undefined) return visitor || vouched ? w : `a visitor called ${w}`; }
+      // Already between quotes, such as `Ann says: "[visitor 1]"`: one pair is enough.
+      return v.replace(/["“„]\[visitor (\d{1,4})\]["”“]/g, (whole, n: string) => { const w = said.get(Number(n)); return w === undefined ? whole : own.has(Number(n)) ? `"${w.slice(0, max)}"` : quoted(w.slice(0, max)); }).replace(MARK, (mark, n: string) => { const w = said.get(Number(n)); const of = own.get(Number(n)); return w === undefined ? mark : of ? `${of}'s words "${w.slice(0, max)}"` : quoted(w.slice(0, max)); });
     }
     if (Array.isArray(v)) return v.map((x) => open(x, key, max, false));
     if (!v || typeof v !== "object") return v;
     const o = v as Json;
     // All they say is a stranger's: then it is from one, also when the world forgot to say so.
-    const theirs = o["visitor"] === true || (typeof o["says"] === "string" && all(o["says"]) !== undefined);
+    // Not for whoever the world vouches for.
+    const theirs = !sure(o) && (o["visitor"] === true || (typeof o["says"] === "string" && all(o["says"]) !== undefined));
     const r: Json = Object.create(null) as Json;
-    for (const [k, x] of Object.entries(o)) r[k] = AS_IS.has(k) ? x : open(x, k, k === "senses" ? IN_SENSES : k === "did" || k === "why" ? SAYS : max, theirs);
+    for (const [k, x] of Object.entries(o)) r[k] = AS_IS.has(k) ? x : open(x, k, k === "senses" ? IN_SENSES : k === "did" || k === "why" ? SAYS : max, theirs, sure(o));
     if (theirs) r["visitor"] = true;
     return { ...r };
   };
