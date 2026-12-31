@@ -43,6 +43,9 @@
 //                                                "stay asleep" isn't sent. Somebody who turns to them, an alarm (`alerts`) and a text still wake them.
 //                                                `senses.phone: { silent?, until?, unread? }`: on a silent phone a text wakes nobody, and is new when it is on again.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
+//   seen   { agent, texts: [id] }                -> { read: [id], left: [id] }   optional: they were given the words of these `texts` in a turn that went well,
+//                                                so they need not stay new on the phone. Never after a turn that was cut off. What is in
+//                                                `left` is named again with the next one, as long as it stands in `texts`.
 //   ideas  { agent }                             -> { ideas: [{ title, say: [text] }] }   optional: what people do in this world, beyond what is at hand,
 //                                                with [ ] where they put something of their own. Asked when how to act is told in full,
 //                                                and told once in a conversation, later only what is new. A world without it answers 400 or 404.
@@ -306,12 +309,12 @@ export class World {
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
   private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES, ms = TIMEOUT_MS): Promise<Record<string, unknown> | null> {
-    const s = this.source(agent), extra = op === "ideas"; // not every world has it, and doing without it is no trouble
-    if (!s || (extra && this.without.has(s.url))) return null;
+    const s = this.source(agent), ideas = op === "ideas", extra = ideas || op === "seen"; // not every world has it, and doing without it is no trouble
+    if (!s || (ideas && this.without.has(s.url))) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
       const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true, ...(this.o.facing && (op === "where" || op === "look") ? { phone: true } : {}) }) });
-      if (extra && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
+      if (ideas && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
       if (text.length > max) throw new Error("its answer is too long");
@@ -379,22 +382,46 @@ export class World {
   }
   /** What was right in front of them when they were asked about last. */
   /** What came from afar lately, by its words, with what an answer looks like there. Kept, because it is off the list as soon as they have read it. */
-  private readonly came = new Map<string, Map<string, string>>();
+  private readonly came = new Map<string, Map<string, { words: string; texts: Array<NonNullable<Afar["text"]>> }>>();
   private fromAfar(agentId: string, all: readonly Afar[]): void {
+    this.listed.set(agentId, new Set(all.flatMap((x) => (x.text ? [x.text.id] : []))));
     if (!all.length) return;
-    const m = this.came.get(agentId) ?? new Map<string, string>();
+    const m: NonNullable<ReturnType<typeof this.came.get>> = this.came.get(agentId) ?? new Map();
     this.came.set(agentId, m);
-    for (const x of all) { m.delete(core.moveKey(x.says)); m.set(core.moveKey(x.says), x.words); }
+    for (const x of all) { m.delete(core.moveKey(x.says)); m.set(core.moveKey(x.says), { words: x.words, texts: all.flatMap((y) => (y.text && core.moveKey(y.says) === core.moveKey(x.says) ? [y.text] : [])) }); }
     while (m.size > 50) m.delete(m.keys().next().value!);
   }
   /** They were woken for what these say. When all of it came from afar, an answer isn't said aloud: how it goes back ("text Ann: ..."), or "" when there is no way. */
   wayBack(agentId: string, woke: string): string | undefined {
-    const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!)));
+    const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!))?.words);
     return ways.length && ways.every((w) => w !== undefined) ? ways.at(-1) : undefined;
   }
   /** With words from afar among those that woke them: the last one who really stands there. */
   standing(agentId: string, woke: string): string | undefined {
     return [...woke.matchAll(/^(?:A visitor called )?(.{1,60}?) says to you: "([^"]*)"/gm)].filter((m) => this.came.get(agentId)?.get(core.moveKey(m[2]!)) === undefined).at(-1)?.[1];
+  }
+  /** The texts that are still new to the world, as it said last. */
+  private readonly listed = new Map<string, Set<string | number>>();
+  /** The texts whose words each of their turns was given, and those the world has yet to hear about. */
+  private readonly given = new Map<string, Set<string | number>>();
+  private readonly unsaid = new Map<string, Set<string | number>>();
+  /** A turn of theirs is given these words. What is a text in them, they have read then, without opening their phone. */
+  gives(agentId: string, session: string, words: string): void {
+    const ids = [...words.matchAll(/(?: says to you|^And): "([^"\n]*)"/gm)].flatMap((m) => { const t = this.came.get(agentId)?.get(core.moveKey(m[1]!))?.texts ?? []; return (t.length > 1 ? t.filter((x) => x.from && words.includes(x.from)) : t).map((x) => x.id); });
+    if (!ids.length) return;
+    const k = `${agentId}\n${session}`, s = this.given.get(k) ?? new Set();
+    this.given.set(k, s);
+    for (const id of ids) s.add(id);
+  }
+  /** That turn is over. When it went well the world hears which texts they have read, so that they don't stay new on the phone. After a turn that was cut off they do, and come again. */
+  async haveRead(agentId: string, session: string, well: boolean): Promise<void> {
+    const k = `${agentId}\n${session}`, now = this.given.get(k);
+    this.given.delete(k);
+    if (!well || !now) return;
+    const old = [...(this.unsaid.get(agentId) ?? [])].filter((id) => this.listed.get(agentId)?.has(id)), ids = [...new Set([...old, ...now])].slice(-200);
+    const j = await this.ask("seen", agentId, { texts: ids }), done = new Set(Array.isArray(j?.["read"]) ? j["read"].map(String) : []);
+    // One before it in the same chat that they weren't given yet holds it back: named again with that one.
+    this.unsaid.set(agentId, new Set(ids.filter((id) => !done.has(String(id)))));
   }
   private readonly faced = new Map<string, { lines: (woke: string) => string[]; held: readonly Offer[] }>();
   /** The ids of what they hear now and is or may be for them. null: no answer. Without `heard` this world doesn't say what is heard. */

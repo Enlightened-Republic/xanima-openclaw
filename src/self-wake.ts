@@ -355,6 +355,7 @@ export class SelfWaker {
     const session = selfWakeSessionKey(agentId, wake.session), world = this.o.world?.has(agentId) ? this.o.world : undefined;
     shared().inTurn.delete(turnKey(agentId, session));
     if (world) {
+      void world.haveRead(agentId, session, r.ok);
       await world.turnOver(agentId, session, r.ok);
       if (r.ok) {
         // Words and what they do come in one answer. The wake's id makes it one act, whatever happens after this.
@@ -408,6 +409,7 @@ export class SelfWaker {
     // What happened to them there, or what they saw, can have somebody's words in it too.
     const woke = wake.kind === "world" ? { text: wake.prompt, others: othersSpeak(wake.prompt) } : undefined;
     for (const h of [woke, heard]) outsideWords().willRead(session, h);
+    this.o.world?.gives(agentId, session, wake.prompt);
     const { runId } = await rt.run({ sessionKey: session, message: scene ? `${prompt}\n\n${scene}` : prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
     for (const until = Date.now() + MAX_TURN_MS; Date.now() < until && !this.stopped;) {
       const r = await rt.waitForRun({ runId, timeoutMs: WAIT_MS });
@@ -438,6 +440,7 @@ export class SelfWaker {
     const world = this.o.world;
     if (!world) return;
     // An earlier one here that never said it ended. One that only thinks is this one, seen from the moment it was woken.
+    if (!isSelfWakeSessionKey(sessionKey)) void world.haveRead(agentId, sessionKey ?? "", false);
     if (!world.onlyThinks(agentId, sessionKey)) void world.turnOver(agentId, sessionKey, false);
     if (this.o.isOn(agentId)) world.thinks(agentId, sessionKey ?? "");
   }
@@ -468,6 +471,7 @@ export class SelfWaker {
     await world.told(agentId);
     // Somebody may be talking to them meanwhile. Waiting for the turn to end would make them answer late, or not know they were answered.
     const w = await world.where(agentId), words = w?.heard?.length ? ((await Promise.resolve(this.o.store.hear(agentId, w)).catch(() => null)) ?? "") : "";
+    world.gives(agentId, sessionKey ?? "", words);
     const heard: Heard = { text: [r?.did, r?.why, words, around?.text].filter(Boolean).join("\n"), others: r?.others === true || around?.others === true || !!words };
     // Said as plain done, they would take themselves to be there already, find they aren't, and set off again and again.
     const did = r?.ok ? (busy ? `You're at it: ${full(r.did || what)} What takes time goes on by itself, also after this turn${busy.ms ? `, for about ${Math.ceil(busy.ms / 1000)} seconds more` : ""}. No need to do it again.` : `Done: ${full(r.did || what)}`) : "";
@@ -479,6 +483,7 @@ export class SelfWaker {
     const world = this.o.world!, w = await world.where(agentId), words = w?.heard?.length ? ((await Promise.resolve(this.o.store.hear(agentId, w)).catch(() => null)) ?? "") : "";
     const { text: scene, heard } = await world.read(agentId, "", session);
     await world.told(agentId);
+    world.gives(agentId, session ?? "", words);
     return { heard: { text: [first, words, heard?.text].filter(Boolean).join("\n"), others: others || heard?.others === true || !!words }, text: [first, words, w?.place ? `Where you are: ${full(w.place)}` : "", scene || "The world does not answer right now."].filter(Boolean).join("\n") };
   }
   /** One turn can't go on for ever: the conversation has to be kept and slept on now and then. After that they are asked again in a turn of its own. */
@@ -502,6 +507,7 @@ export class SelfWaker {
   async noteTurn(agentId: string, ctx: { sessionKey?: string; trigger?: string } | undefined, well = true): Promise<void> {
     shared().inTurn.delete(turnKey(agentId, ctx?.sessionKey));
     void this.o.world?.turnOver(agentId, ctx?.sessionKey, well);
+    if (!isSelfWakeSessionKey(ctx?.sessionKey)) void this.o.world?.haveRead(agentId, ctx?.sessionKey ?? "", well); // one they were woken for ends in `turn`
     if (well) this.signedOut.delete(agentId); // a heartbeat's turn proves it as well
     if (this.called.delete(agentId)) void this.outside(() => this.nudge([agentId])); // they were spoken to while busy
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
