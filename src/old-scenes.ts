@@ -3,7 +3,7 @@
 //
 // Only OpenClaw's own conversations: Claude Code keeps its own copy, which no plugin can change.
 
-const PICTURE = "(You looked at a picture here. It isn't kept: brain_look shows you what is there now.)";
+const PICTURE = "(You looked at a picture here. It isn't kept: brain_look shows you what is there now.)", PHOTO = "(You looked at this photo here. It isn't kept: brain_look with the same photo shows it again.)";
 
 type Message = { content?: string | { type?: string }[]; [k: string]: unknown };
 type Ctx = { agentId?: string; sessionKey?: string; toolName?: string } | undefined;
@@ -14,6 +14,7 @@ export function registerOldScenes(api: { on: unknown }, has: (agentId: string) =
   (api.on as On).call(api, "tool_result_persist", (e, ctx) => {
     const m = e?.message, agentId = ctx?.agentId ?? /^agent:([^:]+):/.exec(ctx?.sessionKey ?? "")?.[1] ?? "";
     if ((ctx?.toolName ?? e?.toolName) !== "brain_look" || !Array.isArray(m?.content) || !m.content.some((p) => p?.type === "image") || !has(agentId)) return;
-    return { message: { ...m, content: m.content.map((p) => (p?.type === "image" ? { type: "text", text: PICTURE } : p)) } };
+    const kept = m.content.some((p) => p?.type === "text" && /^This is the photo\b/.test((p as { text?: string }).text ?? "")) ? PHOTO : PICTURE;
+    return { message: { ...m, content: m.content.map((p) => (p?.type === "image" ? { type: "text", text: kept } : p)) } };
   });
 }

@@ -602,10 +602,15 @@ start with, and what they cost.
 - **Something can catch their eye.** What a person would stop for wakes them, once. So does
   someone they know who comes along, half an hour or more after they last saw them.
 - **`brain_look`** gives their own mind the picture itself, sharp. `at: "the bakery"`
-  turns their eyes to where they last saw it.
+  turns their eyes to where they last saw it. If they never saw it, or too long ago, the world
+  is asked for it by name.
 - **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
   `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
   this, without a world or a glance model. Their model has to take pictures.
+- **Photos on their phone.** In a world that has them, they hear once in a conversation about a
+  new photo, and about one that came with a text. `photo: "<its id>"` or `photo: "last"` opens
+  it, so they see the picture itself. Writing in a photo counts as somebody else's words, also
+  in one they took themselves.
 - **A brain service without schema v38** can't keep what they see. `"keep": "here"` puts it
   in a small file beside OpenClaw instead. If that file can't be opened, they still see, and
   forget it when OpenClaw stops. Everything works except being woken by a sight.

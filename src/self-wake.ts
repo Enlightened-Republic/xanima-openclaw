@@ -24,7 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
-import { eyesFolder, Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
+import { full, eyesFolder, Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
 import { FeedNews, type OwnPost } from "./feed-news.js";
 import { KeptFiles, changes } from "./kept.js";
 import { registerTalks, type Talked } from "./talks.js";
@@ -182,7 +182,6 @@ const turnKey = (agentId: string, sessionKey: string | undefined): string => `${
 const shared = (): Shared => { const g = globalThis as unknown as Record<symbol, Shared | undefined>; return (g[PULSE] ??= { timer: null, owner: null, inTurn: new Map() }); };
 
 /** A sentence ends with one full stop, also when the world ended it already. */
-const full = (s = "") => (/[.!?…]["'”)]?$/.test(s.trim()) ? s.trim() : `${s.trim()}.`);
 export class SelfWaker {
   private next = 0;
   private busy = false;
@@ -669,7 +668,7 @@ export function registerSelfWake(api: HostApi, o: {
   const startsOn = (v: unknown, a: string) => core.leftOffOn(inner(v), a) || core.everydayOn(inner(v), a);
   const liveSelf = () => (o.liveInner() as { selfWake?: { contact?: unknown; world?: unknown; eyes?: unknown } } | undefined)?.selfWake;
   const waits = new Map<string, Waits>();
-  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, facing: (w, a) => { let s = waits.get(a); if (!s) waits.set(a, (s = new Waits())); return facing(w, o.nameOf?.(a), s); }, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
+  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, photos: () => !!liveSelf()?.eyes, facing: (w, a) => { let s = waits.get(a); if (!s) waits.set(a, (s = new Waits())); return facing(w, o.nameOf?.(a), s); }, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
   const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf, isOn: (a) => startsOn(o.liveInner(), a), posted: o.store.posted });
   const around = async (a: string, mine: boolean, waitMs: number) => {
     const late = <T>(p: Promise<T>): Promise<T | undefined> => { let t: NodeJS.Timeout | undefined; return Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { t = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(t)); };

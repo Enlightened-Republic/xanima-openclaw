@@ -54,6 +54,10 @@
 //                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
 //                                                or, where a body is a set of drawings, the plainest first:
 //                                                { poses: ["standing", "wave", { name: "arms up", also: ["cheer"] }] }
+//   where and do, asked with `pictures: true`     -> also `pictures: [{ id, about?, by?, from?, at?, own?, visitor? }]`: photos that are new on their phone, or that
+//                                                an act asked for. `by` took it (`own`: they did), `from` sent it. `at` is the local time, without
+//                                                a zone. In `where` one may stay: each conversation is told once. A text brings one as `photo: id`.
+//   see    { agent, photo: id or "last" }         -> { ok, id, jpeg, about?, by?, ... } the same, with the picture. `drawing: true`: not ready yet.
 //   see    { agent, up?, again?, sharp? }        -> { ok, id, jpeg, grey?, place?, walking?, turning?, blocked?, who?, names?, strangers?, people? }
 //                                                What is in front of them, as a JPEG in base64, asked about once a second. `up` is
 //                                                for someone in a turn, who isn't asleep. `again` with an `id` is that same picture,
@@ -103,7 +107,7 @@ import * as core from "xanima-core";
 import { setInHand } from "./tools-in-hand.js";
 import { isSelfWakeSessionKey } from "./system-noise.js";
 import { answering, type Afar, type Offer } from "./residents/town.js";
-import { LONG, marksOf, opened, othersSpeak, quoted, visitorsIn, type Heard } from "./world-words.js";
+import { LONG, marksOf, opened, othersSpeak, quoted, tame, visitorsIn, type Heard } from "./world-words.js";
 
 type Awaitable<T> = T | Promise<T>;
 type Log = { warn: (m: string) => void };
@@ -127,10 +131,25 @@ export interface HabitStore {
 }
 /** Small verbs in plain words (xanima-core's inner-verbs). null: it is none of those, so the words are for the world. */
 export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; did?: string; why?: string } | null>;
-export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
+export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; /** Only turning their eyes, to what the words name. */ look?: true; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** It didn't work, and what came after it is being done all the same. */ went?: true; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
 /** `go`: still to be done. `skipped`: not done, because it leaned on what didn't work. `ask`: they want to hear about it when the rest is done. */
 export interface Refused { why: string; go: string[]; skipped: string[]; ask?: boolean; others?: boolean }
+/** A photo on their phone, without the picture. */
+export interface Photo { id: string; about: string; by: string; from: string; at: string; own: boolean; visitor: boolean; /** It came with a text. */ text?: true }
+const photosOf = (list: unknown, more: { text?: true } = {}): Photo[] => (Array.isArray(list) ? list.slice(0, 20) : []).flatMap((p: Record<string, unknown> | null) => {
+  const id = typeof p?.["id"] === "string" || typeof p?.["id"] === "number" ? String(p["id"]) : "";
+  // The id is said back to us in a call, so nothing but an id gets through.
+  return /^[\w.:-]{1,120}$/.test(id) ? [{ id, about: tame(p!["about"], 160), by: tame(p!["by"], 40), from: tame(p!["from"], 40), at: clock(p!["at"]), own: p!["own"] === true, visitor: p!["visitor"] === true, ...more }] : [];
+});
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** "2027-01-01T11:33" is the time there, so it is never counted into another zone. */
+const clock = (at: unknown): string => { const m = /^\d{4}-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(typeof at === "string" ? at : ""), month = m && MONTHS[Number(m[1]) - 1]; return month ? `${month} ${Number(m![2])} at ${m![3]}` : ""; };
+/** "outside the bakery, taken by you, January 1 at 11:33" */
+export const aboutPhoto = (p: Photo): string => {
+  const who = (n: string) => (p.visitor && !/^a visitor/.test(n) ? `a visitor called ${n}` : n);
+  return [p.about, p.own ? "taken by you" : p.by ? `taken by ${who(p.by)}` : "", p.from ? `sent by ${p.by || p.own ? p.from : who(p.from)}` : "", p.at].filter(Boolean).join(", ");
+};
 /** What is before their eyes. `jpeg` and `grey` in base64. */
 const inPicture = (list: unknown[]): NonNullable<Seen["people"]> => list.slice(0, 40).flatMap((p) => {
   const { name, x, y, head, close } = (p ?? {}) as { name?: unknown; x?: unknown; y?: unknown; head?: unknown; close?: unknown }, n = lines([name], 1, 40)[0];
@@ -146,6 +165,8 @@ export interface WorldOptions {
   fit?: (where: Record<string, unknown>, agentId: string) => Record<string, unknown>;
   /** The same for whoever has a life outside it too: what is right in front of them, and what they can say yes or no to. Instead of `fit`. */
   facing?: (where: Record<string, unknown>, agentId: string) => { where: Record<string, unknown>; lines: (woke: string) => string[]; held: readonly Offer[]; afar?: readonly Afar[] };
+  /** Can they open a photo (brain_look)? Then the world is asked for what is on their phone. */
+  photos?: () => boolean;
   /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
   forgets?: true;
   moves: MoveStore;
@@ -162,6 +183,7 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
+export const NO_ANSWER = "the world did not answer";
 /** All they are told of what people do in a world. */
 const MAX_IDEAS = 7000;
 const TEACH_EVERY = 20, TEACH_MS = 3 * 60 * 60_000;
@@ -318,7 +340,7 @@ export class World {
     if (!s || (ideas && this.without.has(s.url))) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
-      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true, ...(this.o.facing && (op === "where" || op === "look") ? { phone: true } : {}) }) });
+      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true, ...((op === "where" || op === "do") && this.o.photos?.() ? { pictures: true } : {}), ...(this.o.facing && (op === "where" || op === "look") ? { phone: true } : {}) }) });
       if (ideas && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
@@ -440,6 +462,11 @@ export class World {
     const said = await this.ask("where", agentId), j = said && this.fits(said, agentId), f = j?.["finished"] as Record<string, unknown> | null | undefined;
     if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
     const w = core.readWhereabouts(j);
+    if (!this.o.photos?.()) this.photos.delete(agentId);
+    else if (said) {
+      const phone = (said["senses"] as { phone?: { silent?: unknown } } | null | undefined)?.phone, texts = phone?.silent === true || !Array.isArray(said["texts"]) ? [] : said["texts"];
+      this.photos.set(agentId, [...photosOf(said["pictures"]), ...texts.slice(-20).flatMap((t: Record<string, unknown> | null) => (t?.["photo"] ? photosOf([{ id: t["photo"], from: t["from"], visitor: t["visitor"] === true && t["owner"] !== true && t["mayor"] !== true }], { text: true }) : []))]);
+    }
     if (j) this.expect(agentId, j["readyIn"]);
     const ms = typeof j?.["readyIn"] === "number" && j["readyIn"] > 0 ? j["readyIn"] : undefined, runs = w?.moving === true || ms !== undefined;
     if (j && !runs) this.since.delete(agentId);
@@ -448,6 +475,27 @@ export class World {
     // What says "almost over" again and again for that long isn't: walking in and out of a door, for example.
     if (w && runs && Math.max(ms ?? 0, Date.now() - this.since.get(agentId)!) <= SOON_OVER) w.busy = true;
     return { ...(w ? { w } : {}), runs, ...(ms ? { ms } : {}) };
+  }
+  /** The photos the world named last, those an act of theirs asked for, and which each conversation was told of. */
+  private readonly photos = new Map<string, Photo[]>();
+  private readonly fetched = new Map<string, Photo[]>();
+  private readonly photosTold = new Map<string, Set<string>>();
+  private newPhotos(agentId: string, session: string | undefined): Photo[] {
+    const asked = this.fetched.get(agentId) ?? [], k = key(agentId, session ?? ""), told = this.photosTold.get(k) ?? new Set<string>();
+    this.fetched.delete(agentId);
+    const all = [...asked, ...(this.photos.get(agentId) ?? []).filter((p) => !told.has(p.id))].filter((p, i, l) => l.findIndex((x) => x.id === p.id) === i).slice(0, 5);
+    for (const p of all) told.add(p.id);
+    while (told.size > 100) told.delete(told.values().next().value!);
+    if (session !== undefined && told.size) { this.photosTold.delete(k); this.photosTold.set(k, told); if (this.photosTold.size > 500) this.photosTold.delete(this.photosTold.keys().next().value!); }
+    return all;
+  }
+  /** A photo on their phone, with the picture. null: no answer. */
+  async photo(agentId: string, id: string): Promise<{ photo: Photo; jpeg: string } | { why: string } | null> {
+    const j = await this.ask("see", agentId, { photo: id }, MAX_PICTURE, PICTURE_MS);
+    if (!j) return null;
+    if (j["drawing"] === true) return { why: "That picture isn't ready yet. It takes a few seconds." };
+    const [photo] = photosOf([j]);
+    return j["ok"] !== false && photo && typeof j["jpeg"] === "string" && j["jpeg"] ? { photo, jpeg: j["jpeg"] } : { why: tame(j["why"], 200) || "That picture can't be opened." };
   }
   /** Since when something they do there is going on. */
   private readonly since = new Map<string, number>();
@@ -639,10 +687,12 @@ export class World {
     const front = this.faced.get(agentId)?.lines(prompt) ?? [];
     L.push(...front);
     if (note) L.push(note.text);
+    const photos = this.newPhotos(agentId, session), shots = photos.map((p) => `${p.text ? "A picture came with a text" : "A picture on your phone"}${aboutPhoto(p) ? `: ${aboutPhoto(p)}` : ""}. To see it: brain_look with photo "${p.id}".`);
+    L.push(...shots);
     if (runs && prompt) { const m = this.middle(agentId, ms); L.push(`${m[0]!.toUpperCase()}${m.slice(1)} It goes on by itself. Something else you do now cuts it off. Words don't.`); }
     const marks = marksOf(can, visitorsIn(j)), said = [...sees, ...(over ? [over] : []), ...can, ...ideas];
     this.marks.set(agentId, marks);
-    const heard: Heard = { text: [...said, plan, note?.text ?? "", ...marks.values()].filter(Boolean).join("\n"), others: marks.size > 0 || said.some((t) => othersSpeak(t)) || othersSpeak(plan, it?.acts.join("\n")) || note?.others === true };
+    const heard: Heard = { text: [...said, plan, note?.text ?? "", ...photos.map(aboutPhoto), ...marks.values()].filter(Boolean).join("\n"), others: marks.size > 0 || photos.some((p) => p.visitor) || said.some((t) => othersSpeak(t)) || othersSpeak(plan, it?.acts.join("\n")) || note?.others === true };
     const h = await this.habits(agentId);
     if (h) {
       setInHand(agentId, core.toolsInHand(h, Date.now()));
@@ -716,8 +766,8 @@ export class World {
     if (a.what && !a.at && sleepsOn(a.what.replace(TELL, "")) && splitSteps(a.what).acts.length === 1 && (await this.sleepsNow(agentId))) return { ok: true, did: "you sleep on" };
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
     const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
-    if (a.at) { // turning their eyes to a spot in a picture: no step of a plan, no habit
-      const r = await this.send(agentId, { what: line(a.what, 300), at: a.at }, id, because, turn);
+    if (a.at || a.look) { // turning their eyes, to a spot in a picture or to what they name: no step of a plan, no habit
+      const r = await this.send(agentId, { what: line(a.what, 300), ...(a.at ? { at: a.at } : {}) }, id, because, turn);
       if (!r.ok) return fail(r.why, r.others);
       held(r);
       return { ok: true, did: r.did, ...(r.others ? { others: r.others } : {}) };
@@ -868,8 +918,10 @@ export class World {
   }
   private async send(agentId: string, what: object, id: string, because?: string, turn?: string): Promise<Did> {
     const r = await this.ask("do", agentId, { id, ...what, ...(because ? { because } : {}), ...(turn ? { turn } : {}) }), ready = r?.["readyIn"], own = JSON.stringify(what), empty = r?.["ok"] === true && r["changed"] === false && !(typeof ready === "number" && ready > 0);
+    const shots = this.o.photos?.() ? photosOf(r?.["pictures"]) : [];
+    if (shots.length) this.fetched.set(agentId, shots);
     const did = empty ? idle(line(r["did"], MAX_DID)) : line(r?.["did"], MAX_DID), others = did.length > LONG || othersSpeak(did, own) || othersSpeak(line(r?.["why"], 600), own);
-    return { ok: r?.["ok"] === true, ...(empty ? { idle: true } : {}), ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
+    return { ok: r?.["ok"] === true, ...(empty ? { idle: true } : {}), ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || NO_ANSWER, ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string, thinks = false): void {
