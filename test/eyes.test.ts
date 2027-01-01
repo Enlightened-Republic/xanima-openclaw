@@ -449,6 +449,13 @@ describe("what a small model says, as they would have seen it", () => {
     expect(plain("A lamp.", { people: [at(0.5, "mila")] })).toBe("A lamp. Mila is there.");
     const long = plain("A long wall. ".repeat(40), group); expect(long.length).toBeLessThanOrEqual(300); expect(long).toMatch(/wall\. Mila is there, on the left\.$/);
   });
+  it("somebody so close that their face is out of the picture", () => {
+    const s = { who: ["Mila", "Gano"], names: ["Mila", "Gano"], strangers: 0 }, gano = { name: "Gano", x: 0.5, y: 0, head: false as const, close: true as const };
+    expect(plain("A dark panel with buttons.", { ...s, people: [gano] })).toBe("A dark panel with buttons. Gano is very close.");
+    expect(things([{ what: "a woman", x: 0.5, y: 0.5 }], { ...s, people: [{ ...gano, y: 0.5 }, { name: "Mila", x: 0.45, y: 0.3 }] }).map((x) => x.what)).toEqual(["Mila"]); // that spot is no face
+    const crowd = [..."abcdef"].map((c) => ({ name: `Moss${c}`, x: 0.5, y: 0.5 }));
+    expect(plain("A lamp.", { people: [...crowd, gano] })).toMatch(/^A lamp\. Gano is very close\. Mossa is there\./);
+  });
   it("a world that doesn't know who is there changes nothing about people", () => {
     expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
   });

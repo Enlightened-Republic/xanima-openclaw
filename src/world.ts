@@ -130,11 +130,11 @@ export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; di
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
-const inPicture = (list: unknown[]): Array<{ name?: string; x: number; y: number }> => list.slice(0, 40).flatMap((p) => {
-  const { name, x, y } = (p ?? {}) as { name?: unknown; x?: unknown; y?: unknown }, n = lines([name], 1, 40)[0];
-  return typeof x === "number" && typeof y === "number" && x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [{ ...(n ? { name: n } : {}), x, y }] : [];
+const inPicture = (list: unknown[]): NonNullable<Seen["people"]> => list.slice(0, 40).flatMap((p) => {
+  const { name, x, y, head, close } = (p ?? {}) as { name?: unknown; x?: unknown; y?: unknown; head?: unknown; close?: unknown }, n = lines([name], 1, 40)[0];
+  return typeof x === "number" && typeof y === "number" && x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [{ ...(n ? { name: n } : {}), x, y, ...(head === false ? { head } : {}), ...(close === true ? { close } : {}) }] : [];
 });
-export interface Seen { id: string; /** How old the picture is, in ms, where it isn't from just now. */ age?: number; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[]; /** How many more people can be in view, whose names this agent was never told. Given at all: names aren't written over heads there. */ strangers?: number; /** Everybody visible in this picture, and where (0 to 1); a name only for those this agent knows. */ people?: Array<{ name?: string; x: number; y: number }> }
+export interface Seen { id: string; /** How old the picture is, in ms, where it isn't from just now. */ age?: number; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[]; /** How many more people can be in view, whose names this agent was never told. Given at all: names aren't written over heads there. */ strangers?: number; /** Everybody visible in this picture, and where (0 to 1); a name only for those this agent knows. `head: false`: that spot is another part of them, or the edge nearest to them, not their face. `close`: right in front of this agent. */ people?: Array<{ name?: string; x: number; y: number; head?: false; close?: true }> }
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
