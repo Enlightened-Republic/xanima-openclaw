@@ -179,6 +179,25 @@ describe("what can go wrong", () => {
   const done = async (id: string, w: ReturnType<typeof make>, n: number) => { await w.e.tick(id); await until(() => glances.length >= n); await wait(60); };
   afterEach(() => { glances.length = 0; });
 
+  it("no picture for a minute: the log says it once, the status too, and nobody is told that their eyes are open", async () => {
+    let gone = false, sleeps = false; answer = () => seen(1, "Wren sits by the pond.");
+    const info = vi.fn(), warn = vi.fn(), w = make({ log: { info, warn }, world: { has: () => true, act: vi.fn(), asleep: () => sleeps, see: async () => (gone ? null : { id: "p", jpeg: "eA==", grey: Buffer.alloc(768, 9).toString("base64"), moving: false, blocked: false }) } }), id = "dark";
+    const wait10 = async (n: number) => { for (let i = 0; i < n; i++) { w.on(10_001); await w.e.tick(id); } };
+    expect(w.e.status(id)).toBe("no picture yet");
+    await w.e.before(id, "s"); w.on(3000); expect(w.e.status(id)).toBe("last picture 3 s ago");
+    w.store.inFront = (() => ({ text: "In front of you, as you remember it from about 5 minutes ago: An empty bench." })) as never;
+    gone = true; await wait10(2); expect(await w.e.before(id, "s")).toMatch(/^\[Your eyes are open/); // a moment without one is nothing
+    await wait10(4); expect(warn).not.toHaveBeenCalled(); await wait10(6);
+    expect(warn).toHaveBeenCalledTimes(1); expect(warn.mock.calls[0]![0]).toMatch(/"agentId":"dark","op":"self_wake.eyes","outcome":"no_pictures","forSeconds":\d+/);
+    expect(w.e.status(id)).toMatch(/^SEES NOTHING, last picture \d+ (?:s|minutes) ago$/);
+    const said = await w.e.before(id, "s"); expect(said).toMatch(/^\[You can't see anything right now\.[^\n]*\]\nYou remember this from about 5 minutes ago: An empty bench\.$/); expect(said).not.toMatch(/eyes are open|before your eyes/);
+    w.store.inFront = (() => ({ text: "In front of you: A bench." })) as never; expect(await w.e.before(id, "s")).toMatch(/\]\nThe last you saw: A bench\./);
+    gone = false; await wait10(1); expect(info.mock.calls.filter((c) => /"pictures_again","afterSeconds":\d+/.test(c[0]))).toHaveLength(1); expect(w.e.status(id)).toBe("last picture 0 s ago");
+    expect(await w.e.before(id, "s")).toMatch(/right now/);
+    gone = sleeps = true; await wait10(20); expect(warn).toHaveBeenCalledTimes(1); expect(w.e.status(id)).toMatch(/^eyes closed \(asleep\), last picture/); // asleep is no trouble
+    await w.e["eye"](id).looking;
+  }, 20_000);
+
   it("a glance limit an hour, and the eyes stay free after it", async () => {
     answer = () => seen(1);
     const w = make({}, { perHour: 2, everySeconds: 0 });
@@ -242,6 +261,27 @@ describe("what can go wrong", () => {
     expect(await w.e.before("now", "other")).toMatch(/In front of you: Moss waves[^\n]*\nBefore that you saw:\n- .*6 minutes ago: Wren sits by the pond\.$/); // another chat hasn't heard
     grey = 200; answer = () => ({ status: 500, text: "" }); w.on(60_000);
     const old = await w.e.before("now", "s"); expect(old).not.toMatch(/right now/); expect(old).toMatch(/A view you know; about 5 minutes ago you saw here: An empty bench\./);
+  });
+  it("the dark is said to be dark, a night with lights is looked at, and a wall stays a wall", async () => {
+    answer = () => seen(1, "Lit windows across the street."); let px = (_i: number) => 4, blocked = true;
+    const w = make({ store: sightsHere(mkdtempSync(join(tmpdir(), "xanima-dark-")), { warn: vi.fn() }) }, { everySeconds: 0 });
+    w.see.mockImplementation(async () => ({ id: "p", jpeg: "eA==", grey: Buffer.from(Array.from({ length: 768 }, (_, i) => px(i))).toString("base64"), moving: false, blocked, place: "home" }) as never);
+    for (const b of [true, false]) { blocked = b; w.on(5000); expect(await w.e.before("night", "s")).toMatch(/right now[^]*\nIt's dark here\. You can hardly see anything\.$/); }
+    expect(glances).toHaveLength(0); // nothing to make out, so no model is asked to make something up
+    blocked = true; px = (i) => (i % 40 === 0 ? 130 : 8); w.on(5000); // the world takes it for one colour
+    expect(await w.e.before("night", "s")).toMatch(/right now[^]*\nIn front of you: Lit windows across the street\.$/); expect(glances).toHaveLength(1);
+    px = () => 120; w.on(5000); const wall = await w.e.before("night", "s"); expect(glances).toHaveLength(1); expect(wall).not.toMatch(/dark|right now/); expect(wall).toMatch(/About 1 minute ago you saw: Lit windows/);
+  });
+  it("when what is there now has no words, they have the last they saw, with its age, and nothing they missed is lost", async () => {
+    let view = "a"; answer = () => seen(1, "Wren sits by the pond."); const w = make({}, { everySeconds: 0 });
+    w.store.see.mockImplementation(() => ({ look: false, why: "familiar", novelty: 0, change: 0, view }) as core.Glimpse);
+    expect(await w.e.before("lately", "s")).toMatch(/right now[^]*Wren sits by the pond/);
+    view = "b"; answer = () => ({ status: 500, text: "" }); w.on(3 * 60_000);
+    const said = await w.e.before("lately", "s"); expect(said).toMatch(/^\[Your eyes are open[^]*\nAbout 3 minutes ago you saw: Wren sits by the pond\. It can look different by now\.$/); expect(said).not.toMatch(/right now|Before that/);
+    expect(await w.e.before("lately", "other")).toMatch(/minutes ago you saw: Wren sits[^\n]*$/); // once, not twice
+    const e = (w.e as any).eye("lately"); e.seen.unshift({ ...e.seen[0], at: e.seen[0].at - 60_000, what: "A lantern swings over the bridge." });
+    expect(await w.e.before("lately", "third")).toMatch(/Before that you saw:\n- about 4 minutes ago: A lantern swings/);
+    w.on(20 * 60_000); expect(await w.e.before("lately", "s")).toMatch(/brain_look shows you what is in front of you/); // too long ago to stand for now
   });
   it("a picture that isn't from just now is never said to be", async () => {
     let age = 50_000; answer = () => seen(1, "Wren sits by the pond."); const w = make();
@@ -411,6 +451,45 @@ describe("what a small model says, as they would have seen it", () => {
   });
   it("a world that doesn't know who is there changes nothing about people", () => {
     expect(plain("A person waves. Gano sits.")).toBe("A person waves. Gano sits."); expect(things([{ what: "person" }, { what: "" }], {})).toEqual([{ what: "person" }]);
+  });
+  it("a trade is somebody too, and somebody they know isn't one because of what lies there", () => {
+    const none = { who: [], names: ["Mila"], strangers: 0, people: [] }, mila = { who: ["Mila"], names: ["Mila"], strangers: 0, people: [{ name: "Mila", x: 0.5, y: 0.5 }] };
+    for (const t of ["A baker stands there.", "The driver sits at the front of the bus.", "Two musicians play."]) expect(plain(`${t} A lamp is on.`, none), t).toBe("A lamp is on.");
+    expect(plain("The baker is busy with the bread. A lamp is on.", mila)).toBe("A lamp is on. Mila is there.");
+    expect(plain("Mila, the baker, is busy with the bread.", mila)).toBe("Mila, the baker, is busy with the bread.");
+    expect(plain("A driver sits at the front.", { ...none, strangers: 1, people: [{ x: 0.5, y: 0.5 }] })).toBe("A driver sits at the front.");
+  });
+  it("words about people that are nobody there stay", () => {
+    const none = { who: [], names: ["Mila"], strangers: 0, people: [] };
+    for (const t of ["A brick building with a sign that says Visitors Center.", "The Visitors Center has a red roof.", "There are no people on the street.", "The street is empty of people.", "A poster is greeting visitors by the door.", "A sign reads \"Visitors welcome\".", "There is a men's room.", "A guard rail runs along the road.", "Someone's bike leans on the wall."]) expect(plain(t, none), t).toBe(t);
+    for (const t of ["A man stands beside a poster of a dog.", "People stand in front of a painting.", "A girl waits by a sign for the bakery.", "Visitors stop at the door."]) expect(plain(t, none), t).toBe("");
+    expect(things([{ what: "Visitors Center sign", x: 0.2, y: 0.5 }, { what: "a baker", x: 0.6, y: 0.5 }], none).map((x) => x.what)).toEqual(["Visitors Center sign"]);
+  });
+
+  it("who is at a desk is somebody they know, or someone, and what is said about looks stays out", () => {
+    const fern = { who: ["Fern"], names: ["Fern", "Mila"], strangers: 0 }, two = { who: ["Fern", "Mila"], names: ["Fern", "Mila"], strangers: 0 }, none = { who: [], names: ["Fern"], strangers: 0 }, new2 = { who: [], names: [], strangers: 2 };
+    const all = (c: typeof fern, l: Array<[string, string]>) => { for (const [said, told] of l) expect(plain(said, c), said).toBe(told); };
+    all(two, [
+      ["A receptionist sits behind the visitors center desk. Posters hang on the wall.", "Someone sits behind the visitors center desk. Posters hang on the wall."],
+      ["The visitor center stands ahead, with a receptionist working behind the central desk.", "The visitor center stands ahead, with someone working behind the central desk."],
+      ["The Visitors Center welcomes guests, where a receptionist sits behind the service desk.", "The Visitors Center welcomes guests, where someone sits behind the service desk."],
+    ]);
+    all(fern, [
+      ["The Visitors Center welcomes guests, where a receptionist sits behind the service desk.", "The Visitors Center welcomes guests, where Fern sits behind the service desk."],
+      ["The receptionist is behind the counter.", "Fern is behind the counter."],
+      ["The receptionist hands out a map. A lamp is on.", "A lamp is on."], ["A driver sits at the front of the bus.", ""], // a guess, and a figure that is part of the bus
+      ["A man with a brown hat stands in front, appearing to be a shopkeeper. A sign above his head reads COME BACK SOON.", "Fern with a brown hat stands in front. A sign above their head reads COME BACK SOON."],
+      ["A figure, appearing to be a man, stands by the door.", "Fern stands by the door."],
+      ["A man with a mustache stands still. He is looking directly forward.", "Fern with a mustache stands still. They are looking directly forward."],
+      ["Fern sits on a bench with her bag beside her.", "Fern sits on a bench with their bag beside them."],
+      ["Fern waves. She isn't alone and holds a cup.", "Fern waves. They aren't alone and hold a cup."],
+      ["Fern stands by a sign that says \"His and Hers\".", "Fern stands by a sign that says \"His and Hers\"."],
+      ["A man and a woman stand by the door.", ""], // only one can be there
+    ]);
+    all(none, [["A man sits here. He holds a cup. A lamp is on.", "A lamp is on."], ["He holds a cup.", ""], ["A receptionist sits at the desk.", ""]]);
+    all(new2, [["A man and a woman stand by the door. She's laughing.", "A man and a woman stand by the door. They are laughing."], ["A man waits while he reads his book.", "A man waits while they read their book."], ["He always passes a bus and his dog follows him.", "They always pass a bus and their dog follows them."]]);
+    const desk = [{ what: "receptionist", x: 0.5, y: 0.5 }, { what: "reception desk", x: 0.1, y: 0.1 }], what = (c: typeof fern) => things(desk, c).map((x) => x.what);
+    expect(what(fern)).toEqual(["Fern", "reception desk"]); expect(what(two)).toEqual(["Someone", "reception desk"]); expect(what(none)).toEqual(["reception desk"]);
   });
   it("the list has nobody who isn't there, and nobody twice", () => {
     expect(things(["Mila", "character Mila", "person", "blue robot", "a customer", "two kids", "Gano", "Gion's Studio", "pixelated tree"].map((what) => ({ what })), s).map((x) => x.what)).toEqual(["Mila", "Gion's Studio", "tree"]);

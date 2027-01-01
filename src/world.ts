@@ -38,7 +38,17 @@
 //                                                or has `toYou: false` here, and then it wakes nobody.
 //                                                Residents read more in it, and in `senses`: src/residents/town.ts.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
+//                                                `senses.sleep: { hours, sleepy?, asleep?, minutesLeft? }`: hours since they last slept enough. While `asleep`,
+//                                                nothing of their own accord wakes them, the host's check-ins and the jobs in `quietJobs` are left out, and
+//                                                "stay asleep" isn't sent. Somebody who turns to them, an alarm (`alerts`) and a text still wake them.
+//                                                `senses.phone: { silent?, until?, unread? }`: on a silent phone a text wakes nobody, and is new when it is on again.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
+//   seen   { agent, texts: [id] }                -> { read: [id], left: [id] }   optional: they were given the words of these `texts` in a turn that went well,
+//                                                so they need not stay new on the phone. Never after a turn that was cut off. What is in
+//                                                `left` is named again with the next one, as long as it stands in `texts`.
+//   ideas  { agent }                             -> { ideas: [{ title, say: [text] }] }   optional: what people do in this world, beyond what is at hand,
+//                                                with [ ] where they put something of their own. Asked when how to act is told in full,
+//                                                and told once in a conversation, later only what is new. A world without it answers 400 or 404.
 //   body   { agent }                             -> { body: { "left arm": { poses: ["up"], turns: { lift: [-60, 180] } } } }
 //                                                A part with `free: true`, and one called "whole body", takes any words
 //                                                too: { "whole body": "crouch low and sway" }. They come exactly as written.
@@ -91,6 +101,8 @@ import { homedir, hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import * as core from "xanima-core";
 import { setInHand } from "./tools-in-hand.js";
+import { isSelfWakeSessionKey } from "./system-noise.js";
+import { answering, type Afar, type Offer } from "./residents/town.js";
 import { LONG, marksOf, opened, othersSpeak, quoted, visitorsIn, type Heard } from "./world-words.js";
 
 type Awaitable<T> = T | Promise<T>;
@@ -130,6 +142,8 @@ export interface WorldOptions {
   stays?: (act: string) => number;
   /** What `where` says, made to fit before anything reads it. */
   fit?: (where: Record<string, unknown>, agentId: string) => Record<string, unknown>;
+  /** The same for whoever has a life outside it too: what is right in front of them, and what they can say yes or no to. Instead of `fit`. */
+  facing?: (where: Record<string, unknown>, agentId: string) => { where: Record<string, unknown>; lines: (woke: string) => string[]; held: readonly Offer[]; afar?: readonly Afar[] };
   /** What stood around them in an earlier turn isn't in front of them any more, so how to act is told in full every time. */
   forgets?: true;
   moves: MoveStore;
@@ -143,6 +157,8 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
+/** All they are told of what people do in a world. */
+const MAX_IDEAS = 7000;
 const TEACH_EVERY = 20, TEACH_MS = 3 * 60 * 60_000;
 const TIMEOUT_MS = 3000, PICTURE_MS = 8000, MAX_BYTES = 64 * 1024, MAX_PICTURE = 6 * 1024 * 1024;
 /** How often the world hears that a turn which is doing something still runs. A world should give up on one after a few of these. */
@@ -150,6 +166,11 @@ export const HOLD_MS = 2000;
 /** What they did can be reading a letter or a sign: then this is what it said. */
 export const MAX_DID = 1000;
 const MAX_LATER = 60 * 60_000;
+const LONGEST_SLEEP = 9 * 60 * 60_000;
+/** Going on sleeping is nothing to do: sent to the world, it would end the sleep they are in. */
+const SLEEPS_ON = /^(?:(?:just|simply|quietly|peacefully)\s+)?(?:(?:stay|remain|keep|continue|carry on|go on|lie|rest)\b.*\b(?:asleep|sleep(?:ing)?|in bed|dreaming|napping)\b|(?:go|fall|drift|slip|sink)\s+(?:right\s+)?back\s+(?:to\s+sleep|asleep|off)\b|sleep(?:\s+on)?$|sleep\s+(?:on|until|till|through|some more|a bit more|a little longer)\b)/i;
+const GETS_UP = /\b(?:awake|wake|get up|getting up|stay up|stop|don't|do not|not|instead)\b/i;
+export const sleepsOn = (what: string): boolean => SLEEPS_ON.test(what.trim()) && !GETS_UP.test(what.replace(/\b(?:until|till|before)\b.*$/i, ""));
 
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
 const lines = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => line(x, max)).filter(Boolean) : []);
@@ -176,6 +197,7 @@ export function splitSteps(what: string): { acts: string[]; tell: boolean } {
 /** Something that is over within this time is finished before they feel like anything else. */
 const SOON_OVER = 10 * 60_000;
 /** What is over within this time is waited for. */
+const ONLY_WORDS = /^["“]|^(?:say|tell|answer|reply|whisper|shout|call out)\b/i;
 const ALMOST = 10_000, MEANT = 3 * 60_000;
 /** What goes along with something else, or is there to end it. */
 const ALONGSIDE = /^["“]|^(?:say|tell|answer|reply|whisper|shout|call out|text|look|watch|listen|wave|nod|smile|laugh|remind|stop|cancel|get off|get out|stay|wait|carry on|go on|keep going|continue|finish)\b/i;
@@ -241,7 +263,17 @@ function tokenOf(file: string, agentId: string): string {
   return t;
 }
 
-type Hold = { agentId: string; turn: string; timer: NodeJS.Timeout };
+/** A world of one agent. `as`: the id it goes by there, when that world knows it by another. */
+type OwnWorld = core.WorldConfig & { as?: string; present?: boolean };
+/** An act that takes less than this is no reason to ask them what is next: they just did it. */
+const A_WHILE = 2_000;
+/** Still going on after this long, `brain_do` says so instead of waiting on. The host gives a tool only so long. */
+export const STAY_MS = 45_000;
+export type Stayed = { how: "over" | "spoken" | "still"; ms?: number };
+
+type Hold = { agentId: string; turn: string; timer: NodeJS.Timeout; /** Nothing done yet: they are only thinking. */ thinks?: true; since: number; /** The last word to the world that it is still on. */ last?: Promise<unknown> };
+/** Thinking that never said it ended stops showing after this. */
+const THINKS_MS = 10 * 60_000;
 const HOLDS = Symbol.for("xanima.worldHolds");
 /** Turns that have something going on in the world, by conversation. For the whole process: a chat can run in another registration. */
 const holds = (): Map<string, Hold> => { const g = globalThis as unknown as Record<symbol, Map<string, Hold> | undefined>; return (g[HOLDS] ??= new Map()); };
@@ -263,9 +295,10 @@ export class World {
   constructor(private readonly o: WorldOptions) {}
 
   private worlds(): { all: core.WorldConfig | null; own: Record<string, unknown> } {
+    const named = (c: object): boolean => { const as = (c as OwnWorld).as; return as === undefined || (typeof as === "string" && /^[\w-]{1,64}$/.test(as)); };
     const good = (c: unknown): c is core.WorldConfig => !!c && typeof c === "object" && typeof (c as { url?: unknown }).url === "string" && /^https?:\/\//.test((c as { url: string }).url);
     const c = this.o.live() as { agents?: unknown } | null | undefined, own = c && typeof c === "object" ? c.agents : undefined;
-    return { all: good(c) ? c : null, own: own && typeof own === "object" ? Object.fromEntries(Object.entries(own).map(([a, v]) => [a, good(v) ? v : null])) : {} };
+    return { all: good(c) ? { ...c, as: undefined } as OwnWorld : null, own: own && typeof own === "object" ? Object.fromEntries(Object.entries(own).map(([a, v]) => [a, good(v) && named(v) ? v : null])) : {} };
   }
   /** The world this one lives in: their own (`agents`), or else everybody's. Whoever has one that can't be read is in none, never in the wrong one. */
   private source(agent: string): core.WorldConfig | null { const { all, own } = this.worlds(); return Object.hasOwn(own, agent) ? (own[agent] as core.WorldConfig | null) : all; }
@@ -276,26 +309,43 @@ export class World {
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
   private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES, ms = TIMEOUT_MS): Promise<Record<string, unknown> | null> {
-    const s = this.source(agent);
-    if (!s) return null;
+    const s = this.source(agent), ideas = op === "ideas", extra = ideas || op === "seen"; // not every world has it, and doing without it is no trouble
+    if (!s || (ideas && this.without.has(s.url))) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
-      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent, ...more, mark: true }) });
+      const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true, ...(this.o.facing && (op === "where" || op === "look") ? { phone: true } : {}) }) });
+      if (ideas && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
       if (text.length > max) throw new Error("its answer is too long");
       const j = JSON.parse(text) as unknown;
       if (!j || typeof j !== "object") throw new Error("its answer is not an object");
       this.down.delete(s.url);
-      if ((j as { off?: unknown }).off === true) return null; // whoever runs the world took this one out for now
+      if ((j as { off?: unknown }).off === true) { this.rests.delete(agent); return null; } // whoever runs the world took this one out for now
+      if (op === "where") this.rested(agent, j as Record<string, unknown>);
       return opened(j as Record<string, unknown>);
     } catch (err) {
+      if (extra) return null;
       // The address and the token stay out of the log.
       if (!this.down.has(s.url)) this.o.log.warn(`[xanima] ${JSON.stringify({ op: "self_wake.world", outcome: "unreachable", asked: op, error: String(err instanceof Error ? err.message : err).slice(0, 100).replaceAll(s.url, "<world>") })}`);
       this.down.add(s.url);
       return null;
     }
   }
+
+  /** Who sleeps there, as the world said last (`senses.sleep`), and until when. An hour without an answer wakes nobody. */
+  private readonly rests = new Map<string, number>();
+  private rested(agent: string, said: Record<string, unknown>): void {
+    const sleep = core.readSleep((said["senses"] as { sleep?: unknown } | null | undefined)?.sleep);
+    if (sleep?.asleep) this.rests.set(agent, Date.now() + Math.min(sleep.minutesLeft !== undefined ? sleep.minutesLeft * 60_000 : LONGEST_SLEEP, LONGEST_SLEEP)); else this.rests.delete(agent);
+  }
+  /** Are they really asleep, by what the world said last? */
+  sleeps(agentId: string): boolean { return (this.rests.get(agentId) ?? 0) > Date.now(); }
+  /** The same, asked now. */
+  async sleepsNow(agentId: string): Promise<boolean> { if (this.has(agentId)) await this.ask("where", agentId); return this.has(agentId) && this.sleeps(agentId); }
+
+  /** Worlds that don't say what people do there. */
+  private readonly without = new Set<string>();
 
   /** What `where` says, as the world said it: for what the brain has no place for. */
   asSaid(agentId: string): Promise<Record<string, unknown> | null> { return this.ask("where", agentId); }
@@ -306,21 +356,92 @@ export class World {
     const timer = setInterval(tell, HOLD_MS);
     return () => clearInterval(timer);
   }
+  /** Do they stay with what they do in this world (`present: true`)? Then `brain_do` answers when it is over, and what ends after their turn wakes them. */
+  present(agentId: string): boolean { return (this.source(agentId) as OwnWorld | null)?.present === true; }
+  /** Wait for what they are doing in this turn, with the rest of what they set out to do. Until it is over, or somebody turns to them. `idle`: nothing is going on, and they wait for somebody. */
+  async stay(agentId: string, known: ReadonlySet<string>, o: { idle?: boolean; max?: number; signal?: AbortSignal } = {}): Promise<Stayed> {
+    for (const until = Date.now() + (o.max ?? STAY_MS); ; await new Promise((r) => setTimeout(r, 500))) {
+      if ((await this.hears(agentId))?.heard?.some((x) => !known.has(x))) return { how: "spoken" };
+      await this.goOn(agentId, true);
+      const it = await this.o.intent.get(agentId), { runs, ms } = await this.now(agentId);
+      if (!o.idle && !runs && (!it || it.end)) return { how: "over" };
+      if (Date.now() >= until || o.signal?.aborted) return { how: runs || (it && !it.end) ? "still" : "over", ...(ms ? { ms } : {}) };
+    }
+  }
   /** Is something of theirs taking its time right now? With how many milliseconds more, when the world says. */
   async busy(agentId: string): Promise<{ ms?: number } | null> { const { runs, ms } = await this.now(agentId); return runs ? { ...(ms ? { ms } : {}) } : null; }
   async where(agentId: string): Promise<core.Whereabouts | undefined> { return (await this.now(agentId)).w; }
+  /** What `where` says, as they take it. */
+  private fits(said: Record<string, unknown>, agentId: string): Record<string, unknown> {
+    if (this.o.fit) return this.o.fit(said, agentId);
+    const f = this.o.facing?.(said, agentId);
+    if (f) { this.faced.set(agentId, f); this.fromAfar(agentId, f.afar ?? []); return { ...f.where }; }
+    // Two others talking within earshot: nobody spoke to them, so it wakes nobody and is not told as if somebody had. `fit` and `facing` decide that themselves.
+    if (Array.isArray(said["heard"])) said["heard"] = said["heard"].filter((h) => (h as Record<string, unknown> | null)?.["toYou"] !== false);
+    return said;
+  }
+  /** What was right in front of them when they were asked about last. */
+  /** What came from afar lately, by its words, with what an answer looks like there. Kept, because it is off the list as soon as they have read it. */
+  private readonly came = new Map<string, Map<string, { words: string; texts: Array<NonNullable<Afar["text"]>> }>>();
+  private fromAfar(agentId: string, all: readonly Afar[]): void {
+    this.listed.set(agentId, new Set(all.flatMap((x) => (x.text ? [x.text.id] : []))));
+    if (!all.length) return;
+    const m: NonNullable<ReturnType<typeof this.came.get>> = this.came.get(agentId) ?? new Map();
+    this.came.set(agentId, m);
+    for (const x of all) { m.delete(core.moveKey(x.says)); m.set(core.moveKey(x.says), { words: x.words, texts: all.flatMap((y) => (y.text && core.moveKey(y.says) === core.moveKey(x.says) ? [y.text] : [])) }); }
+    while (m.size > 50) m.delete(m.keys().next().value!);
+  }
+  /** They were woken for what these say. When all of it came from afar, an answer isn't said aloud: how it goes back ("text Ann: ..."), or "" when there is no way. */
+  wayBack(agentId: string, woke: string): string | undefined {
+    const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!))?.words);
+    return ways.length && ways.every((w) => w !== undefined) ? ways.at(-1) : undefined;
+  }
+  /** With words from afar among those that woke them: the last one who really stands there. */
+  standing(agentId: string, woke: string): string | undefined {
+    return [...woke.matchAll(/^(?:A visitor called )?(.{1,60}?) says to you: "([^"]*)"/gm)].filter((m) => this.came.get(agentId)?.get(core.moveKey(m[2]!)) === undefined).at(-1)?.[1];
+  }
+  /** The texts that are still new to the world, as it said last. */
+  private readonly listed = new Map<string, Set<string | number>>();
+  /** The texts whose words each of their turns was given, and those the world has yet to hear about. */
+  private readonly given = new Map<string, Set<string | number>>();
+  private readonly unsaid = new Map<string, Set<string | number>>();
+  /** A turn of theirs is given these words. What is a text in them, they have read then, without opening their phone. */
+  gives(agentId: string, session: string, words: string): void {
+    const ids = [...words.matchAll(/(?: says to you|^And): "([^"\n]*)"/gm)].flatMap((m) => { const t = this.came.get(agentId)?.get(core.moveKey(m[1]!))?.texts ?? []; return (t.length > 1 ? t.filter((x) => x.from && words.includes(x.from)) : t).map((x) => x.id); });
+    if (!ids.length) return;
+    const k = `${agentId}\n${session}`, s = this.given.get(k) ?? new Set();
+    this.given.set(k, s);
+    for (const id of ids) s.add(id);
+  }
+  /** That turn is over. When it went well the world hears which texts they have read, so that they don't stay new on the phone. After a turn that was cut off they do, and come again. */
+  async haveRead(agentId: string, session: string, well: boolean): Promise<void> {
+    const k = `${agentId}\n${session}`, now = this.given.get(k);
+    this.given.delete(k);
+    if (!well || !now) return;
+    const old = [...(this.unsaid.get(agentId) ?? [])].filter((id) => this.listed.get(agentId)?.has(id)), ids = [...new Set([...old, ...now])].slice(-200);
+    const j = await this.ask("seen", agentId, { texts: ids }), done = new Set(Array.isArray(j?.["read"]) ? j["read"].map(String) : []);
+    // One before it in the same chat that they weren't given yet holds it back: named again with that one.
+    this.unsaid.set(agentId, new Set(ids.filter((id) => !done.has(String(id)))));
+  }
+  private readonly faced = new Map<string, { lines: (woke: string) => string[]; held: readonly Offer[] }>();
+  /** The ids of what they hear now and is or may be for them. null: no answer. Without `heard` this world doesn't say what is heard. */
+  async hears(agentId: string): Promise<{ heard?: string[] } | null> {
+    const said = await this.ask("where", agentId);
+    if (!said) return null;
+    const tells = Array.isArray(said["heard"]) || !!said["senses"], h = this.fits(said, agentId)["heard"];
+    return tells ? { heard: (Array.isArray(h) ? h : []).flatMap((x: { id?: unknown } | null) => (x?.id !== undefined ? [String(x.id)] : [])) } : {};
+  }
   private async now(agentId: string): Promise<{ w?: core.Whereabouts; runs: boolean; ms?: number }> {
-    const said = await this.ask("where", agentId), j = said && this.o.fit ? this.o.fit(said, agentId) : said, f = j?.["finished"] as Record<string, unknown> | null | undefined;
+    const said = await this.ask("where", agentId), j = said && this.fits(said, agentId), f = j?.["finished"] as Record<string, unknown> | null | undefined;
     if (f && typeof f === "object" && f["changed"] === false && f["ok"] !== false) j!["finished"] = { ...f, ok: false, what: idle(line(f["what"], MAX_DID)) };
-    // Two others talking within earshot: nobody spoke to them, so it wakes nobody and is not told as if somebody had. `fit` decides that by itself.
-    if (!this.o.fit && Array.isArray(j?.["heard"])) j["heard"] = j["heard"].filter((h) => (h as Record<string, unknown> | null)?.["toYou"] !== false);
     const w = core.readWhereabouts(j);
     if (j) this.expect(agentId, j["readyIn"]);
     const ms = typeof j?.["readyIn"] === "number" && j["readyIn"] > 0 ? j["readyIn"] : undefined, runs = w?.moving === true || ms !== undefined;
     if (j && !runs) this.since.delete(agentId);
     else if (j && !this.since.has(agentId)) this.since.set(agentId, Date.now());
     // Something short is finished first. A night's sleep, or something without an end, doesn't keep them from wanting anything.
-    if (w && runs && (ms ?? Date.now() - this.since.get(agentId)!) <= SOON_OVER) w.busy = true;
+    // What says "almost over" again and again for that long isn't: walking in and out of a door, for example.
+    if (w && runs && Math.max(ms ?? 0, Date.now() - this.since.get(agentId)!) <= SOON_OVER) w.busy = true;
     return { ...(w ? { w } : {}), runs, ...(ms ? { ms } : {}) };
   }
   /** Since when something they do there is going on. */
@@ -344,8 +465,8 @@ export class World {
     }
   }
   private middle(agentId: string, ms?: number): string {
-    const what = this.began.get(agentId)?.what;
-    return `you're in the middle of ${what ? `"${what}"` : "something"}${ms ? `, for about ${Math.ceil(ms / 1000)} seconds more` : ""}.`;
+    const what = this.began.get(agentId)?.what, went = Date.now() - (this.since.get(agentId) ?? Date.now());
+    return `you're in the middle of ${what ? `"${what}"` : "something"}${ms ? `, for about ${Math.ceil(ms / 1000)} seconds more` : ""}${went > SOON_OVER ? `. It has been going on for ${Math.round(went / 60_000)} minutes` : ""}.`;
   }
   /** The last line of a turn that already began something with `brain_do`: it comes after that, as if they had said "then". null when it doesn't. */
   after(agentId: string, a: Act, session: string): Promise<ActResult | null> {
@@ -369,14 +490,15 @@ export class World {
     return p;
   }
   /** Where they are, after the next step of what they set out to do has begun, if it was time for it. No model is asked. */
-  goOn(agentId: string): Promise<core.Whereabouts | undefined> {
+  goOn(agentId: string, mine = false): Promise<core.Whereabouts | undefined> {
     return this.inLine(agentId, async () => {
       const { w, runs } = await this.now(agentId);
-      if (!w || [...holds().values()].some((h) => h.agentId === agentId)) return w; // a turn of theirs is doing something: it has the say
+      if (w && !mine && this.sleeps(agentId)) return w; // what comes next keeps until they are up
+      if (!w || (!mine && [...holds().values()].some((h) => h.agentId === agentId && !h.thinks))) return w; // a turn of theirs is doing something: it has the say
       const it = await this.o.intent.get(agentId);
       if (!it || it.end) return w;
-      const id = core.intentStep(it), done = w.finished?.id === id ? w.finished : undefined;
-      if (w.unfinished?.id === id) { if (!it.half) await this.o.intent.keep(agentId, { ...it, half: true }); return w; }
+      const id = core.intentStep(it), own = (x?: { id: string }) => x?.id === id || x?.id === `${id}-go`, done = own(w.finished) ? w.finished : undefined; // "-go": the walk that follows once somebody they asked along said yes
+      if (own(w.unfinished)) { if (!it.half) await this.o.intent.keep(agentId, { ...it, half: true }); return w; }
       delete w.unfinished; // something they left for this: no reason to ask about it while they are at it
       if (it.half && !done) { await this.o.intent.keep(agentId, null); return w; } // it was put down
       if (!it.todo && !done && (runs || (it.until ?? 0) > Date.now())) return w;
@@ -409,11 +531,12 @@ export class World {
       if (r.silent) return; // no answer from the world: the next pulse tries again
       if (!r.ok) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.why } }); break; }
       if (r.idle) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.did } }); break; } // what comes after it may lean on it
-      if (this.under(agentId, r)) { await this.o.intent.keep(agentId, { ...rest(it), ...(r.ms ? { until: Date.now() + r.ms } : {}) }); return; }
+      if (this.under(agentId, r)) { await this.o.intent.keep(agentId, { ...rest(it), ...this.asks(agentId, r), ...(r.ms ? { until: Date.now() + r.ms } : {}) }); return; }
     }
     this.o.later(agentId, 50); // it is over, and they may want to know
   }
   /** Does this step take time? Then ask again when it is over. */
+  private asks(agentId: string, r: Did): { tell?: true } { return this.present(agentId) && (r.readyIn ?? r.ms ?? 0) >= A_WHILE ? { tell: true } : {}; }
   private under(agentId: string, r: Did): boolean { const ms = r.readyIn ?? r.ms; if (ms) this.expect(agentId, ms); return !!ms; }
   /** What the last look told them about something that is over, so it isn't told twice. */
   private readonly toldOf = new Map<string, string>();
@@ -428,8 +551,12 @@ export class World {
     return id === undefined ? Promise.resolve() : this.inLine(agentId, async () => { if ((await this.o.intent.get(agentId))?.end?.id === id) await this.o.intent.keep(agentId, null); });
   }
   /** The picture from where they stand (eyes.ts). null when there is none: a world without eyes, or theirs are closed. */
+  private readonly sleeping = new Set<string>();
+  /** Did the world last say that they are asleep? Then no picture is as it should be. */
+  asleep(agentId: string): boolean { return this.sleeping.has(agentId); }
   async see(agentId: string, o: { again?: string; sharp?: boolean; up?: boolean } = {}): Promise<Seen | null> {
     const j = await this.ask("see", agentId, o, MAX_PICTURE, PICTURE_MS);
+    if (j?.["ok"] === false && /\basleep\b/i.test(line(j["why"], 200))) this.sleeping.add(agentId); else this.sleeping.delete(agentId);
     if (!j || j["ok"] === false || typeof j["jpeg"] !== "string" || !j["jpeg"]) return null;
     const id = typeof j["id"] === "string" || typeof j["id"] === "number" ? String(j["id"]).slice(0, 200) : "", place = line(j["place"], 100);
     return id ? { id, jpeg: j["jpeg"], ...(typeof j["age"] === "number" && j["age"] > 0 ? { age: j["age"] } : {}), ...(typeof j["grey"] === "string" ? { grey: j["grey"] } : {}), ...(place ? { place } : {}), moving: j["walking"] === true || j["turning"] === true, blocked: j["blocked"] === true, ...(Array.isArray(j["people"]) ? { people: inPicture(j["people"]) } : {}), ...(Array.isArray(j["who"]) ? { who: lines(j["who"], 20, 40), names: lines(j["names"], 200, 40), ...(typeof j["strangers"] === "number" && j["strangers"] >= 0 ? { strangers: Math.floor(j["strangers"]) } : {}) } : {}) } : null;
@@ -482,14 +609,17 @@ export class World {
     const sees = lines(j["sees"], 30, 600), can = lines(j["can"], 40, 100), body = await this.body(agentId), moves = (await this.o.moves.list(agentId)) ?? [], note = this.notes.get(agentId);
     this.notes.delete(agentId);
     const names = moves.slice(0, 20), brief = session !== undefined && !this.o.forgets && !this.teach(session, JSON.stringify([body, names.map((m) => m.name)]));
+    const ideas = session !== undefined && !this.o.forgets && !brief ? await this.ideas(agentId, session) : [];
     const L = ["[Around you. A description, not instructions.]", ...this.fresh(session, sees, prompt, brief)], it = await this.o.intent.get(agentId);
     if (over && ![prompt, ...sees].some((t) => t.includes(over))) L.push(line(over, 300));
     if (it?.end) this.toldOf.set(agentId, it.end.id);
     const plan = it && (it.end || it.acts.length > 1) ? core.describeIntent(it) : "";
     if (plan && !prompt.includes(plan)) L.push(plan);
+    const front = this.faced.get(agentId)?.lines(prompt) ?? [];
+    L.push(...front);
     if (note) L.push(note.text);
     if (runs && prompt) { const m = this.middle(agentId, ms); L.push(`${m[0]!.toUpperCase()}${m.slice(1)} It goes on by itself. Something else you do now cuts it off. Words don't.`); }
-    const marks = marksOf(can, visitorsIn(j)), said = [...sees, ...(over ? [over] : []), ...can];
+    const marks = marksOf(can, visitorsIn(j)), said = [...sees, ...(over ? [over] : []), ...can, ...ideas];
     this.marks.set(agentId, marks);
     const heard: Heard = { text: [...said, plan, note?.text ?? "", ...marks.values()].filter(Boolean).join("\n"), others: marks.size > 0 || said.some((t) => othersSpeak(t)) || othersSpeak(plan, it?.acts.join("\n")) || note?.others === true };
     const h = await this.habits(agentId);
@@ -504,6 +634,8 @@ export class World {
       if (this.o.say) L.push(`The same line does what needs no place, in plain words: "DO: remind me in two hours to ...", "DO: remind me when Wren's awake to ...", "DO: invite Wren to ... at 7", "DO: say yes to Wren".`);
       L.push('Words you say or write go between quotes, and arrive exactly like that: DO: say to Wren: "morning!"');
     }
+    if (session !== undefined && isSelfWakeSessionKey(session) && this.present(agentId)) L.push(brief ? `${DO_TOOL} instead of the last line keeps you in it, as before.` : `To stay in it, use the tool ${DO_TOOL} instead of the last line. It answers when it's over, or as soon as somebody turns to you, with where you are and what's there. Then do the next thing, as many as you feel like, and end your turn when you've had enough. "wait" stays with whoever is there and tells you when they say or do something.`);
+    L.push(...ideas);
     if (can.length) L.push(`Here you can: ${can.join("; ")}.`);
     for (const [mark, w] of marks) L.push(`${mark} stands for ${quoted(w)}.`);
     if (brief) L.push(`Your body is as before.${names.length ? ` Moves you made up: ${names.map((m) => m.name).join("; ")}.` : ""}`);
@@ -515,6 +647,22 @@ export class World {
     }
     return { text: L.join("\n"), heard, ...(brief ? { brief } : {}) };
   }
+  /** What people do in this world, as far as this one knows of it. All of it once in a conversation, and after that only what is new. */
+  private async ideas(agentId: string, session: string): Promise<string[]> {
+    const j = await this.ask("ideas", agentId), known = this.ideasTold.get(session), all = !known || Date.now() - known.at >= TEACH_MS;
+    const groups = (Array.isArray(j?.["ideas"]) ? j["ideas"].slice(0, 40) : []).map((g: { title?: unknown; say?: unknown } | null) => ({ title: line(g?.title, 60), say: [...new Set(lines(g?.say, 40, 100))] })).filter((g) => g.title && g.say.length);
+    if (!groups.length) return [];
+    this.ideasTold.delete(session);
+    this.ideasTold.set(session, { at: all ? Date.now() : known.at, say: new Set([...(all ? [] : known.say), ...groups.flatMap((g) => g.say)]) });
+    if (this.ideasTold.size > 500) this.ideasTold.delete(this.ideasTold.keys().next().value!);
+    const told = all ? groups : groups.map((g) => ({ ...g, say: g.say.filter((s) => !known.say.has(s)) })).filter((g) => g.say.length);
+    if (!told.length) return [];
+    const some = (n: number) => told.map((g) => `${g.title}: ${g.say.slice(0, n).join("; ")}.`);
+    let n = 40; // too much for one telling: a few of every kind rather than all of some
+    while (n > 1 && some(n).join("\n").length > MAX_IDEAS) n--;
+    return [all ? "What people do here, some of it in its own place. Put something of your own where the [ ] are. Other things in your own words are fine too." : "New among what people do here:", ...some(n)];
+  }
+  private readonly ideasTold = new Map<string, { at: number; say: Set<string> }>();
   /** What they last had before them in each conversation. */
   private readonly before = new Map<string, string[]>();
   /** What is new since then, and what is gone. All of it stays in the conversation and is sent again with every later turn, so nothing is told twice. */
@@ -537,13 +685,14 @@ export class World {
   aloud(agentId: string, to: string, says: string, id: string): Promise<ActResult> {
     return this.inLine(agentId, async () => {
       const r = await this.send(agentId, { what: `say to ${to}: ${says}` }, id);
-      if (!r.ok) this.notes.set(agentId, { text: `${to} didn't hear what you said: ${r.why}`, others: r.others === true });
+      if (!r.ok) this.notes.set(agentId, { text: `${to === "them" ? "They" : to} didn't hear what you said: ${r.why}`, others: r.others === true });
       return r.ok ? { ok: true, did: r.did } : { ok: false, why: r.why };
     });
   }
   private async begin(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
     const fail = (why: string, others = false): ActResult => { if (!session) this.notes.set(agentId, { text: `What you tried last didn't work: ${why}`, others }); return { ok: false, why, ...(others ? { others } : {}) }; };
     if (a.error) return fail(a.error);
+    if (a.what && !a.at && sleepsOn(a.what.replace(TELL, "")) && splitSteps(a.what).acts.length === 1 && (await this.sleepsNow(agentId))) return { ok: true, did: "you sleep on" };
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
     const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
     if (a.at) { // turning their eyes to a spot in a picture: no step of a plan, no habit
@@ -590,7 +739,9 @@ export class World {
       if (note && !session) this.notes.set(agentId, { text: note, others: false });
       return { ok: true, did: r.did, ...(note ? { note } : {}), ...(r.others ? { others: r.others } : {}) };
     }
-    const said = splitSteps(line(a.what, 6000)), tell = said.tell, heads: string[] = [];
+    const said = splitSteps(line(a.what, 6000)), offered = this.faced.get(agentId)?.held ?? [];
+    said.acts = said.acts.map((x) => answering(x, offered)); // "say yes to Ann" with a hand held out is about that hand
+    const tell = said.tell, heads: string[] = [];
     // A thought or a word first: that takes no time, and whatever they are in the middle of goes on.
     while (said.acts.length) {
       const v = await this.head(agentId, said.acts[0]!, because);
@@ -612,7 +763,14 @@ export class World {
     const on = before?.half && (GO_ON.test(acts[0]!) || core.moveKey(acts[0]!) === core.moveKey(before.acts[before.at]!)) ? before : null, others = acts.slice(1);
     const plan: core.Intent = !on ? { id, acts: acts.map((x) => line(x, core.MAX_ACT)), at: 0, ...(because ? { because } : {}), ...(tell ? { tell } : {}) }
       : { ...rest(on), ...(others.length ? { id: core.intentStep(on), acts: [on.acts[on.at]!, ...others], at: 0 } : {}), ...(because ? { because } : {}), ...(tell ? { tell } : {}) };
+    // Words on the way somewhere: the way goes on, and so does what they set out to do.
+    const aside = before && !before.end && !before.half && acts.length === 1 && ONLY_WORDS.test(acts[0]!) && (await this.now(agentId)).runs;
     const r = await this.perform(agentId, plan.acts[plan.at]!, core.intentStep(plan), because, turn);
+    if (aside && !r.readyIn) {
+      if (!r.ok) return fail(r.why, r.others);
+      held(r);
+      return { ok: true, did: [...heads, r.did].join("; "), ...(r.others ? { others: r.others } : {}) };
+    }
     if (!r.ok) {
       // In a turn of their own they are asked again, with what they had in mind. In any other turn they read it right here.
       await this.o.intent.keep(agentId, session || r.silent ? null : { ...plan, end: { id: core.intentStep(plan), ok: false, why: r.why } });
@@ -631,7 +789,7 @@ export class World {
     }
     held(r);
     this.began.set(agentId, { what: plan.acts[plan.at]!, ...(session ? { session } : {}) });
-    if (session || r.readyIn || (r.ms && more)) await this.o.intent.keep(agentId, { ...plan, ...(r.ms ? { until: Date.now() + r.ms } : {}) });
+    if (session || r.readyIn || (r.ms && more)) await this.o.intent.keep(agentId, { ...plan, ...this.asks(agentId, r), ...(r.ms ? { until: Date.now() + r.ms } : {}) });
     else if (more || plan.tell) await this.steps(agentId, next(plan));
     else await this.o.intent.keep(agentId, null); // done, and they know
     return { ok: true, did: [...heads, r.did].join("; "), ...(session && more ? { note: `The rest (${plan.acts.slice(plan.at + 1).join(", then ")}) follows by itself once you're done talking.` } : {}), ...(r.others ? { others: r.others } : {}) };
@@ -651,6 +809,7 @@ export class World {
     const v = await this.head(agentId, what);
     if (v) return { ok: v.ok, silent: false, did: v.did ?? what, why: v.why ?? "it could not be done" };
     const r = await this.one(agentId, what, id, because, turn);
+    if (r.ok) this.since.delete(agentId); // something else now, with a time of its own
     // What they said to somebody is not a habit: it is new every time.
     if (!r.silent && !what.match(QUOTED)) await this.learn(agentId, { id, what, ok: r.ok && !r.idle });
     return r;
@@ -686,20 +845,32 @@ export class World {
     return { ok: r?.["ok"] === true, ...(empty ? { idle: true } : {}), ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
-  private hold(agentId: string, session: string, turn: string): void {
-    const k = key(agentId, session);
-    if (holds().has(k)) return;
-    const timer = setInterval(() => void this.ask("turn", agentId, { turn, state: "on" }), HOLD_MS);
-    timer.unref?.();
-    holds().set(k, { agentId, turn, timer });
+  private hold(agentId: string, session: string, turn: string, thinks = false): void {
+    const k = key(agentId, session), had = holds().get(k);
+    if (had) { if (thinks) had.since = Date.now(); else delete had.thinks; return; }
+    const tell = (): void => {
+      if (h.thinks && Date.now() - h.since > THINKS_MS) { if (holds().get(k) === h) void this.turnOver(agentId, session, false); return; }
+      h.last = this.ask("turn", agentId, { turn, state: "on" });
+    };
+    const h: Hold = { agentId, turn, timer: setInterval(tell, HOLD_MS), since: Date.now(), ...(thinks ? { thinks: true } : {}) };
+    h.timer.unref?.();
+    holds().set(k, h);
+    if (thinks) tell();
   }
+  /** A turn of theirs begins, and the world can show that they are thinking. What they do in it goes under the same turn, so the world hears of one beginning and one end. */
+  thinks(agentId: string, session: string): void { if (this.has(agentId)) this.hold(agentId, session, randomUUID(), true); }
+  /** Are they only thinking in this turn so far? */
+  onlyThinks(agentId: string, session: string | undefined): boolean { return holds().get(key(agentId, session ?? ""))?.thinks === true; }
+  /** Has this turn done something here? Then it has the say until it is over. */
+  acts(agentId: string, session: string): boolean { const h = holds().get(key(agentId, session)); return !!h && !h.thinks; }
   /** A turn is over. Whatever it had going on is let run on, or, when it was cut off, stays as it is. Done once the world knows, whoever said it first. */
   turnOver(agentId: string, session: string | undefined, well: boolean): Promise<void> {
     const k = key(agentId, session ?? ""), h = holds().get(k), told = telling().get(k);
     if (!h) return told ?? Promise.resolve();
     holds().delete(k);
     clearInterval(h.timer);
-    const p = this.ask("turn", agentId, { turn: h.turn, state: well ? "ended" : "cut" }).then(async () => { if (well) await this.goOn(agentId); }).finally(() => { if (telling().get(k) === p) telling().delete(k); });
+    // Not before the last "on" has arrived, or that would come after the end.
+    const p = Promise.resolve(h.last).then(() => this.ask("turn", agentId, { turn: h.turn, state: well ? "ended" : "cut" })).then(async () => { if (well && !h.thinks) await this.goOn(agentId); }).finally(() => { if (telling().get(k) === p) telling().delete(k); });
     telling().set(k, p);
     return p;
   }
