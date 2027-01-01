@@ -37,7 +37,7 @@ import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import * as core from "xanima-core";
 import { type Company, PROMPT, plain, says, things as listed } from "./glance-words.js";
-import type { World } from "./world.js";
+import { aboutPhoto, type World } from "./world.js";
 
 type Awaitable<T> = T | Promise<T>;
 type Log = { info: (m: string) => void; warn: (m: string) => void };
@@ -69,7 +69,7 @@ export interface EyesOptions {
   live: () => unknown;
   agents: () => string[];
   isOn: (agentId: string) => boolean;
-  world?: Pick<World, "act" | "see" | "has"> & Partial<Pick<World, "asleep">>;
+  world?: Pick<World, "act" | "see" | "has"> & Partial<Pick<World, "asleep" | "photo">>;
   store: SightStore;
   /** They saw something: ask the brain whether it wakes them. */
   nudge: (agentId: string) => void;
@@ -429,8 +429,16 @@ export class Eyes {
   }
 
   /** `brain_look`. */
-  async lookTool(agentId: string, session: string | undefined, callId: string, p: { at?: unknown; picture?: unknown } | undefined, workspace: string | undefined): Promise<Look> {
+  async lookTool(agentId: string, session: string | undefined, callId: string, p: { at?: unknown; picture?: unknown; photo?: unknown } | undefined, workspace: string | undefined): Promise<Look> {
     if (!this.o.isOn(agentId)) return { text: "You have no eyes here (innerLife.selfWake.eyes).", isError: true };
+    const shot = line(p?.photo, 120);
+    if (shot) {
+      const r = this.o.world?.has(agentId) ? await this.o.world.photo?.(agentId, shot) : undefined;
+      if (r === undefined) return { text: "You have no phone with photos here.", isError: true };
+      if (!r || "why" in r) return { text: r ? r.why : "Your phone doesn't answer right now.", isError: true };
+      const about = aboutPhoto(r.photo);
+      return { text: `This is the photo${about ? `: ${about}` : ""}.`, world: true, image: { data: r.jpeg, mimeType: pictureType(Buffer.from(r.jpeg.slice(0, 32), "base64")) ?? "image/jpeg" } };
+    }
     const at = line(p?.at, 120), file = typeof p?.picture === "string" ? p.picture.trim() : "";
     if (file) return this.own(agentId, file, workspace);
     if (!this.o.world?.has(agentId)) return { text: "There is no world to look at. Give picture to look at one of your own.", isError: true };
@@ -488,9 +496,10 @@ export function withNotice<T extends { content: Array<{ type: "text"; text: stri
 
 export const LOOK_TOOL = "brain_look";
 export const LOOK_TOOL_DEF = {
-  description: "Look with your own eyes, whenever you feel like it: to enjoy a view, see who is there, or check something you made. You get the picture itself. Leave everything out to see what is in front of you, sharp. at: something you have seen, such as \"Algen's shop\", turns your eyes to it. picture: a picture file in your workspace, to see something you made; small pixel art is enlarged.",
+  description: "Look with your own eyes, whenever you feel like it: to enjoy a view, see who is there, or check something you made. You get the picture itself. Leave everything out to see what is in front of you, sharp. at: something you have seen, such as \"Algen's shop\", turns your eyes to it. picture: a picture file in your workspace, to see something you made; small pixel art is enlarged. photo: a photo on your phone, one you took or one somebody sent you.",
   parameters: { type: "object", additionalProperties: false, properties: {
     at: { type: "string", description: "What to look at, in your words." },
     picture: { type: "string", description: "The file of a picture of yours." },
+    photo: { type: "string", description: "The id of a photo on your phone, or \"last\" for the newest." },
   } },
 } as const;

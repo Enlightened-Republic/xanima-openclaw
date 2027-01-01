@@ -28,7 +28,7 @@ type Json = Record<string, unknown>;
 export interface Heard { text: string; others: boolean }
 
 /** One line, and nothing in it that could end the quote or look like a heading or a mark of ours. */
-const tame = (s: unknown, max: number): string => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/["“”„«»]/g, "'").replace(/\[/g, "(").replace(/\]/g, ")").trim().slice(0, max).trim();
+export const tame = (s: unknown, max: number): string => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/["“”„«»]/g, "'").replace(/\[/g, "(").replace(/\]/g, ")").trim().slice(0, max).trim();
 export const quoted = (words: string): string => `a visitor's words "${words}"`;
 
 /** The strangers' words of one answer, by number. */

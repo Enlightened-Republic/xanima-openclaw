@@ -669,7 +669,7 @@ export function registerSelfWake(api: HostApi, o: {
   const startsOn = (v: unknown, a: string) => core.leftOffOn(inner(v), a) || core.everydayOn(inner(v), a);
   const liveSelf = () => (o.liveInner() as { selfWake?: { contact?: unknown; world?: unknown; eyes?: unknown } } | undefined)?.selfWake;
   const waits = new Map<string, Waits>();
-  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, facing: (w, a) => { let s = waits.get(a); if (!s) waits.set(a, (s = new Waits())); return facing(w, o.nameOf?.(a), s); }, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
+  const world = new World({ live: () => liveSelf()?.world, moves: o.store.moves, intent: o.store.intent, habits: o.store.habits, say: o.store.say, log: o.log, photos: () => !!liveSelf()?.eyes, facing: (w, a) => { let s = waits.get(a); if (!s) waits.set(a, (s = new Waits())); return facing(w, o.nameOf?.(a), s); }, later: (a, ms) => (shared().owner ?? waker)?.later(a, ms) });
   const feed = new FeedNews({ live: () => liveSelf()?.contact, agents: o.agents, nameOf: o.nameOf, isOn: (a) => startsOn(o.liveInner(), a), posted: o.store.posted });
   const around = async (a: string, mine: boolean, waitMs: number) => {
     const late = <T>(p: Promise<T>): Promise<T | undefined> => { let t: NodeJS.Timeout | undefined; return Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { t = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(t)); };
