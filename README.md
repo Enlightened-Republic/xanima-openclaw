@@ -300,10 +300,20 @@ until you say so:
   after it for just one. Stop means no new wakes from that moment; a turn that is
   already running finishes. Setting `enabled` to `false` in the config file works
   too, without a restart.
+- With eyes, `/selfwake status` says when the last picture came, and `SEES NOTHING` when none has for
+  a minute although they are awake. The log says so once (`no_pictures`) and again when they are back
+  (`pictures_again`). The agent is told that it can't see right now, never that its eyes are open.
+- A view that is dark is told as dark. A night with a few lights in it is looked at like any other view,
+  also when the world calls it blocked. When nothing is said yet about what is there now, a turn starts with
+  the last thing they saw, up to ten minutes old, and how long ago that was.
+- Where a world says what they hear, somebody who speaks to them is noticed within about 4 seconds.
+  Everything else is asked once a minute.
 - These turns happen in their own conversation (`agent:<id>:xanima-self`) and are
   not delivered to any chat. What the agent does there is kept as its own memory,
   and never counts as the owner speaking.
-- Nobody is woken in the middle of a turn, a chat of yours included.
+- Nobody wakes by themselves, or for a text, in the middle of a turn, a chat of yours included. Whoever speaks to them
+  in the world still gets an answer beside a job, a check-in or a chat somewhere else: OpenClaw runs
+  those side by side. A turn that has done something in the world has the say there until it is over.
 - On OpenClaw before 2026.12.3, Stop in an agent's main chat also ends a turn this
   plugin started, and what it was helped by (openclaw#211855). That is not counted
   as a failure. What they were woken for waits, and is tried again after a minute.
@@ -470,7 +480,8 @@ one's key.
 
 Agents can live in different worlds. `agents` names those who live somewhere else, each with
 its own address and key, and `false` is for who has none. Their eyes go with them, and no key
-goes to another world than its own. To move somebody back, take their line out.
+goes to another world than its own. When that world knows an agent by another id, say it with `"as": "captain-moss"`;
+`{agentId}` in `tokenFile` stays the id it has here. To move somebody back, take their line out.
 
 ```jsonc
 "world": {
@@ -478,6 +489,22 @@ goes to another world than its own. To move somebody back, take their line out.
   "agents": { "moss": { "url": "https://harbor.example/agent", "tokenFile": "~/keys/harbor/{agentId}.token" }, "fern": false }
 }
 ```
+
+With `"present": true` (for everybody, or beside an agent's own address) they stay with what they do. In a turn they
+started, `brain_do` answers when it is over, or as soon as somebody turns to them, so they pick the next thing right there,
+for as long as they feel like it (up to 24 things or 15 minutes, then in a new turn). `wait` stays with whoever is there. What
+ends after their turn wakes them, when it went well too, at most once a minute (`overSeconds`). It costs more turns, and `dailyMax` counts
+them unless the agent is in `unlimited`. `selfWake.perAgent` sets the pace of one agent: `"moss": { "restMinutes": 15, "idleMinutes": 20,
+"overSeconds": 20, "sleeps": true }`, or `"fern": { "contactOnly": true }` for one that wakes only when somebody reaches out. `howToCheck` there is how this one looks at their own phone, instead of the one in `contact`; an empty text is none. With a
+separate brain service these go in its config file, which it reads again while it runs.
+
+Who is there can turn to them in more ways than words: a knock or a hand held out in `senses.waiting`
+(`{ "what": "handshake", "from": "Ann", "answer": ["shake hands with Ann"] }`, where `answer` says what to do about it), or a wave
+in `senses.news`. Each wakes them once. What comes from afar goes in `texts` and `alerts` beside `heard`
+(`{ "id": "c1#3", "kind": "on the phone", "from": "Ann", "says": "...", "answer": ["say on the phone: ..."] }`). Where an `answer`
+ends with `...`, what they say between quotes goes back that way and not out loud. `owner: true` on what is said or done means that the world is sure it is the person
+the agent belongs to. A name alone proves nothing. The world hears `{ "op": "turn", "state": "on" }` from the moment
+they are woken, and one `ended` or `cut`, so it can show that they are thinking.
 
 A world where strangers can write should keep their words apart. Every question to it has `mark: true`. It can then
 answer with `[visitor 1]` in the place of their words, and `visitors: [{ "n": 1, "visitor": true, "says": "..." }]` beside it.
@@ -679,7 +706,8 @@ The agent can still look with `brain_look`, as long as their own model can be re
 and in remote mode a service that has it too.
 
 The world answers `POST <url>` with JSON: `where`, `look`, `body`, `do`, `try` and
-`turn`. The questions and answers are at the top of `src/world.ts`, and
+`turn`. It may also answer `ideas`, what people do there: an agent is told once in a
+conversation, and later only what is new. The questions and answers are at the top of `src/world.ts`, and
 `lab/pretend-world.mjs` is a small world that does all of it. What it says is given
 to agents as a description, never as an instruction. When it can't be reached,
 turns go on without it.
@@ -1225,7 +1253,7 @@ repo, drop the tarball into `vendor/` named `xanima-core-<version>-<engine
 commit>.tgz` (tracked although `*.tgz` is ignored), point the `xanima-core`
 devDependency at it and run `npm install` so the lockfile follows. The vendored
 engine is currently an unreleased build of `xanima-core` with self-waking
-(`vendor/xanima-core-0.9.0-selfwake.28.tgz`); swap it for the released engine
+(`vendor/xanima-core-0.9.0-selfwake.36.tgz`); swap it for the released engine
 before the next plugin release.
 
 ### Remote-mode tests

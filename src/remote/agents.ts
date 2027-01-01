@@ -49,7 +49,7 @@ export function validAgentId(id: string): boolean {
   return AGENT_ID_RE.test(id) && !RESERVED.has(id.toLowerCase());
 }
 
-type RosterEntry = { id: string; name?: string };
+type RosterEntry = { id: string; name?: string; /** The name in their identity, when it is another one. */ called?: string };
 
 /** Agents in an OpenClaw config snapshot (agents.entries map or agents.list array; legacy = ["main"]). */
 export function listConfiguredAgents(ocConfig: unknown): RosterEntry[] {
@@ -61,7 +61,8 @@ export function listConfiguredAgents(ocConfig: unknown): RosterEntry[] {
     if (out.some((x) => x.id === norm)) return;
     const ent = (e ?? {}) as { name?: unknown; identity?: { name?: unknown } };
     const name = typeof ent.name === "string" ? ent.name : typeof ent.identity?.name === "string" ? ent.identity.name : undefined;
-    out.push({ id: norm, ...(name ? { name } : {}) });
+    const called = typeof ent.identity?.name === "string" && ent.identity.name !== name ? ent.identity.name : undefined;
+    out.push({ id: norm, ...(name ? { name } : {}), ...(called ? { called } : {}) });
   };
   if (agents && typeof agents.entries === "object" && agents.entries) {
     for (const [id, e] of Object.entries(agents.entries as Record<string, unknown>)) add(id, e);

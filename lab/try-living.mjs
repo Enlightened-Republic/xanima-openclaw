@@ -6,12 +6,15 @@
 //   XANIMA_TRY_KEY=... node lab/try-living.mjs --url http://127.0.0.1:8080/agent --agent trial [--minutes 5]
 //        [--openclaw <path to openclaw.mjs>] [--key-env XANIMA_TRY_KEY] [--show]
 //        [--model-url https://.../v1 --model <name> [--model-key-env XANIMA_TRY_MODEL_KEY] [--max-calls 60] [--max-tokens 1000000]]
-//        [--eyes [--glance-model <name that sees pictures>] [--max-glances 40]]
+//        [--eyes [--glance-model <name that sees pictures>] [--max-glances 40]] [--max-cost 0.25 --price 0.25,1.00]
+//        [--life "It's your first day here. You'd like to see what is outside."]      a line about them, so that they have a reason to go out
 //
 // Without --model it costs nothing: a pretend model goes through what the world says they can do, one thing after
 // another. That shows whether everything fits together, not what somebody would make of the place. With --model a real
 // one decides. It is asked at most --max-calls times, and not again once it has read --max-tokens, whatever happens.
-// An answer has 1,500 tokens at most. So the most a run can cost is known before it starts.
+// An answer has 1,500 tokens at most. So the most a run can cost is known before it starts. --max-cost stops it at that many
+// dollars, glances included: --price is what a million tokens cost, in and out, for the dearer of the two models. What the
+// model's side says a call cost counts when it says so, and before a call the most it could cost has to fit as well.
 //
 // With --eyes they see the place too: the world's pictures (`see`), and a small model at --model-url that says what is in
 // them. Without --glance-model a pretend one says the same about every picture. The picture itself goes to that model
@@ -32,6 +35,10 @@ const HERE = dirname(fileURLToPath(import.meta.url)), REPO = resolve(HERE, "..")
 const flag = (n, d) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; }, has = (n) => process.argv.includes(n);
 const URL_ = flag("--url"), AGENT = flag("--agent"), MODEL = flag("--model"), MODEL_URL = flag("--model-url")?.replace(/\/$/, ""), SHOW = has("--show"), GLANCE = flag("--glance-model"), EYES = has("--eyes") || !!GLANCE, MAX_GLANCES = Number(flag("--max-glances", "40"));
 const MINUTES = Number(flag("--minutes", "5")), MAX_CALLS = Number(flag("--max-calls", "60")), MAX_IN = Number(flag("--max-tokens", "1000000"));
+const MAX_COST = Number(flag("--max-cost", "Infinity")), [PRICE_IN, PRICE_OUT] = flag("--price", "0,0").split(",").map(Number);
+if (!(MAX_COST > 0) || (MAX_COST < Infinity && !(PRICE_IN > 0 && PRICE_OUT > 0))) { console.error("--max-cost needs --price <in>,<out>, in dollars for a million tokens"); process.exit(2); }
+/** Dollars: spent, and what is under way at its most. */
+const money = { spent: 0, open: 0 }, dollars = (i, o) => (i * PRICE_IN + o * PRICE_OUT) / 1e6, fits = (most) => money.spent + money.open + most <= MAX_COST;
 const OPENCLAW = resolve(flag("--openclaw", join(REPO, "node_modules", "openclaw", "openclaw.mjs")));
 if (!URL_ || !/^[a-z0-9][a-z0-9-]*$/.test(AGENT ?? "") || (MODEL && !MODEL_URL) || (MODEL_URL && !MODEL && !GLANCE) || !(MINUTES > 0) || !(MAX_CALLS > 0) || !(MAX_IN > 0) || (GLANCE && !MODEL_URL) || !(MAX_GLANCES > 0)) { console.error("Usage: see the top of lab/try-living.mjs"); process.exit(2); }
 for (const f of [OPENCLAW, join(REPO, "dist", "index.js")]) if (!existsSync(f)) { console.error(`${f} is missing. Run npm ci && npm run build first.`); process.exit(2); }
@@ -50,6 +57,8 @@ const tell = (what) => { if (SHOW) console.log(what); };
 // ─── the world, asked through here: its key stays here, and it is counted what came of it ───
 const ops = {}, acts = { did: 0, no: 0, idle: 0 }, seenIds = new Set(), looks = [];
 const eyes = { pictures: 0, who: 0, glances: 0, bad: 0, cost: 0, told: 0, why: new Set() };
+/** What was said to them, when they said something, and what the world refused. */
+const said = new Map(), talk = [], refused = [];
 let strangers = 0;
 const door = await listen(async (q, r) => {
   const text = await body(q), b = JSON.parse(text), t = Date.now(), o = (ops[b.op] ??= { n: 0, bad: 0, slow: 0, why: new Set() });
@@ -64,19 +73,24 @@ const door = await listen(async (q, r) => {
   let j = null; try { j = JSON.parse(out); } catch { /* the plugin says so */ }
   if (Array.isArray(j?.visitors) && j.visitors.length) strangers++;
   if (b.op === "see" && typeof j?.jpeg === "string") { eyes.pictures++; if (Array.isArray(j.who)) eyes.who++; }
+  if (b.op === "where") for (const h of j?.heard ?? j?.senses?.heard ?? []) if (h?.id !== undefined && h.toYou !== false && !said.has(h.id)) { said.set(h.id, { at: Date.now(), from: String(h.from ?? "").toLowerCase() }); tell(`  << ${h.from ?? "somebody"}: ${h.says}`); }
   if (b.op === "look" && j) looks.push(out.length);
-  if (b.op === "do" && !seenIds.has(b.id)) { seenIds.add(b.id); acts[j?.ok !== true ? "no" : j.changed === false ? "idle" : "did"]++; tell(`  ${b.what ?? b.move?.name}: ${j?.did ?? j?.why}`); }
+  if (b.op === "do" && !seenIds.has(b.id)) { seenIds.add(b.id); acts[j?.ok !== true ? "no" : j.changed === false ? "idle" : "did"]++; tell(`  ${b.what ?? b.move?.name}: ${j?.did ?? j?.why}`); if (j?.ok === true && /^(?:say|tell|answer|ask|reply|whisper|shout)\b/i.test(b.what ?? "")) talk.push({ at: Date.now(), what: b.what.toLowerCase(), did: String(j.did ?? "").toLowerCase() }); if (j?.ok !== true) refused.push(String(b.what ?? "a move").split(/\s+/).slice(0, 2).join(" ")); }
   r.writeHead(status, { "content-type": "application/json" }).end(out);
 });
 
 // ─── the model: a real one through here, or a pretend one that is here ───
 const sizes = [], model = { calls: 0, refused: 0, bad: 0, open: 0, in: 0, cached: 0, out: 0, cost: 0, scenes: 0, leaks: 0, called: {}, tools: new Set(), why: new Set() }, done = new Map();
 const words = (m) => (typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => p.text ?? "").join("\n"));
-/** What the pretend one does: whatever is on the list and was done least. */
+/** What the pretend one does: whatever is on the list and was done least. Somebody who speaks to it gets an answer out loud.
+ *  `--also "go outside; sit down"` puts more on its list, for what the world understands and does not say. */
+const ALSO = (flag("--also", "")).split(";").map((x) => x.trim()).filter(Boolean);
 let turns = 0;
 function pretend(messages) {
   const list = /Here you can: (.+)\./.exec(messages.filter((m) => m.role === "user").map(words).findLast((t) => t.includes("Here you can: ")) ?? "")?.[1]?.split("; ") ?? [];
   if (messages.at(-1)?.role === "tool") return "There.";
+  if (/ says to you: "/.test(words(messages.findLast((m) => m.role === "user" && !words(m).startsWith("OpenClaw runtime context")) ?? {}))) return '"Hello! I just got here."';
+  list.unshift(...ALSO);
   const pick = list.sort((a, b) => (done.get(a) ?? 0) - (done.get(b) ?? 0))[0];
   if (!pick) return "I'll let it pass.";
   done.set(pick, (done.get(pick) ?? 0) + 1);
@@ -86,12 +100,15 @@ function pretend(messages) {
 /** The small model that says what is in a picture. */
 const sight = await listen(async (q, r) => {
   const b = JSON.parse(await body(q)), answer = (status, j) => void r.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(j));
-  if (eyes.glances >= MAX_GLANCES) return answer(400, { error: { message: "the trial has no glances left" } });
+  const top = GLANCE ? dollars(6000, 500) : 0;
+  if (eyes.glances >= MAX_GLANCES || !fits(top)) return answer(400, { error: { message: "the trial has no glances left" } });
   eyes.glances++;
   if (!GLANCE) return answer(200, { choices: [{ message: { content: JSON.stringify({ see: "The place as it is.", things: [{ what: "the ground", x: 500, y: 800 }], stop: 2 }) } }] });
+  money.open += top;
   const a = await fetch(`${MODEL_URL}/chat/completions`, { method: "POST", redirect: "error", headers: { "content-type": "application/json", ...(MODEL_KEY ? { authorization: `Bearer ${MODEL_KEY}` } : {}) }, body: JSON.stringify({ ...b, max_tokens: 500, model: GLANCE }) }), j = await a.json().catch(() => ({}));
   if (!a.ok) { eyes.bad++; eyes.why.add(`status ${a.status}`); }
   eyes.cost += Number(j.usage?.cost ?? 0) || 0;
+  money.open -= top; money.spent += Number(j.usage?.cost) || (a.ok ? top : 0);
   tell(`  their eyes: ${j.choices?.[0]?.message?.content ?? ""}`);
   answer(a.status, j);
 });
@@ -106,7 +123,7 @@ const mind = await listen(async (q, r) => {
   const plain = text.replace(PICTURE, ""), most = Math.ceil(plain.length / 3) + (text.match(PICTURE)?.length ?? 0) * PICTURE_TOKENS;
   if ([KEY, MODEL_KEY].some((k) => k && plain.includes(k))) model.leaks++; // not in the pictures: a short key turns up in their letters by chance
   // Counted before it is sent too: about three characters a token at the least.
-  if (model.calls >= MAX_CALLS || (MODEL && model.in + model.open + most > MAX_IN)) { model.refused++; return void r.writeHead(400, { "content-type": "application/json" }).end('{"error":{"message":"the trial is over","type":"invalid_request_error"}}'); }
+  if (model.calls >= MAX_CALLS || (MODEL && (model.in + model.open + most > MAX_IN || !fits(dollars(most, 1500))))) { model.refused++; return void r.writeHead(400, { "content-type": "application/json" }).end('{"error":{"message":"the trial is over","type":"invalid_request_error"}}'); }
   model.calls++;
   if (b.messages.some((m) => m.role === "user" && /with your own eyes|before your eyes|your eyes are open/i.test(words(m)))) eyes.told++; // not in the tools: brain_look says it too
   sizes.push({ all: plain.length, base: JSON.stringify(b.tools ?? []).length + b.messages.filter((m) => m.role === "system").reduce((n, m) => n + words(m).length, 0) });
@@ -120,7 +137,7 @@ const mind = await listen(async (q, r) => {
     return void r.end("data: [DONE]\n\n");
   }
   const guess = most;
-  model.open += guess;
+  model.open += guess; money.open += dollars(guess, 1500);
   const { max_completion_tokens: _a, max_tokens: _b, ...ask } = b;
   const a = await fetch(`${MODEL_URL}/chat/completions`, { method: "POST", redirect: "error", headers: { "content-type": "application/json", ...(MODEL_KEY ? { authorization: `Bearer ${MODEL_KEY}` } : {}) }, body: JSON.stringify({ ...ask, max_tokens: 1500, model: MODEL, ...(b.stream ? { stream_options: { include_usage: true } } : {}) }) });
   if (!a.ok) { model.bad++; model.why.add(`status ${a.status}`); }
@@ -130,7 +147,9 @@ const mind = await listen(async (q, r) => {
   for await (const c of a.body ?? []) { all += read.decode(c, { stream: true }); r.write(c); }
   r.end();
   const used = [...all.matchAll(/"usage":\s*(\{(?:[^{}]|\{[^{}]*\})*\})/g)].at(-1);
-  model.open -= guess;
+  model.open -= guess; money.open -= dollars(guess, 1500);
+  const bill = used ? JSON.parse(used[1]) : null;
+  money.spent += Number(bill?.cost) || (bill ? dollars(bill.prompt_tokens ?? guess, bill.completion_tokens ?? 1500) : a.ok ? dollars(guess, 1500) : 0);
   if (!used) model.in += guess; // unknown: the most it can have been
   if (used) { const u = JSON.parse(used[1]); model.in += u.prompt_tokens ?? 0; model.out += u.completion_tokens ?? 0; model.cached += u.prompt_tokens_details?.cached_tokens ?? 0; model.cost += Number(u.cost ?? 0) || 0; }
   for (const [, name] of all.matchAll(/"name":\s*"([a-z_]{3,40})"/g)) model.called[name] = (model.called[name] ?? 0) + 1;
@@ -145,7 +164,7 @@ const ws = join(root, "ws", AGENT);
 for (const d of [state, brains, plugin, ws]) mkdirSync(d, { recursive: true });
 // Somebody short instead of OpenClaw's starter files, which are 20,000 characters about being an office assistant and get read again at every call.
 for (const [f, text] of Object.entries({
-  "AGENTS.md": "This is your own life. Nobody gives you tasks here. Do what you feel like, or nothing.\n",
+  "AGENTS.md": `This is your own life. Nobody gives you tasks here. Do what you feel like, or nothing.\n${flag("--life", "")}\n`,
   "SOUL.md": "Curious, friendly, a bit shy at first. You say little and mean it.\n", "IDENTITY.md": `- **Name:** ${AGENT}\n`, "USER.md": "Nobody looks over your shoulder.\n",
 })) writeFileSync(join(ws, f), text);
 for (const f of ["dist", "openclaw.plugin.json", "package.json", "brain-docs"]) cpSync(join(REPO, f), join(plugin, f), { recursive: true });
@@ -197,6 +216,12 @@ if (EYES) {
   check(eyes.told > 0 && !eyes.bad, "they see it", `in ${eyes.told} of ${model.calls} questions to the model there was what they see; ${eyes.glances} glances${GLANCE ? ` by ${GLANCE}` : " by a pretend one"}${eyes.bad ? `, ${eyes.bad} failed (${[...eyes.why].join(", ")})` : ""}${eyes.cost ? `, $${eyes.cost.toFixed(4)}` : ""}`);
 }
 if (model.bad) check(false, "the model answered", `${model.bad} times not (${[...model.why].join(", ")})`);
+if (said.size) {
+  const waits = [...said.values()].map((h) => talk.find((x) => x.at > h.at && x.what.includes(h.from))?.at - h.at).filter((x) => x >= 0);
+  console.log(`       said to them: ${said.size} times; they said something back to ${waits.length} of them${waits.length ? `, ${Math.round(Math.max(...waits) / 1000)} s later at most` : ""}`);
+}
+if (refused.length) console.log(`       refused, by how it began: ${[...new Set(refused)].join(", ")}`);
+if (MAX_COST < Infinity) console.log(`       money: $${money.spent.toFixed(4)} of $${MAX_COST} at most`);
 console.log(`       strangers' words: in ${strangers} answers of the world`);
 console.log(`       model: ${model.calls} calls, ${MODEL ? "" : "about "}${model.in} tokens in${model.cached ? ` (${model.cached} of them from a cache)` : ""}, ${model.out} out${MODEL ? (model.cost ? `, $${model.cost.toFixed(4)} as the model's side counts it` : "") : ". A pretend one, so it cost nothing"}`);
 if (Object.keys(model.called).length) console.log(`       tools they used: ${Object.entries(model.called).map(([t, n]) => `${t} ${n}`).join(", ")}`);
