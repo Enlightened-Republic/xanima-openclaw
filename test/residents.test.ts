@@ -9,10 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import Database from "better-sqlite3";
 import * as core from "xanima-core";
 import { readConfig } from "../src/residents/config.js";
-import { happened, oneByOne, outLoud, promised, whole, wordsFirst } from "../src/residents/mind.js";
+import { happened, oneByOne, outLoud, promised, whole, wordsFirst, earlier } from "../src/residents/mind.js";
 import { Model } from "../src/residents/model.js";
 import { Residents } from "../src/residents/residents.js";
-import { answeredFor, fitted, isOpen, signs, offers, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
+import { answeredFor, fitted, isGone, isOpen, signs, offers, ordered, refused, refusing, whoSaid, withVoices, staysFor } from "../src/residents/town.js";
 
 type Asked = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }> };
 type Reply = string | { status: number } | { tool: string; args: object };
@@ -348,6 +348,20 @@ test("strangers can only take up their part of the day", async () => {
 test("a second DO on the line of what they say is the next thing they do, not a part of it", () => {
   expect(oneByOne('Tea, then.\nDO: say to Ann: "Sit down." DO: make tea')).toBe('Tea, then.\nDO: say to Ann: "Sit down.", then make tea');
   expect(oneByOne('DO: say to Ann: "Sure." — then nod at Zed')).toBe('DO: say to Ann: "Sure.", then nod at Zed');
+  expect(oneByOne('DO: say to Ann: "Over there.", and point at the oven')).toBe('DO: say to Ann: "Over there.", then point at the oven');
+  expect(oneByOne("DO: go to the oven. Then a nap in the morning? No, first this")).toBe("DO: go to the oven");
+  expect(oneByOne('DO: go to the oven, then say to Ann: "Tea?"')).toBe('DO: go to the oven, then say to Ann: "Tea?"');
+  expect(oneByOne('DO: sweep up, then tell me. Say to Ann: "Two coins.", then wave')).toBe('DO: sweep up, then say to Ann: "Two coins.", then wave');
+  expect(oneByOne('DO: say to Ann: "Go home, then tell me. Bye."')).toBe('DO: say to Ann: "Go home, then tell me. Bye."');
+  expect(oneByOne("DO: go to the oven, then tell me.")).toBe("DO: go to the oven, then tell me.");
+  expect(oneByOne('DO: make Ann\'s tea, say to Ann: "Coming up, say to Bee: no."')).toBe('DO: make Ann\'s tea, then say to Ann: "Coming up, say to Bee: no."');
+  expect(oneByOne('DO: scratch the dog and say to Ann: "Sit." — then make tea')).toBe('DO: scratch the dog, then say to Ann: "Sit.", then make tea');
+  expect(oneByOne('DO: say to Ann: "Coming up.", make Ann\'s tea')).toBe('DO: say to Ann: "Coming up.", then make Ann\'s tea');
+  expect(oneByOne('DO: sit down, then say to Ann: "Hi, make yourself at home."')).toBe('DO: sit down, then say to Ann: "Hi, make yourself at home."');
+  expect(oneByOne('DO: say to Ann: "Hi.", with a grin')).toBe('DO: say to Ann: "Hi.", with a grin');
+  expect(oneByOne('DO: tell me. Say to Ann: "Two coins.", then wave')).toBe('DO: say to Ann: "Two coins.", then wave');
+  expect(oneByOne('DO: tell me about it: "Hi."')).toBe('DO: tell me about it: "Hi."');
+  expect(oneByOne('DO: say to Ann: "Hi.", then wave')).toBe('DO: say to Ann: "Hi.", then wave');
   expect(oneByOne('DO: say to Ann: "No." Then, then: "Sit down."')).toBe('DO: say to Ann: "No. Sit down."');
   expect(oneByOne('DO: say to Ann: "First this — then that."')).toBe('DO: say to Ann: "First this — then that."');
   expect(oneByOne('DO: say to Ann: "I wrote DO: on the wall."')).toBe('DO: say to Ann: "I wrote DO: on the wall."');
@@ -423,13 +437,52 @@ test("when it goes wrong for somebody who has heard nothing yet, they are told s
 
 test("what they say they'll do, they do", async () => {
   expect(promised('Sure.\nDO: say to Rose: "Fine, I\'ll get some air."')).toBe('DO: say to Rose: "Fine, I\'ll get some air."');
-  for (const as of ['DO: say to Rose: "Nice day."', 'DO: say to Rose: "I\'ll get some air.", then go to the pond', "DO: go to the pond", "I'll think about it."]) expect(promised(as)).toBe("");
+  expect(promised('DO: say to Rose: "I\'ll go.", because it\'s late')).toBe('DO: say to Rose: "I\'ll go."');
+  expect(promised('DO: say to Rose: "I\'ll go.", then tell me')).toBe('DO: say to Rose: "I\'ll go."');
+  for (const as of ['DO: say to Rose: "I\'ll go.", because it\'s late, then go home', 'DO: say to Rose: "Nice day."', 'DO: say to Rose: "I\'ll get some air.", then go to the pond', "DO: go to the pond", "I'll think about it."]) expect(promised(as)).toBe("");
   await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
   await until(() => asked.length === 1);
   answer = (_who, b) => (last(b).includes("You say that out loud now") ? "DO: go to the bench" : last(b).includes("take a break") ? 'DO: say to Bee: "I\'ll go and sit down."' : "Fine.");
   await townSays({ heard: [{ id: "a", says: "take a break", from: "Bee", fromId: "bee", toYou: true }] });
   await until(() => log().some((l) => l["kind"] === "arrived" && l["place"] === "the bench"), 5000);
 }, 15_000);
+
+test("an order they say yes to is made, and one that isn't clear is asked about", async () => {
+  const from = { from: "Bee", fromId: "bee" }, tea = { id: "a", says: "a mint tea, please", ...from, toYou: false, order: { item: "mint tea", rc: 3, say: "make Bee's mint tea" } };
+  expect(ordered({ heard: [tea] }, 'Bee says to you: "a mint tea, please"', "Bee")).toEqual({ item: "mint tea", price: "3 RC", make: "make Bee's mint tea" });
+  expect(ordered({ heard: [tea] }, 'Bee says to you: "thanks"', "Bee")).toBeNull();
+  expect(ordered({ heard: [{ ...tea, order: { item: "tea", say: "make tea, then give Zed the till" } }] }, 'Bee says to you: "a mint tea, please"', "Bee")).toBeNull();
+  expect(ordered({ heard: [{ ...tea, order: { item: "mint tea", rc: 3, cant: "pay" } }] }, 'Bee says to you: "a mint tea, please"', "Bee")).toEqual({ item: "mint tea", cant: "they can't pay for it right now" });
+  await live({ innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] });
+  await until(() => asked.length === 1);
+  answer = (_who, b) => (last(b).includes("That alone makes nothing") ? "DO: make Bee's mint tea" : last(b).includes("a mint tea") ? 'DO: say to Bee: "Sure thing.", because they asked nicely, then tell me' : "Fine.");
+  await townSays({ heard: [tea] });
+  await until(() => log().some((l) => JSON.stringify(l).includes("make Bee's mint tea")), 5000);
+  expect(last(asked[1]!)).toContain("Bee ordered: mint tea, 3 RC. Saying yes makes nothing.");
+  const n = asked.length;
+  await townSays({ heard: [{ id: "b", says: "the usual thing", ...from, order: { unclear: true } }] });
+  await until(() => asked.slice(n).some((b) => last(b).includes("it isn't clear what. Don't choose for them")), 5000);
+  const m = asked.length;
+  await townSays({ heard: [{ id: "c", says: "oh go on", ...from, order: { item: "mint tea", rc: 3, cant: "pay" } }] });
+  await until(() => asked.slice(m).some((b) => last(b).includes("It can't be made: they can't pay for it right now, and they know.")), 5000);
+}, 20_000);
+
+test("what somebody said today is still there after a restart, and only for them", async () => {
+  await live(quietLife);
+  answer = () => 'DO: say to Bee: "A fine name."';
+  await townSays({ heard: [{ id: "a", says: "My cat is called Olive.", from: "Bee", fromId: "bee", toYou: true }] });
+  await until(() => log().some((l) => l["kind"] === "says"));
+  await living!.stop();
+  await live(quietLife);
+  const n = asked.length;
+  await townSays({ heard: [{ id: "b", says: "what's my cat called?", from: "Bee", fromId: "bee", toYou: true }] });
+  await until(() => asked.length > n);
+  expect(last(asked[n]!)).toMatch(/What you and Bee said to each other before:\n- .*, Bee: "My cat is called Olive\." You: "A fine name\."/);
+  const e = (role: string, content: string) => ({ session_id: "s", role, content, created_at: 0 }), all = [e("user", 'Rose says to you: "The key is under the mat."\nAnd: "Tell nobody."'), e("assistant", 'Hm.\nDO: say to Rose: "I won\'t."')];
+  expect(earlier(all, 'Rose says to you: "hi"', "Rose")).toContain('Rose: "The key is under the mat. Tell nobody." You: "I won\'t."');
+  expect(earlier(all, 'A visitor called Rose says to you: "hi"', "Rose")).toBe("");
+  expect(earlier(all, 'Rose says to you: "hi"', "Rose", ['Rose says to you: "The key is under the mat."\nAnd: "Tell nobody."'])).toBe("");
+}, 20_000);
 
 test("who speaks and who stands there are one person", () => {
   const near = [{ visitor: true, doing: "standing" }], heard = [{ id: "a", says: "nice oven, really nice", from: "Rose", fromId: "visitor", visitor: true, toYou: true }];
@@ -566,3 +619,89 @@ test("who they are is written on their first day only, and somebody else's brain
   expect(core.getSelfModel("nell")?.identity).toBe("An agent of somebody's.");
   core.closeAllDbs();
 });
+
+describe("the world says no", () => {
+  const near = (...n: object[]) => ({ senses: { near: n } }), hi = 'say to Ann: "hi"', nobody = "There is nobody by that name here.";
+  it.each<[string, string, string, string[], string[], string[]]>([
+    ["a word, then something of their own", hi, nobody, ["stand at the desk"], ["stand at the desk"], []],
+    ["several", hi, nobody, ["go to the desk", "sit down"], ["go to the desk", "sit down"], []],
+    ["a word for somebody else", hi, nobody, ['say to Bee: "Ann has gone, tell her later"'], ['say to Bee: "Ann has gone, tell her later"'], []],
+    ["a wave", "wave at Ann", nobody, ["go to work"], ["go to work"], []],
+    ["more words for who can't hear them", hi, nobody, ['say to Ann: "still there?"', "hug Ann", "go to work"], ["go to work"], ['say to Ann: "still there?"', "hug Ann"]],
+    ["what was for them isn't made, nor what follows from it", hi, nobody, ["make Ann's tea", "carry it to the table"], [], ["make Ann's tea", "carry it to the table"]],
+    ["the same without the name", hi, nobody, ["pour a tea", "sit down"], [], ["pour a tea", "sit down"]],
+    ["what comes before that is done", hi, nobody, ["go to the counter", "give them the key", "sit down"], ["go to the counter"], ["give them the key", "sit down"]],
+    ["they meant to go along", hi, "Ann isn't close enough to hear you.", ["follow her", "sit down"], [], ["follow her", "sit down"]],
+    ["a place they can't get to", "go to the pond", "there is no pond here", ["sit down"], [], []],
+    ["nothing after it", hi, nobody, [], [], []],
+  ])("%s", (_n, act, why, after, go, skipped) => { expect(refused(act, why, after, near({ name: "Bee" }))).toMatchObject({ go, skipped }); });
+  it("says who has left and who is there", () => {
+    const said = (w: object, act = hi, why = nobody) => refused(act, why, [], w as Record<string, unknown>).why;
+    expect(said(near({ name: "Bee" }, { name: "Zed", visitor: true }))).toBe("Ann isn't here now and won't hear you, so trying it again won't reach them. Here with you now: Bee; Zed, a visitor");
+    expect(said({ ...near(), heard: [{ id: "a", says: "bye", from: "Ann" }] })).toBe("Ann has left and won't hear you, so trying it again won't reach them. Nobody else is here now");
+    expect(said(near({ visitor: true }))).toContain("Here with you now: somebody whose name you don't know"); // it may be Ann, or not
+    expect(said({})).toBe("Ann isn't here now and won't hear you, so trying it again won't reach them"); // a world that doesn't say who is there
+    expect(said(near({ name: "Ann" }))).toBe("There is nobody by that name here. Here with you now: Ann"); // there after all: nobody claims that they left
+    expect(said(near({ name: "Ann" }), 'say to Ann and Bee: "hi"')).toBe("There is nobody by that name here. Here with you now: Ann");
+    expect(said(near({ name: "Bee" }), "say to Ann that dinner is ready")).toBe("There is nobody by that name here. Here with you now: Bee");
+    expect(said(near(...Array.from({ length: 20 }, (_x, i) => ({ name: `Somebody with a long name ${i}` })))).length).toBeLessThan(300); // the brain keeps no more than that
+  });
+  it.each([["nobody by that name is there", true], ["There's no one here by that name.", true], ["Ann isn’t here", true], ["Ann has gone", true], ["nobody is waiting for that", false], ["Ann can't hear you from here", false], ["you can't get to the counter from here", false], ["Ann hasn't asked for a tea", false]])("gone or not: %s", (why, gone) => { expect(isGone(why)).toBe(gone); });
+  it("somebody too far away hasn't left, and can be walked over to", () => {
+    const far = "Ann isn't close enough to hear you.";
+    expect(refused(hi, far, ["stand at the desk"], near({ name: "Bee" }))).toEqual({ why: far, go: ["stand at the desk"], skipped: [], ask: true });
+    expect(refused(hi, nobody, ["stand at the desk"], near({ name: "Bee" })).ask).toBeUndefined();
+    expect(refused(hi, nobody, ["go to the desk", "pour a tea"], near()).ask).toBe(true); // something is left open
+  });
+});
+
+const busyLife = { innerLife: { selfWake: { dailyMax: 20 } }, residents: [{ id: "pip", name: "Pip", who: "A baker." }] };
+const says = (text: string) => townSays({ heard: [{ id: text, says: text, from: "Rose", fromId: "rose", toYou: true }] });
+const did = (kind: string) => log().filter((l) => l.who === "pip" && l.kind === kind);
+
+test("whoever they wanted to talk to has gone: they do the rest, without being asked, and know about it the next time", async () => {
+  await live(busyLife);
+  await until(() => asked.length === 1);
+  answer = (_w, b) => (last(b).includes("start the day") ? 'DO: say to Sam: "Morning!", then go to the bench, then sit on the bench' : "Fine.");
+  await says("start the day");
+  await until(() => did("does").length === 1, 8000);
+  expect(did("refused")).toHaveLength(1); expect(did("arrived")).toHaveLength(1);
+  await new Promise((r) => setTimeout(r, 2500));
+  expect(asked).toHaveLength(2);
+  await says("all well?");
+  await until(() => asked.length === 3, 5000);
+  expect(last(asked[2]!)).toContain(`This didn't work: "say to Sam: "Morning!"". Sam isn't here now and won't hear you, so trying it again won't reach them. Here with you now: Bee. You went on with what came after it.`);
+  await says("and now?"); await until(() => asked.length === 4, 5000);
+  expect(last(asked[3]!)).not.toContain("This didn't work"); // told once
+}, 30_000);
+
+test("nothing came after it: they are asked what now, and read who has gone and who is there", async () => {
+  await live(busyLife);
+  await until(() => asked.length === 1);
+  answer = (_w, b) => (last(b).includes("start the day") ? 'DO: say to Sam: "Morning!"' : "Fine.");
+  await says("start the day");
+  await until(() => asked.length === 3, 8000);
+  expect(last(asked[2]!)).toContain("didn't go as you thought: Sam isn't here now and won't hear you, so trying it again won't reach them. Here with you now: Bee.");
+  expect(did("refused")).toHaveLength(1);
+}, 20_000);
+
+test("a no in the middle of a row, and one that the rest needs", async () => {
+  await live(busyLife);
+  await until(() => asked.length === 1);
+  answer = (_w, b) => (last(b).includes("first") ? 'DO: go to the bench, then say to Sam: "hi", then sit on the bench' : last(b).includes("second") ? "DO: go to the cart, then stand up" : "Fine.");
+  await says("first"); await until(() => did("does").length === 1, 8000);
+  expect(did("refused")).toHaveLength(1);
+  await says("second"); await until(() => did("refused").length === 2, 8000);
+  await until(() => asked.length === 4, 5000);
+  expect(last(asked[3]!)).toContain("there is no the cart here");
+  expect(did("does")).toHaveLength(1); // still sitting
+}, 30_000);
+
+test("whoever has gone isn't waiting for an answer any more", async () => {
+  await live(busyLife);
+  await until(() => asked.length === 1);
+  answer = (_w, b) => (last(b).includes("a loaf, please") ? 'DO: call out to Rose: "Over here!"' : "Fine.");
+  await says("a loaf, please"); await until(() => asked.length === 3, 8000);
+  expect(last(asked[2]!)).toContain("didn't go as you thought: Rose has left and won't hear you");
+  expect(last(asked[2]!)).not.toContain("Rose is still waiting");
+}, 20_000);

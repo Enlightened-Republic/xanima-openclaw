@@ -17,7 +17,7 @@ From that folder:
 ## Way back
 `node manage.mjs stop` lets it finish, stops it and keeps it off, also after a sign-in. `node manage.mjs remove` takes the task away too. The folder stays, with what everyone remembers. Delete the key in Vercel afterwards.
 
-Every program of the same Windows account can read this folder. The log names nobody and no place, and the settings are packed so a text search doesn't find them, but that hides nothing from someone who looks.
+Every program of the same Windows account can read this folder. The log names nobody and no place (a refusal has one plain word for why, such as `why=too_far`), and the settings are packed so a text search doesn't find them, but that hides nothing from someone who looks.
 
 ## Something that never happened
 
