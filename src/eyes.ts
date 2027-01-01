@@ -56,6 +56,8 @@ export interface EyesConfig {
   /** Glances in 24 hours for each agent. No limit unless set. Counted since OpenClaw started. They are spread over
    *  the day: some in a row where all is new, then at a steady pace, first for what is new. A fifth is kept for turns. */
   perDay?: number;
+  /** Seconds between two pictures while they stand still and nothing before them changes. Default 3. With the first change it is one each second again. */
+  calmSeconds?: number;
   /** The least seconds between two glances. Default 5. */
   everySeconds?: number;
   /** Where what they saw is kept: "brain" (default, schema v38), or "here", a small file beside OpenClaw, for a brain that isn't there yet. With "here" nothing they see wakes them. */
@@ -109,6 +111,8 @@ export function sightsHere(dir: string, log?: Pick<Log, "warn">): SightStore {
 }
 export interface Look { text: string; image?: { data: string; mimeType: string }; isError?: boolean; /** What is in the picture is the world, not a picture of their own. */ world?: true }
 
+/** Nothing has changed for this long: from then on they look less often. */
+const CALM_MS = 10_000;
 const TICK_MS = 1000, CLOSED_MS = 10_000, UP_MS = 5 * 60_000, FIRST_MS = 1200, GLANCE_MS = 20_000, MAX_IMAGE = 8 * 1024 * 1024;
 /** From here on, out of ten, a person would stop for it. */
 const STOP_FOR_IT = 7;
@@ -185,7 +189,7 @@ export function differs(a: number[], b: number[]): number {
   return a.filter((v, i) => Math.abs(v - b[i]! - d) > 14).length / a.length;
 }
 
-type Eye = { busy: boolean; /** When the last picture came. */ lit?: number; /** No picture since then, last tried at that time, and whether the log knows. */ dark?: { since: number; tried: number; told?: boolean }; ticking?: Promise<void>; /** The world gave no picture in time when they last opened. */ slow?: boolean; glancing: boolean; closedUntil: number; /** Awake at least until then: they were in a turn. */ up?: number; frames: string[]; glances: number[]; /** Those of them that a turn asked for. */ turns: number[]; /** What may be spent on looking about, and since when it counts. */ left?: number; leftAt: number; /** Until when a turn wants fresh words. */ owed: number; /** When each view was last put into words, and how it looked then. */ told: Map<string, Told>; /** The last picture. */ front?: Front; /** What they saw lately, oldest first. */ seen: Told[]; /** Turns going on, by session. */ inTurn: Map<string, { last: number; n: number; since: number; /** Seen, but there was no way to say it yet. */ held?: { text: string; at: number; knew: number } }>; /** For each session, up to when it was told what they saw. */ knows: Map<string, number>; /** When each one near them was last there. */ met: Map<string, number>; /** Who came along, and hasn't been seen yet. */ came: Set<string>; news: boolean; looking?: Promise<void>; again?: { view: string; at: number }; saw?: { id: string; what: string; picture?: string; at: number }; lastId?: string; failed: number };
+type Eye = { busy: boolean; /** Since when nothing before them has changed, and when the next picture is due. */ calm?: number; next?: number; /** When the last picture came. */ lit?: number; /** No picture since then, last tried at that time, and whether the log knows. */ dark?: { since: number; tried: number; told?: boolean }; ticking?: Promise<void>; /** The world gave no picture in time when they last opened. */ slow?: boolean; glancing: boolean; closedUntil: number; /** Awake at least until then: they were in a turn. */ up?: number; frames: string[]; glances: number[]; /** Those of them that a turn asked for. */ turns: number[]; /** What may be spent on looking about, and since when it counts. */ left?: number; leftAt: number; /** Until when a turn wants fresh words. */ owed: number; /** When each view was last put into words, and how it looked then. */ told: Map<string, Told>; /** The last picture. */ front?: Front; /** What they saw lately, oldest first. */ seen: Told[]; /** Turns going on, by session. */ inTurn: Map<string, { last: number; n: number; since: number; /** Seen, but there was no way to say it yet. */ held?: { text: string; at: number; knew: number } }>; /** For each session, up to when it was told what they saw. */ knows: Map<string, number>; /** When each one near them was last there. */ met: Map<string, number>; /** Who came along, and hasn't been seen yet. */ came: Set<string>; news: boolean; looking?: Promise<void>; again?: { view: string; at: number }; saw?: { id: string; what: string; picture?: string; at: number }; lastId?: string; failed: number };
 const EYES = Symbol.for("xanima.eyes");
 /** One pair of eyes for each agent in the whole process, however often the plugin is registered. */
 const shared = (): { of: Map<string, Eye>; timer: NodeJS.Timeout | null; owner: unknown } => { const g = globalThis as unknown as Record<symbol, ReturnType<typeof shared> | undefined>; return (g[EYES] ??= { of: new Map(), timer: null, owner: null }); };
@@ -225,7 +229,7 @@ export class Eyes {
   }
 
   /** Whoever opens them last has them: a restarted plugin takes over from the one before. */
-  open(): void { const s = shared(); if (s.timer) clearInterval(s.timer); s.owner = this; s.timer = setInterval(() => { for (const a of this.o.agents()) void this.tick(a); }, TICK_MS); s.timer.unref?.(); }
+  open(): void { const s = shared(); if (s.timer) clearInterval(s.timer); s.owner = this; s.timer = setInterval(() => { for (const a of this.o.agents()) if (this.now() >= (this.eye(a).next ?? 0)) void this.tick(a); }, TICK_MS); s.timer.unref?.(); }
   close(): void { const s = shared(); if (s.owner !== this) return; if (s.timer) clearInterval(s.timer); s.timer = null; s.owner = null; }
 
   private awake(e: Eye): { up?: true } { return this.now() < (e.up ?? 0) ? { up: true } : {}; }
@@ -284,7 +288,9 @@ export class Eyes {
       // A world can take a night with a few lights for a wall before their nose: nearly all of both is one colour.
       const night = darkness(grey), blocked = s.blocked && night !== "lights";
       const g = await this.store.see(agentId, { grey, ...(s.place ? { place: s.place } : {}), moving: s.moving, blocked }, { lookEvery: wait ? 1e9 : every });
-      if (g) e.front = { at: this.now(), age: s.age ?? 0, view: g.view, ...(night && !g.view ? { dark: true as const } : {}), grey, who: [...(s.who ?? []), ...(s.strangers ? [`+${Math.min(3, s.strangers)}`] : [])].sort().join(), strangers: s.strangers ?? 0 };
+      const who = [...(s.who ?? []), ...(s.strangers ? [`+${Math.min(3, s.strangers)}`] : [])].sort().join();
+      this.pace(e, owed || s.moving || !e.front || differs(grey, e.front.grey) > STILL || who !== e.front.who);
+      if (g) e.front = { at: this.now(), age: s.age ?? 0, view: g.view, ...(night && !g.view ? { dark: true as const } : {}), grey, who, strangers: s.strangers ?? 0 };
       if (!g || no) return;
       const again = !!e.again && e.again.view === g.view && this.now() >= e.again.at, ago = this.now() - ((g.view && e.told.get(g.view)?.at) || -Infinity), holds = !!this.holds(e); // a glance that failed is tried again, while they are still there
       const turn = owed && !!g.view && !holds, known = g.view ? e.told.get(g.view) : undefined, busy = !!g.view && !s.moving && !e.again && (known ? this.other(known, e.front!) && (e.inTurn.size > 0 || (left >= most / 2 && ago >= LATELY_MS)) : e.inTurn.size > 0); // whatever is different counts: at once in a turn, and between turns while there are plenty
@@ -298,6 +304,13 @@ export class Eyes {
       e.glances.push(this.now()); this.count(agentId, e); e.glancing = true; e.news = false;
       e.looking = this.look(agentId, e, [...e.frames], s, g, e.front!).finally(() => { e.glancing = false; });
     } catch (err) { e.closedUntil = this.now() + CLOSED_MS; this.warn(e, agentId, err); } finally { e.busy = false; }
+  }
+  /** A picture costs the world a drawing. While all stays as it is, one every few seconds tells them as much: what is said, a knock or a wave reaches them another way (`where`). */
+  private pace(e: Eye, stirs: boolean): void {
+    const now = this.now();
+    if (stirs) { e.calm = undefined; e.next = 0; return; }
+    e.calm ??= now;
+    e.next = now - e.calm < CALM_MS ? 0 : now + Math.min(10, Math.max(0, this.config()?.calmSeconds ?? 3)) * 1000 - TICK_MS / 2; // the clock ticks a little early or late
   }
   /** The world gave no picture. Said once in the log when it lasts, for whoever looks after them. */
   private missed(agentId: string, e: Eye): void {

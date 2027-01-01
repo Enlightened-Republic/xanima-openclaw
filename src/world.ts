@@ -38,7 +38,14 @@
 //                                                or has `toYou: false` here, and then it wakes nobody.
 //                                                Residents read more in it, and in `senses`: src/residents/town.ts.
 //                                                Something that takes time has `readyIn` or `moving` here for as long as it runs.
+//                                                `senses.sleep: { hours, sleepy?, asleep?, minutesLeft? }`: hours since they last slept enough. While `asleep`,
+//                                                nothing of their own accord wakes them, the host's check-ins and the jobs in `quietJobs` are left out, and
+//                                                "stay asleep" isn't sent. Somebody who turns to them, an alarm (`alerts`) and a text still wake them.
+//                                                `senses.phone: { silent?, until?, unread? }`: on a silent phone a text wakes nobody, and is new when it is on again.
 //   look   { agent }                             -> { sees: [text], can: [text] }     what `finished` said counts as told now
+//   seen   { agent, texts: [id] }                -> { read: [id], left: [id] }   optional: they were given the words of these `texts` in a turn that went well,
+//                                                so they need not stay new on the phone. Never after a turn that was cut off. What is in
+//                                                `left` is named again with the next one, as long as it stands in `texts`.
 //   ideas  { agent }                             -> { ideas: [{ title, say: [text] }] }   optional: what people do in this world, beyond what is at hand,
 //                                                with [ ] where they put something of their own. Asked when how to act is told in full,
 //                                                and told once in a conversation, later only what is new. A world without it answers 400 or 404.
@@ -123,11 +130,11 @@ export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; di
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
-const inPicture = (list: unknown[]): Array<{ name?: string; x: number; y: number }> => list.slice(0, 40).flatMap((p) => {
-  const { name, x, y } = (p ?? {}) as { name?: unknown; x?: unknown; y?: unknown }, n = lines([name], 1, 40)[0];
-  return typeof x === "number" && typeof y === "number" && x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [{ ...(n ? { name: n } : {}), x, y }] : [];
+const inPicture = (list: unknown[]): NonNullable<Seen["people"]> => list.slice(0, 40).flatMap((p) => {
+  const { name, x, y, head, close } = (p ?? {}) as { name?: unknown; x?: unknown; y?: unknown; head?: unknown; close?: unknown }, n = lines([name], 1, 40)[0];
+  return typeof x === "number" && typeof y === "number" && x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [{ ...(n ? { name: n } : {}), x, y, ...(head === false ? { head } : {}), ...(close === true ? { close } : {}) }] : [];
 });
-export interface Seen { id: string; /** How old the picture is, in ms, where it isn't from just now. */ age?: number; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[]; /** How many more people can be in view, whose names this agent was never told. Given at all: names aren't written over heads there. */ strangers?: number; /** Everybody visible in this picture, and where (0 to 1); a name only for those this agent knows. */ people?: Array<{ name?: string; x: number; y: number }> }
+export interface Seen { id: string; /** How old the picture is, in ms, where it isn't from just now. */ age?: number; jpeg: string; grey?: string; place?: string; moving: boolean; blocked: boolean; /** Everyone who can be in view, by name, and everyone who lives there. Only from a world that knows. */ who?: string[]; names?: string[]; /** How many more people can be in view, whose names this agent was never told. Given at all: names aren't written over heads there. */ strangers?: number; /** Everybody visible in this picture, and where (0 to 1); a name only for those this agent knows. `head: false`: that spot is another part of them, or the edge nearest to them, not their face. `close`: right in front of this agent. */ people?: Array<{ name?: string; x: number; y: number; head?: false; close?: true }> }
 export interface WorldOptions {
   /** innerLife.selfWake.world as the config file has it now. */
   live: () => unknown;
@@ -159,6 +166,11 @@ export const HOLD_MS = 2000;
 /** What they did can be reading a letter or a sign: then this is what it said. */
 export const MAX_DID = 1000;
 const MAX_LATER = 60 * 60_000;
+const LONGEST_SLEEP = 9 * 60 * 60_000;
+/** Going on sleeping is nothing to do: sent to the world, it would end the sleep they are in. */
+const SLEEPS_ON = /^(?:(?:just|simply|quietly|peacefully)\s+)?(?:(?:stay|remain|keep|continue|carry on|go on|lie|rest)\b.*\b(?:asleep|sleep(?:ing)?|in bed|dreaming|napping)\b|(?:go|fall|drift|slip|sink)\s+(?:right\s+)?back\s+(?:to\s+sleep|asleep|off)\b|sleep(?:\s+on)?$|sleep\s+(?:on|until|till|through|some more|a bit more|a little longer)\b)/i;
+const GETS_UP = /\b(?:awake|wake|get up|getting up|stay up|stop|don't|do not|not|instead)\b/i;
+export const sleepsOn = (what: string): boolean => SLEEPS_ON.test(what.trim()) && !GETS_UP.test(what.replace(/\b(?:until|till|before)\b.*$/i, ""));
 
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
 const lines = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => line(x, max)).filter(Boolean) : []);
@@ -297,19 +309,20 @@ export class World {
 
   /** One question to the world. null when it can't be asked: a turn goes on without it. */
   private async ask(op: string, agent: string, more: object = {}, max = MAX_BYTES, ms = TIMEOUT_MS): Promise<Record<string, unknown> | null> {
-    const s = this.source(agent), extra = op === "ideas"; // not every world has it, and doing without it is no trouble
-    if (!s || (extra && this.without.has(s.url))) return null;
+    const s = this.source(agent), ideas = op === "ideas", extra = ideas || op === "seen"; // not every world has it, and doing without it is no trouble
+    if (!s || (ideas && this.without.has(s.url))) return null;
     try {
       const token = s.tokenFile ? tokenOf(s.tokenFile, agent) : s.tokenEnv ? process.env[s.tokenEnv] : undefined;
       const r = await fetch(s.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(ms), headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ op, agent: (s as OwnWorld).as ?? agent, ...more, mark: true, ...(this.o.facing && (op === "where" || op === "look") ? { phone: true } : {}) }) });
-      if (extra && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
+      if (ideas && [400, 404, 405, 501].includes(r.status)) this.without.add(s.url);
       if (!r.ok) throw new Error(`it answered ${r.status}`);
       const text = await r.text();
       if (text.length > max) throw new Error("its answer is too long");
       const j = JSON.parse(text) as unknown;
       if (!j || typeof j !== "object") throw new Error("its answer is not an object");
       this.down.delete(s.url);
-      if ((j as { off?: unknown }).off === true) return null; // whoever runs the world took this one out for now
+      if ((j as { off?: unknown }).off === true) { this.rests.delete(agent); return null; } // whoever runs the world took this one out for now
+      if (op === "where") this.rested(agent, j as Record<string, unknown>);
       return opened(j as Record<string, unknown>);
     } catch (err) {
       if (extra) return null;
@@ -319,6 +332,17 @@ export class World {
       return null;
     }
   }
+
+  /** Who sleeps there, as the world said last (`senses.sleep`), and until when. An hour without an answer wakes nobody. */
+  private readonly rests = new Map<string, number>();
+  private rested(agent: string, said: Record<string, unknown>): void {
+    const sleep = core.readSleep((said["senses"] as { sleep?: unknown } | null | undefined)?.sleep);
+    if (sleep?.asleep) this.rests.set(agent, Date.now() + Math.min(sleep.minutesLeft !== undefined ? sleep.minutesLeft * 60_000 : LONGEST_SLEEP, LONGEST_SLEEP)); else this.rests.delete(agent);
+  }
+  /** Are they really asleep, by what the world said last? */
+  sleeps(agentId: string): boolean { return (this.rests.get(agentId) ?? 0) > Date.now(); }
+  /** The same, asked now. */
+  async sleepsNow(agentId: string): Promise<boolean> { if (this.has(agentId)) await this.ask("where", agentId); return this.has(agentId) && this.sleeps(agentId); }
 
   /** Worlds that don't say what people do there. */
   private readonly without = new Set<string>();
@@ -358,22 +382,46 @@ export class World {
   }
   /** What was right in front of them when they were asked about last. */
   /** What came from afar lately, by its words, with what an answer looks like there. Kept, because it is off the list as soon as they have read it. */
-  private readonly came = new Map<string, Map<string, string>>();
+  private readonly came = new Map<string, Map<string, { words: string; texts: Array<NonNullable<Afar["text"]>> }>>();
   private fromAfar(agentId: string, all: readonly Afar[]): void {
+    this.listed.set(agentId, new Set(all.flatMap((x) => (x.text ? [x.text.id] : []))));
     if (!all.length) return;
-    const m = this.came.get(agentId) ?? new Map<string, string>();
+    const m: NonNullable<ReturnType<typeof this.came.get>> = this.came.get(agentId) ?? new Map();
     this.came.set(agentId, m);
-    for (const x of all) { m.delete(core.moveKey(x.says)); m.set(core.moveKey(x.says), x.words); }
+    for (const x of all) { m.delete(core.moveKey(x.says)); m.set(core.moveKey(x.says), { words: x.words, texts: all.flatMap((y) => (y.text && core.moveKey(y.says) === core.moveKey(x.says) ? [y.text] : [])) }); }
     while (m.size > 50) m.delete(m.keys().next().value!);
   }
   /** They were woken for what these say. When all of it came from afar, an answer isn't said aloud: how it goes back ("text Ann: ..."), or "" when there is no way. */
   wayBack(agentId: string, woke: string): string | undefined {
-    const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!)));
+    const ways = [...woke.matchAll(/ says to you: "([^"]*)"/g)].map((m) => this.came.get(agentId)?.get(core.moveKey(m[1]!))?.words);
     return ways.length && ways.every((w) => w !== undefined) ? ways.at(-1) : undefined;
   }
   /** With words from afar among those that woke them: the last one who really stands there. */
   standing(agentId: string, woke: string): string | undefined {
     return [...woke.matchAll(/^(?:A visitor called )?(.{1,60}?) says to you: "([^"]*)"/gm)].filter((m) => this.came.get(agentId)?.get(core.moveKey(m[2]!)) === undefined).at(-1)?.[1];
+  }
+  /** The texts that are still new to the world, as it said last. */
+  private readonly listed = new Map<string, Set<string | number>>();
+  /** The texts whose words each of their turns was given, and those the world has yet to hear about. */
+  private readonly given = new Map<string, Set<string | number>>();
+  private readonly unsaid = new Map<string, Set<string | number>>();
+  /** A turn of theirs is given these words. What is a text in them, they have read then, without opening their phone. */
+  gives(agentId: string, session: string, words: string): void {
+    const ids = [...words.matchAll(/(?: says to you|^And): "([^"\n]*)"/gm)].flatMap((m) => { const t = this.came.get(agentId)?.get(core.moveKey(m[1]!))?.texts ?? []; return (t.length > 1 ? t.filter((x) => x.from && words.includes(x.from)) : t).map((x) => x.id); });
+    if (!ids.length) return;
+    const k = `${agentId}\n${session}`, s = this.given.get(k) ?? new Set();
+    this.given.set(k, s);
+    for (const id of ids) s.add(id);
+  }
+  /** That turn is over. When it went well the world hears which texts they have read, so that they don't stay new on the phone. After a turn that was cut off they do, and come again. */
+  async haveRead(agentId: string, session: string, well: boolean): Promise<void> {
+    const k = `${agentId}\n${session}`, now = this.given.get(k);
+    this.given.delete(k);
+    if (!well || !now) return;
+    const old = [...(this.unsaid.get(agentId) ?? [])].filter((id) => this.listed.get(agentId)?.has(id)), ids = [...new Set([...old, ...now])].slice(-200);
+    const j = await this.ask("seen", agentId, { texts: ids }), done = new Set(Array.isArray(j?.["read"]) ? j["read"].map(String) : []);
+    // One before it in the same chat that they weren't given yet holds it back: named again with that one.
+    this.unsaid.set(agentId, new Set(ids.filter((id) => !done.has(String(id)))));
   }
   private readonly faced = new Map<string, { lines: (woke: string) => string[]; held: readonly Offer[] }>();
   /** The ids of what they hear now and is or may be for them. null: no answer. Without `heard` this world doesn't say what is heard. */
@@ -445,6 +493,7 @@ export class World {
   goOn(agentId: string, mine = false): Promise<core.Whereabouts | undefined> {
     return this.inLine(agentId, async () => {
       const { w, runs } = await this.now(agentId);
+      if (w && !mine && this.sleeps(agentId)) return w; // what comes next keeps until they are up
       if (!w || (!mine && [...holds().values()].some((h) => h.agentId === agentId && !h.thinks))) return w; // a turn of theirs is doing something: it has the say
       const it = await this.o.intent.get(agentId);
       if (!it || it.end) return w;
@@ -643,6 +692,7 @@ export class World {
   private async begin(agentId: string, a: Act, id: string, session?: string): Promise<ActResult> {
     const fail = (why: string, others = false): ActResult => { if (!session) this.notes.set(agentId, { text: `What you tried last didn't work: ${why}`, others }); return { ok: false, why, ...(others ? { others } : {}) }; };
     if (a.error) return fail(a.error);
+    if (a.what && !a.at && sleepsOn(a.what.replace(TELL, "")) && splitSteps(a.what).acts.length === 1 && (await this.sleepsNow(agentId))) return { ok: true, did: "you sleep on" };
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
     const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
     if (a.at) { // turning their eyes to a spot in a picture: no step of a plan, no habit

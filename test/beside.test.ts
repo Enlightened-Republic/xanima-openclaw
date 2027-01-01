@@ -16,7 +16,7 @@ beforeEach(async () => {
   const srv = createServer((q, r) => { let b = ""; q.on("data", (d) => { b += d; }).on("end", () => { asked.push(JSON.parse(b).op); r.end(JSON.stringify({ ok: true, did: "waved", place: "the pond", heard })); }); });
   await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok)); close = () => { srv.closeAllConnections(); srv.close(); };
   w = new World({ live: () => ({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), moves: { list: () => [], keep: () => null, used: () => true }, intent: { get: () => null, keep: () => true }, habits: { get: () => null, practise: () => true, tool: () => true }, later: vi.fn(), log: { warn: vi.fn(), info: vi.fn() } } as never);
-  const store = { finish: async () => null, claim: async () => { claims++; return heard.length || kind === "idle" ? { wake: { id: `w${claims}`, kind, reason: "spoken to by Fern", prompt: "Fern knocks", urge: 1, line: 1 } } : null; } };
+  const store = { finish: async () => ({ outcome: "acted" }), claim: async () => { claims++; return heard.length || kind === "idle" ? { wake: { id: `w${claims}`, kind, reason: "spoken to by Fern", prompt: "Fern knocks", urge: 1, line: 1 } } : null; } };
   const rt = { run: async (o: { sessionKey: string }) => { ran.push(o.sessionKey); heard = []; me.turnStarted(ME, o.sessionKey); return { runId: "r" }; }, waitForRun: () => new Promise((ok) => open.push(() => ok({ status: "ok", terminalReply: { text: "" } }))) };
   me = new SelfWaker({ agents: () => [ME], isOn: () => true, store, log: { warn: vi.fn(), info: vi.fn() }, world: w, runtime: () => rt, pulseMs: MIN } as never);
   me.isBusy(ME); // makes what all registrations share

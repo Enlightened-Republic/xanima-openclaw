@@ -1046,6 +1046,13 @@
                             "type": "boolean",
                             "description": "They stay with what they do there: brain_do answers when it is over or somebody turns to them, and something that ends after their turn wakes them. More turns, so off unless set."
                           },
+                          "quietJobs": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Names or ids of scheduled jobs that are left out while their agent is really asleep there (senses.sleep), such as one that looks around in the world. Every other job runs. Check-ins are always left out then."
+                          },
                           "agents": {
                             "type": "object",
                             "description": "Agents who live in another world than the one above, each with its own address and key, or false for none. Their eyes go with them.",
@@ -1138,6 +1145,12 @@
                                 "type": "number",
                                 "minimum": 0,
                                 "description": "Most glances in 24 hours for each agent, counted since OpenClaw started (default: no limit)."
+                              },
+                              "calmSeconds": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 10,
+                                "description": "Seconds between two pictures while nothing before them changes (default 3; 0 is one each second, always)."
                               },
                               "everySeconds": {
                                 "type": "number",

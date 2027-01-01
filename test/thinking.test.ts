@@ -13,7 +13,7 @@ beforeEach(async () => {
   const srv = createServer((q, r) => { let b = ""; q.on("data", (d) => { b += d; }).on("end", () => { got.push(JSON.parse(b)); r.end(JSON.stringify({ ok: true, did: "waved", place: "the pond" })); }); });
   await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok)); close = () => { srv.closeAllConnections(); srv.close(); };
   w = new World({ live: () => ({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), moves: { list: () => [], keep: () => null, used: () => true }, intent: { get: () => null, keep: () => true }, habits: { get: () => null, practise: () => true, tool: () => true }, later: vi.fn(), log: { warn: vi.fn() } } as never);
-  me = new SelfWaker({ agents: () => ["labmoss"], isOn: (a: string) => a === "labmoss", store: { finish: async () => null }, log: { warn: vi.fn(), info: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 60_000 } as never);
+  me = new SelfWaker({ agents: () => ["labmoss"], isOn: (a: string) => a === "labmoss", store: { finish: async () => ({ outcome: "acted" }) }, log: { warn: vi.fn(), info: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 60_000 } as never);
 });
 afterEach(() => close());
 const wake = (run: () => Promise<object>) => (me as any).turn({ run, waitForRun: () => answer() }, "labmoss", { id: "w1", kind: "world", reason: "spoken to by Fern", prompt: "", session: "s", urge: 1, line: 1 });

@@ -142,6 +142,17 @@ const STOP_REST_MS = 60_000;
 const SIGNED_OUT = /not logged in\b.*\/login|failed to authenticate: oauth|oauth token refresh failed/i;
 const SIGNED_OUT_REST_MS = 15 * 60_000;
 const SIGNED_OUT_REST_MAX_MS = 2 * 60 * 60_000;
+/** Until the brain knows that a turn is over it takes them to be in it, and wakes them for nothing. So a brain that can't be reached is told again, until it would have given the wake up itself. */
+const TELL_AGAIN_MS = [2000, 5000, 10_000, 20_000, 30_000];
+export async function tellUntilHeard<T>(tell: () => Awaitable<T | null>, over: () => boolean, wait = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms).unref?.(); }), now = Date.now): Promise<T | null> {
+  for (let n = 0, until = now() + MAX_TURN_MS; ; n++) {
+    let failed: unknown;
+    const r = await (async () => tell())().catch((err: unknown) => { failed = err ?? new Error("unknown"); return null; });
+    if (r !== null) return r;
+    if (over() || now() >= until) { if (failed) throw failed; return null; }
+    await wait(TELL_AGAIN_MS[Math.min(n, TELL_AGAIN_MS.length - 1)]!);
+  }
+}
 /** Agents that one pulse may wake because someone reached out or is with them. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
 /** A turn that never reported its end stops counting as running after this. */
@@ -355,6 +366,7 @@ export class SelfWaker {
     const session = selfWakeSessionKey(agentId, wake.session), world = this.o.world?.has(agentId) ? this.o.world : undefined;
     shared().inTurn.delete(turnKey(agentId, session));
     if (world) {
+      void world.haveRead(agentId, session, r.ok);
       await world.turnOver(agentId, session, r.ok);
       if (r.ok) {
         // Words and what they do come in one answer. The wake's id makes it one act, whatever happens after this.
@@ -391,8 +403,9 @@ export class SelfWaker {
     if (!r.ok && wake.kind === "contact") this.called.add(agentId);
     let heard: string[] = [];
     try {
-      const f = await this.o.store.finish(agentId, wake.id, r);
-      this.o.log.info(fields({ agentId, op: "self_wake", outcome: f?.outcome ?? "not_reported", ...(r.error ? { error: r.error } : {}) }));
+      let told = 0;
+      const f = await tellUntilHeard(() => { told++; return this.o.store.finish(agentId, wake.id, r); }, () => this.stopped);
+      this.o.log.info(fields({ agentId, op: "self_wake", outcome: f?.outcome ?? (f && told > 1 ? "reported" : "not_reported"), ...(told > 1 ? { told } : {}), ...(r.error ? { error: r.error } : {}) }));
       // Only once the others can hear what was said is it their turn.
       if (f?.out) heard = await this.carry(agentId);
       if (f?.paused && !r.ok) this.o.log.warn(fields({ agentId, op: "self_wake.paused", outcome: "stopped", reason: f.pausedReason, note: `after fixing it: /selfwake start ${agentId}` }));
@@ -408,6 +421,7 @@ export class SelfWaker {
     // What happened to them there, or what they saw, can have somebody's words in it too.
     const woke = wake.kind === "world" ? { text: wake.prompt, others: othersSpeak(wake.prompt) } : undefined;
     for (const h of [woke, heard]) outsideWords().willRead(session, h);
+    this.o.world?.gives(agentId, session, wake.prompt);
     const { runId } = await rt.run({ sessionKey: session, message: scene ? `${prompt}\n\n${scene}` : prompt, deliver: false, idempotencyKey: `xanima-wake:${wake.id}` });
     for (const until = Date.now() + MAX_TURN_MS; Date.now() < until && !this.stopped;) {
       const r = await rt.waitForRun({ runId, timeoutMs: WAIT_MS });
@@ -438,6 +452,7 @@ export class SelfWaker {
     const world = this.o.world;
     if (!world) return;
     // An earlier one here that never said it ended. One that only thinks is this one, seen from the moment it was woken.
+    if (!isSelfWakeSessionKey(sessionKey)) void world.haveRead(agentId, sessionKey ?? "", false);
     if (!world.onlyThinks(agentId, sessionKey)) void world.turnOver(agentId, sessionKey, false);
     if (this.o.isOn(agentId)) world.thinks(agentId, sessionKey ?? "");
   }
@@ -468,6 +483,7 @@ export class SelfWaker {
     await world.told(agentId);
     // Somebody may be talking to them meanwhile. Waiting for the turn to end would make them answer late, or not know they were answered.
     const w = await world.where(agentId), words = w?.heard?.length ? ((await Promise.resolve(this.o.store.hear(agentId, w)).catch(() => null)) ?? "") : "";
+    world.gives(agentId, sessionKey ?? "", words);
     const heard: Heard = { text: [r?.did, r?.why, words, around?.text].filter(Boolean).join("\n"), others: r?.others === true || around?.others === true || !!words };
     // Said as plain done, they would take themselves to be there already, find they aren't, and set off again and again.
     const did = r?.ok ? (busy ? `You're at it: ${full(r.did || what)} What takes time goes on by itself, also after this turn${busy.ms ? `, for about ${Math.ceil(busy.ms / 1000)} seconds more` : ""}. No need to do it again.` : `Done: ${full(r.did || what)}`) : "";
@@ -479,6 +495,7 @@ export class SelfWaker {
     const world = this.o.world!, w = await world.where(agentId), words = w?.heard?.length ? ((await Promise.resolve(this.o.store.hear(agentId, w)).catch(() => null)) ?? "") : "";
     const { text: scene, heard } = await world.read(agentId, "", session);
     await world.told(agentId);
+    world.gives(agentId, session ?? "", words);
     return { heard: { text: [first, words, heard?.text].filter(Boolean).join("\n"), others: others || heard?.others === true || !!words }, text: [first, words, w?.place ? `Where you are: ${full(w.place)}` : "", scene || "The world does not answer right now."].filter(Boolean).join("\n") };
   }
   /** One turn can't go on for ever: the conversation has to be kept and slept on now and then. After that they are asked again in a turn of its own. */
@@ -502,6 +519,7 @@ export class SelfWaker {
   async noteTurn(agentId: string, ctx: { sessionKey?: string; trigger?: string } | undefined, well = true): Promise<void> {
     shared().inTurn.delete(turnKey(agentId, ctx?.sessionKey));
     void this.o.world?.turnOver(agentId, ctx?.sessionKey, well);
+    if (!isSelfWakeSessionKey(ctx?.sessionKey)) void this.o.world?.haveRead(agentId, ctx?.sessionKey ?? "", well); // one they were woken for ends in `turn`
     if (well) this.signedOut.delete(agentId); // a heartbeat's turn proves it as well
     if (this.called.delete(agentId)) void this.outside(() => this.nudge([agentId])); // they were spoken to while busy
     if (ctx?.trigger === "heartbeat" || ctx?.trigger === "memory" || isHeartbeatSessionKey(ctx?.sessionKey)) return;
@@ -616,6 +634,14 @@ export function remoteWakeStore(call: (agentId: string, args: Record<string, unk
   };
 }
 
+/** A check-in that is there because something happened, not because it is time. */
+const cameUp = (prompt: string): boolean => /^(?:An async command (?:completion event was triggered|you ran earlier)|A scheduled (?:reminder|cron event) (?:has been|was) triggered)\b/m.test(prompt);
+/** OpenClaw starts a job's words with "[cron:<id> <name>]". */
+const quietJob = (list: unknown, id: string | undefined, prompt: string): boolean => {
+  const name = /^\[cron:\S+\s+([^\]\n]*)\]/.exec(prompt)?.[1]?.trim().toLowerCase();
+  return Array.isArray(list) && list.some((x) => typeof x === "string" && x.trim() !== "" && (x === id || x.trim().toLowerCase() === name));
+};
+
 /** So long a step waits for what they notice to be on its way. */
 const NOTICE_HEAD_START_MS = 150;
 
@@ -626,7 +652,7 @@ export type HostApi = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerTool?: (t: any, o?: any) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  on: (hook: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number }) => void;
+  on: (hook: string, handler: (event: any, ctx: any) => unknown, opts?: { priority?: number; timeoutMs?: number; eligibleTriggers?: readonly string[] }) => void;
   registerCommand?: (c: { name: string; description: string; acceptsArgs: boolean; requireAuth: boolean; handler: (ctx: { args?: string; senderIsOwner?: boolean }) => Promise<{ text: string }> }) => void;
   lifecycle: { registerRuntimeLifecycle: (l: { id: string; description?: string; cleanup?: (ctx: { reason: string }) => void }) => void };
 };
@@ -681,6 +707,16 @@ export function registerSelfWake(api: HostApi, o: {
     runtime: () => (api.runtime as { subagent?: SubagentRuntime } | undefined)?.subagent,
     pulseMs: Math.max(1, Number.isFinite(secs) ? secs : 60) * 1000,
   });
+  // Really asleep: a check-in would only wake them, and so would a job that looks at where they are (`world.quietJobs`). It is left out before any model is asked.
+  // What came of something they are waiting for, and a reminder they set, still get through, and so does every other job.
+  if (world.on) api.on("before_agent_reply", async (e: { cleanedBody?: string } | undefined, ctx: { trigger?: string; jobId?: string } | undefined) => {
+    const a = o.resolveAgentId(ctx), body = e?.cleanedBody ?? "";
+    if (!["heartbeat", "cron"].includes(ctx?.trigger ?? "") || !o.agents().includes(a) || !core.selfWakeOn(inner(o.liveInner()), a)) return;
+    if (ctx!.trigger === "heartbeat" ? cameUp(body) : !quietJob((liveSelf()?.world as { quietJobs?: unknown } | undefined)?.quietJobs, ctx!.jobId, body)) return;
+    if (!(await world.sleepsNow(a))) return;
+    o.log.info(fields({ agentId: a, op: "self_wake.asleep", outcome: "left_out", what: ctx!.trigger }));
+    return { handled: true, reason: "asleep" };
+  }, { timeoutMs: 5000, eligibleTriggers: ["heartbeat", "cron"] });
   api.on("gateway_start", () => { w.arm(); const f = (api.session?.workflow as { steerActiveRun?: Steer } | undefined)?.steerActiveRun; if (f) shared().steer = f; });
   api.on("gateway_stop", () => { w.disarm(); });
   api.on("before_prompt_build", (_e, ctx: { sessionKey?: string }) => { w.turnStarted(o.resolveAgentId(ctx), ctx?.sessionKey); });
