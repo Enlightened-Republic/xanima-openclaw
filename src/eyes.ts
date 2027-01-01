@@ -37,7 +37,7 @@ import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import * as core from "xanima-core";
 import { type Company, PROMPT, plain, says, things as listed } from "./glance-words.js";
-import { aboutPhoto, type World } from "./world.js";
+import { NO_ANSWER, aboutPhoto, type World } from "./world.js";
 
 type Awaitable<T> = T | Promise<T>;
 type Log = { info: (m: string) => void; warn: (m: string) => void };
@@ -138,6 +138,8 @@ const DAY_MS = 24 * 3600_000;
 /** Small art is enlarged to about this, with hard edges, or a model sees a blur. */
 const ART_SIZE = 768;
 
+/** One full stop at its end, also when it has one. */
+export const full = (s = ""): string => (/[.!?\u2026]["'\u2019\u201d)]*$/.test(s.trim()) ? s.trim() : `${s.trim()}.`);
 const line = (s: unknown, max: number) => (typeof s === "string" ? s : "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, max);
 
 /** A picture at 32 x 24 in grey: each cell the average of what is in it. */
@@ -445,11 +447,13 @@ export class Eyes {
     const e = this.eye(agentId); e.up = this.now() + UP_MS;
     let turned = "";
     if (at) {
-      const f = await this.store.find(agentId, at);
-      if (!f?.picture) return { text: `You haven't seen "${at}" yet. Look around, or go and find it.`, isError: true };
-      const r = await this.o.world.act(agentId, { what: `look at ${f.what}`, at: { picture: f.picture, x: f.x, y: f.y } }, `${session ?? ""}:${callId}`, session);
-      if (!r.ok) return { text: `You can't turn to ${f.what}: ${r.why}. You last saw it ${core.durationWords(this.now() - f.at)} ago.`, isError: true };
-      turned = `You look at ${f.what}. `;
+      // Where they saw it last helps to find it. Not seen lately or ever, or that picture is too old: the world knows its things by name.
+      const f = await this.store.find(agentId, at), id = `${session ?? ""}:${callId}`;
+      let r = f?.picture ? await this.o.world.act(agentId, { what: `look at ${f.what}`, at: { picture: f.picture, x: f.x, y: f.y } }, id, session) : null;
+      const spot = r?.ok === true;
+      if (!r || (!r.ok && r.why !== NO_ANSWER)) r = await this.o.world.act(agentId, { what: `look at ${at}`, look: true }, `${id}:words`, session);
+      if (!r.ok) return { text: `You can't turn to ${f?.what ?? at}: ${full(r.why ?? NO_ANSWER)}${f ? ` You last saw it ${core.durationWords(this.now() - f.at)} ago.` : ""}`, isError: true, ...(r.others ? { world: true as const } : {}) };
+      turned = `${spot || !r.did ? `You look at ${spot ? f!.what : at}.` : full(r.did)} `;
     }
     let s = await this.o.world.see(agentId, this.awake(e));
     for (let i = 0; s && ((turned && s.moving) || (s.age ?? 0) > OLD_MS) && i < 100; i++) { await new Promise((r) => setTimeout(r, 300)); s = await this.o.world.see(agentId, this.awake(e)); } // a head takes a moment to turn, longer where several share one pair of eyes
@@ -496,7 +500,7 @@ export function withNotice<T extends { content: Array<{ type: "text"; text: stri
 
 export const LOOK_TOOL = "brain_look";
 export const LOOK_TOOL_DEF = {
-  description: "Look with your own eyes, whenever you feel like it: to enjoy a view, see who is there, or check something you made. You get the picture itself. Leave everything out to see what is in front of you, sharp. at: something you have seen, such as \"Algen's shop\", turns your eyes to it. picture: a picture file in your workspace, to see something you made; small pixel art is enlarged. photo: a photo on your phone, one you took or one somebody sent you.",
+  description: "Look with your own eyes, whenever you feel like it: to enjoy a view, see who is there, or check something you made. You get the picture itself. Leave everything out to see what is in front of you, sharp. at: something by its name, such as \"Algen's shop\", turns your eyes to it. picture: a picture file in your workspace, to see something you made; small pixel art is enlarged. photo: a photo on your phone, one you took or one somebody sent you.",
   parameters: { type: "object", additionalProperties: false, properties: {
     at: { type: "string", description: "What to look at, in your words." },
     picture: { type: "string", description: "The file of a picture of yours." },

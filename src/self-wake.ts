@@ -24,7 +24,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as core from "xanima-core";
 import { ContactWatch } from "./contact.js";
-import { eyesFolder, Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
+import { full, eyesFolder, Eyes, LOOK_TOOL, LOOK_TOOL_DEF, type SightStore, withNotice } from "./eyes.js";
 import { FeedNews, type OwnPost } from "./feed-news.js";
 import { KeptFiles, changes } from "./kept.js";
 import { registerTalks, type Talked } from "./talks.js";
@@ -182,7 +182,6 @@ const turnKey = (agentId: string, sessionKey: string | undefined): string => `${
 const shared = (): Shared => { const g = globalThis as unknown as Record<symbol, Shared | undefined>; return (g[PULSE] ??= { timer: null, owner: null, inTurn: new Map() }); };
 
 /** A sentence ends with one full stop, also when the world ended it already. */
-const full = (s = "") => (/[.!?…]["'”)]?$/.test(s.trim()) ? s.trim() : `${s.trim()}.`);
 export class SelfWaker {
   private next = 0;
   private busy = false;

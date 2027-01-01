@@ -131,7 +131,7 @@ export interface HabitStore {
 }
 /** Small verbs in plain words (xanima-core's inner-verbs). null: it is none of those, so the words are for the world. */
 export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; did?: string; why?: string } | null>;
-export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
+export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; /** Only turning their eyes, to what the words name. */ look?: true; because?: string; move?: core.MoveInput; error?: string }
 export interface ActResult { ok: boolean; did?: string; why?: string; /** It didn't work, and what came after it is being done all the same. */ went?: true; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
 /** `go`: still to be done. `skipped`: not done, because it leaned on what didn't work. `ask`: they want to hear about it when the rest is done. */
 export interface Refused { why: string; go: string[]; skipped: string[]; ask?: boolean; others?: boolean }
@@ -183,6 +183,7 @@ export interface WorldOptions {
 
 /** A drawing or a part that is new is known after this long. */
 const BODY_MS = 60_000;
+export const NO_ANSWER = "the world did not answer";
 /** All they are told of what people do in a world. */
 const MAX_IDEAS = 7000;
 const TEACH_EVERY = 20, TEACH_MS = 3 * 60 * 60_000;
@@ -765,8 +766,8 @@ export class World {
     if (a.what && !a.at && sleepsOn(a.what.replace(TELL, "")) && splitSteps(a.what).acts.length === 1 && (await this.sleepsNow(agentId))) return { ok: true, did: "you sleep on" };
     const turn = session ? (holds().get(key(agentId, session))?.turn ?? randomUUID()) : undefined, because = a.because ? line(a.because, 200) : undefined;
     const held = (r: Did) => { if (turn && session) this.hold(agentId, session, turn); else this.under(agentId, r); };
-    if (a.at) { // turning their eyes to a spot in a picture: no step of a plan, no habit
-      const r = await this.send(agentId, { what: line(a.what, 300), at: a.at }, id, because, turn);
+    if (a.at || a.look) { // turning their eyes, to a spot in a picture or to what they name: no step of a plan, no habit
+      const r = await this.send(agentId, { what: line(a.what, 300), ...(a.at ? { at: a.at } : {}) }, id, because, turn);
       if (!r.ok) return fail(r.why, r.others);
       held(r);
       return { ok: true, did: r.did, ...(r.others ? { others: r.others } : {}) };
@@ -920,7 +921,7 @@ export class World {
     const shots = this.o.photos?.() ? photosOf(r?.["pictures"]) : [];
     if (shots.length) this.fetched.set(agentId, shots);
     const did = empty ? idle(line(r["did"], MAX_DID)) : line(r?.["did"], MAX_DID), others = did.length > LONG || othersSpeak(did, own) || othersSpeak(line(r?.["why"], 600), own);
-    return { ok: r?.["ok"] === true, ...(empty ? { idle: true } : {}), ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || "the world did not answer", ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
+    return { ok: r?.["ok"] === true, ...(empty ? { idle: true } : {}), ...(others ? { others } : {}), silent: r === null, did, why: line(r?.["why"], 600) || NO_ANSWER, ...(typeof ready === "number" && ready > 0 ? { readyIn: ready } : {}), ...(r?.["move"] && typeof r["move"] === "object" ? { steps: (r["move"] as { steps?: unknown }).steps ?? null } : {}) };
   }
 
   private hold(agentId: string, session: string, turn: string, thinks = false): void {

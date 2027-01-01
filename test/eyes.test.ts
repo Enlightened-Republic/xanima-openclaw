@@ -134,9 +134,20 @@ describe("in the plugin", () => {
     expect(at.content[0].text).toMatch(/^You look at Fern's cart\./); expect(at.content[1].mimeType).toBe("image/jpeg");
     expect(log().find((e) => e.kind === "looks")).toMatchObject({ who: "labmoss", what: "look at Fern's cart", at: { x: 0.5, y: 0.4 } });
     const never = await t.tool().execute("l3", { at: "the lighthouse" });
-    expect(never.details.error).toMatch(/haven't seen "the lighthouse"/); expect(never.content).toHaveLength(1);
+    expect(never.details.error).toMatch(/^You can't turn to the lighthouse: /); expect(never.content).toHaveLength(1);
   }, 20_000);
 
+  it("what they name they can turn to, also when they never saw it or that picture is too old", async () => {
+    const acts: any[] = [], no: string[] = []; let f: any = null;
+    const world = { has: () => true, see: async () => ({ id: "p", jpeg: "eA==", moving: false, blocked: false }), act: async (_a: string, a: any, id: string) => { acts.push([a, id]); const why = no.shift(); return why ? { ok: false, why } : { ok: true, did: "You turn to the console" }; } };
+    const e = new Eyes({ live: () => true, agents: () => ["namer"], isOn: () => true, world, store: { find: async () => f }, log: { warn: vi.fn(), info: vi.fn() } } as never), look = (at: string) => e.lookTool("namer", "s", "c", { at }, undefined);
+    expect(await look("the console")).toMatchObject({ text: "You turn to the console. This is what you see.", image: {} }); expect(acts).toEqual([[{ what: "look at the console", look: true }, "s:c:words"]]);
+    no.push("There is no lighthouse here."); expect(await look("the lighthouse")).toEqual({ text: "You can't turn to the lighthouse: There is no lighthouse here.", isError: true });
+    f = { what: "wall panel with controls", picture: "old", x: 0.5, y: 0.5, at: Date.now() - 20 * 3600_000 }; acts.length = 0;
+    no.push("That was too long ago. Look again first."); expect((await look("wall panel")).image).toBeTruthy(); expect(acts.map(([a]) => a)).toEqual([{ what: "look at wall panel with controls", at: { picture: "old", x: 0.5, y: 0.5 } }, { what: "look at wall panel", look: true }]);
+    no.push("That was too long ago. Look again first.", "That isn't here."); expect((await look("wall panel")).text).toBe("You can't turn to wall panel with controls: That isn't here. You last saw it about 20 hours ago.");
+    acts.length = 0; no.push("the world did not answer"); expect((await look("wall panel")).text).toMatch(/did not answer\. You last/); expect(acts).toHaveLength(1);
+  });
   it("whoever has no eyes is not offered the tools for them", () => {
     const pc = { agents: ["labmoss", "labfern"], consolidationCronEnabled: false, innerLife: { selfWake: { enabled: true, agents: ["labmoss"], world: { url }, eyes: true } } };
     const m = makeMockApi(pc, { configFile: { plugins: { entries: { xanima: { enabled: true, config: pc } } } } }); plugin.register(m.api as never);

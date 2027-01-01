@@ -602,7 +602,8 @@ start with, and what they cost.
 - **Something can catch their eye.** What a person would stop for wakes them, once. So does
   someone they know who comes along, half an hour or more after they last saw them.
 - **`brain_look`** gives their own mind the picture itself, sharp. `at: "the bakery"`
-  turns their eyes to where they last saw it.
+  turns their eyes to where they last saw it. If they never saw it, or too long ago, the world
+  is asked for it by name.
 - **Their own art.** `picture: "art/fox.png"` opens a picture from their workspace (or from
   `eyes.folders`). Small pixel art is enlarged with hard edges. `"eyes": true` is enough for
   this, without a world or a glance model. Their model has to take pictures.
