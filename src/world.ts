@@ -115,7 +115,9 @@ export interface HabitStore {
 /** Small verbs in plain words (xanima-core's inner-verbs). null: it is none of those, so the words are for the world. */
 export type Say = (agentId: string, text: string) => Awaitable<{ ok: boolean; did?: string; why?: string } | null>;
 export interface Act { what?: string; /** A spot in a picture they saw: x and y from 0 to 1, from the top left. */ at?: { picture: string; x: number; y: number }; because?: string; move?: core.MoveInput; error?: string }
-export interface ActResult { ok: boolean; did?: string; why?: string; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
+export interface ActResult { ok: boolean; did?: string; why?: string; /** It didn't work, and what came after it is being done all the same. */ went?: true; /** Something they should know about it, such as a pose that isn't drawn. */ note?: string; /** There are somebody else's words in it. */ others?: true; }
+/** `go`: still to be done. `skipped`: not done, because it leaned on what didn't work. `ask`: they want to hear about it when the rest is done. */
+export interface Refused { why: string; go: string[]; skipped: string[]; ask?: boolean; others?: boolean }
 /** What is before their eyes. `jpeg` and `grey` in base64. */
 const inPicture = (list: unknown[]): Array<{ name?: string; x: number; y: number }> => list.slice(0, 40).flatMap((p) => {
   const { name, x, y } = (p ?? {}) as { name?: unknown; x?: unknown; y?: unknown }, n = lines([name], 1, 40)[0];
@@ -135,6 +137,9 @@ export interface WorldOptions {
   intent: IntentStore;
   habits: HabitStore;
   say?: Say;
+  /** The world said no to `act`. What they are told about it, and which of the steps that came after it still make sense. `where` is the
+      world's answer from just now. Left out: a no ends what they set out to do. */
+  refused?: (act: string, why: string, after: readonly string[], where: Record<string, unknown>) => Refused;
   /** Something this agent started will have come to its end after this long. */
   later: (agentId: string, ms: number) => void;
   log: Log;
@@ -353,17 +358,33 @@ export class World {
   private readonly staying = new Map<string, { id: string; since: number }>();
   /** Do steps until one takes time, one can't be done, or there are none left. */
   private async steps(agentId: string, from: core.Intent): Promise<void> {
-    for (let it = from; ; it = next(it)) {
+    for (let it = from, all: core.Intent | undefined; ; it = all ?? next(it)) {
+      all = undefined;
       if (it.end) { await this.o.intent.keep(agentId, it); break; }
       const id = core.intentStep(it);
       await this.o.intent.keep(agentId, { ...it, todo: true }); // killed right here, it is sent again with the same id
       const r = await this.perform(agentId, it.acts[it.at]!, id, it.because);
       if (r.silent) return; // no answer from the world: the next pulse tries again
-      if (!r.ok) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.why } }); break; }
+      if (!r.ok) {
+        const o = await this.allTheSame(agentId, it, r);
+        if (o.then) { all = o.then; continue; }
+        await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: o.why } });
+        break;
+      }
       if (r.idle) { await this.o.intent.keep(agentId, { ...rest(it), end: { id, ok: false, why: r.did } }); break; } // what comes after it may lean on it
       if (this.under(agentId, r)) { await this.o.intent.keep(agentId, { ...rest(it), ...(r.ms ? { until: Date.now() + r.ms } : {}) }); return; }
     }
     this.o.later(agentId, 50); // it is over, and they may want to know
+  }
+  /** The world said no to the step they are at. What is left to do all the same, as a plan of its own, and what they should know about the no. */
+  private async allTheSame(agentId: string, it: core.Intent, r: Did): Promise<{ why: string; then?: core.Intent }> {
+    if (!this.o.refused) return { why: r.why };
+    const act = it.acts[it.at]!, o = this.o.refused(act, r.why, it.acts.slice(it.at + 1), (await this.ask("where", agentId)) ?? {});
+    if (!o.go.length) return { why: o.why };
+    // They read it the next time they look: the brain's own line about a plan only has room for how it ended.
+    const had = this.notes.get(agentId), left = o.skipped.length ? ` You left this out: ${o.skipped.map((x) => `"${x.slice(0, 200)}"`).join(", then ")}.` : "";
+    this.notes.set(agentId, { text: [had?.text, `This didn't work: "${act.slice(0, 200)}". ${o.why.replace(/[.\s]+$/, "")}. You went on with what came after it.${left}`].filter(Boolean).join(" "), others: had?.others === true || r.others === true || o.others === true });
+    return { why: o.why, then: { id: `${core.intentStep(it)}:on`, acts: o.go, at: 0, ...(it.because ? { because: it.because } : {}), ...(it.tell || o.ask ? { tell: true } : {}) } };
   }
   /** Does this step take time? Then ask again when it is over. */
   private under(agentId: string, r: Did): boolean { const ms = r.readyIn ?? r.ms; if (ms) this.expect(agentId, ms); return !!ms; }
@@ -552,8 +573,14 @@ export class World {
       : { ...rest(on), ...(others.length ? { id: core.intentStep(on), acts: [on.acts[on.at]!, ...others], at: 0 } : {}), ...(because ? { because } : {}), ...(tell ? { tell } : {}) };
     const r = await this.perform(agentId, plan.acts[plan.at]!, core.intentStep(plan), because, turn);
     if (!r.ok) {
+      const o = session || r.silent ? null : await this.allTheSame(agentId, plan, r);
+      if (o?.then) {
+        await this.steps(agentId, o.then);
+        const went = (await this.o.intent.get(agentId))?.end?.ok !== false;
+        return { ok: false, why: r.why, ...(went ? { went } : {}), ...(r.others ? { others: r.others } : {}) };
+      }
       // In a turn of their own they are asked again, with what they had in mind. In any other turn they read it right here.
-      await this.o.intent.keep(agentId, session || r.silent ? null : { ...plan, end: { id: core.intentStep(plan), ok: false, why: r.why } });
+      await this.o.intent.keep(agentId, o ? { ...plan, end: { id: core.intentStep(plan), ok: false, why: o.why } } : null);
       if (r.silent) return fail(r.why);
       if (!session) this.o.later(agentId, 50);
       return { ok: false, why: r.why, ...(r.others ? { others: r.others } : {}) };

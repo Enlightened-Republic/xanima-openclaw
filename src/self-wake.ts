@@ -328,7 +328,7 @@ export class SelfWaker {
           const a = await world.act(agentId, act, wake.id);
           this.o.log.info(fields({ agentId, op: "self_wake.do", outcome: a.ok ? "ok" : "refused", ...(a.ok ? {} : { why: a.why }) }));
           world.cameOf(agentId, a);
-          if (a.ok) r.did = true;
+          if (a.ok || a.went) r.did = true;
         }
       } else if ((await world.where(agentId))?.unfinished) { r.unfinished = true; this.later(agentId, HOLD_MS + 1000); }
     }

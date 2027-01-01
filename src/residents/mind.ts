@@ -11,7 +11,7 @@ import { outsideWords } from "../outside-words.js";
 import { localWakeStore, type SubagentRuntime } from "../self-wake.js";
 import { splitAct } from "../world.js";
 import type { Resident } from "./config.js";
-import { answeredFor, offers, ordered, refusing, signs, whoSaid, withVoices, type Said } from "./town.js";
+import { answeredFor, isGone, offers, ordered, refusing, signs, whoSaid, withVoices, type Said } from "./town.js";
 import type { Message, Model, ToolCall, ToolDef } from "./model.js";
 
 /** Turns still in their head as they were. What is older is in their memory. When it's too many, half of them go
@@ -99,7 +99,7 @@ export class Minds implements SubagentRuntime {
     const from = [...woke.matchAll(/^(.{1,40}?) says to you: "/gm)].map((m) => m[1]!);
     if (from.length && from.every((n) => this.o.residents.some((r) => r.id !== who.id && r.name === n))) this.o.model.neighbor(who.id);
     // What they set out to do for somebody didn't work, and that somebody has heard nothing yet.
-    const owed = this.owed.get(who.id), left = !to && owed && Date.now() - owed.at < OWED_MS && WRONG.exec(woke);
+    const owed = this.owed.get(who.id), left = !to && owed && Date.now() - owed.at < OWED_MS && ((w) => (w && !isGone(w[1]!) ? w : null))(WRONG.exec(woke)); // whoever has gone isn't waiting
     const past = this.recent.get(session) ?? [], [world, seen] = await Promise.all([this.o.where(who.id), this.o.asSaid(who.id)]), before = to ? answeredFor(seen, woke, who.name) : "";
     // In the order of the plugin: what they just know, then what this brings to mind.
     const known = await this.leftOff.read(who.id, { session, fresh: !past.length, private: session.endsWith(":xanima-self"), about: message.slice(0, 2000), ...(world ? { world } : {}) });

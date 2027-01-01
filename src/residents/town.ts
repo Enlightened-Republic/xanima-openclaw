@@ -141,6 +141,47 @@ export function answeredFor(where: Obj | null, woke: string, me = ""): string {
   return h?.["answered"] === "town" ? plain(h["answer"], 300) || "(a few words)" : "";
 }
 
+/** Words or a small gesture, and for whom. What comes after one of these in a row seldom needs it to have worked. */
+function forWhom(act: string): string {
+  const s = act.trim().replace(/"[^"\n]*"|“[^”\n]*”/g, " ");
+  return plain((/^(?:say|answer|reply|whisper|shout|call out|call)\b[^:]*?\bto ([^:]+?)\s*(?::|$)/i.exec(s) ?? /^(?:tell|answer|greet|thank) ([^:]+?)\s*(?::|$)/i.exec(s)
+    ?? /^(?:wave|nod|smile|grin|wink|bow) (?:at|to) ([^:,]+)$/i.exec(s) ?? /^(?:hug|kiss|high[- ]five|fist[- ]bump) ([^:,]+)$/i.exec(s))?.[1], 40);
+}
+const GONE = /\b(?:nobody|no[- ]one)\b[^.]{0,40}\b(?:name|named|called)\b|\b(?:isn['’]t|is not|aren['’]t|are not) (?:here|there|around|nearby)\b|\b(?:is|are|has|have) (?:gone|left)\b/i, NOT_NEAR = /\b(?:close enough|too far|far away|can['’]t hear|out of earshot)\b/i;
+/** Does a no say that somebody isn't there at all? Too far away is something else: there one can walk over. */
+export const isGone = (why: string): boolean => GONE.test(why) && !NOT_NEAR.test(why);
+/** More than one, or nobody in particular. */
+const ANYBODY = /^(?:the|a|an|my)\b|,|&|\b(?:and|or|every(?:one|body)|all|them|him|her|some(?:one|body)|any(?:one|body)|no(?:body| one)|room|crowd)\b/i;
+/** A name, and not "Ann that it's late". */
+const ONE = /^(?!.* (?:that|about|if|how|why|when|what|where) )[^\s]+(?: [^\s]+){0,2}$/i;
+/** It is for the same person without a name, or makes or brings what was for them. */
+const LEANS = /\b(?:them|they|their|theirs|him|his|her|hers)\b/i, SERVES = /^(?:make|pour|brew|mix|cook|bake|prepare|serve|give|hand|pass|bring|carry|fetch|take|sell|charge|ring|turn)\b/i;
+
+/** What somebody who got a no is told about it, and what they still do. `where` is as the town said it. */
+export function refused(act: string, why: string, after: readonly string[], where: Obj): { why: string; go: string[]; skipped: string[]; ask?: boolean; others?: boolean } {
+  const to = forWhom(act), one = ONE.test(to) && !ANYBODY.test(to) ? to : "", go: string[] = [], skipped: string[] = [];
+  let told = why, gone = false, others = false;
+  if (isGone(why)) {
+    const near = obj(where["senses"])["near"], all = Array.isArray(near) ? near.slice(0, 20).map(obj) : null, is = (o: Obj, n: string) => letters(plain(o["name"], 40)) === letters(n);
+    gone = !!one && !all?.some((p) => is(p, one));
+    const spoke = list(where["heard"]).some((h) => letters(plain(h["from"], 40)) === letters(one));
+    // A visitor without a name may be anybody, so nobody guesses that it's them.
+    const names = [...new Set((all ?? []).map((p) => called({ from: p["name"], visitor: p["visitor"], owner: p["owner"] })).filter(Boolean))].slice(0, 6), blank = (all ?? []).filter((p) => !plain(p["name"], 40)).length;
+    others = (all ?? []).some((p) => p["visitor"] === true && p["owner"] !== true && plain(p["name"], 40));
+    const here = [...names, ...(blank ? [blank > 1 ? `${blank} people whose names you don't know` : "somebody whose name you don't know"] : [])].join("; ").slice(0, 150);
+    told = [gone ? `${one} ${spoke ? "has left" : "isn't here now"} and won't hear you, so trying it again won't reach them` : why.replace(/[.\s]+$/, "").slice(0, 120), all && (here ? `Here with you now: ${here}` : "Nobody else is here now")].filter(Boolean).join(". ");
+  }
+  // "go to the pond, then sit down": without the first, the second is something else. Words for somebody are different.
+  if (to) for (const [i, next] of after.entries()) {
+    const bare = next.replace(/"[^"\n]*"|“[^”\n]*”/g, " "), leans = named(bare, to) || LEANS.test(bare) || SERVES.test(bare) || (/^(?:say|tell|answer|reply|whisper|shout)\b/i.test(bare) && !forWhom(next));
+    if (!leans) { go.push(next); continue; }
+    if (forWhom(next)) { skipped.push(next); continue; } // one more word for who can't hear it
+    skipped.push(...after.slice(i)); // something real is missing now, and what follows may need it
+    break;
+  }
+  return { why: told, go, skipped, ...(!gone || skipped.some((x) => !forWhom(x)) ? { ask: true } : {}), ...(others ? { others } : {}) };
+}
+
 const MINUTES: Array<[RegExp, number]> = [[/\b(?:nap|sleep|lie down|bath)\b/i, 15], [/\b(?:play|smoke|sit|rest|relax|read|watch|shower|paint|draw|dance)\b/i, 4], [/\b(?:eat|drink|cook|eyeliner|make-?up|look (?:at|around))\b/i, 1]];
 /** For a town it's done as soon as they sit there. Somebody who goes out for a smoke stays for the smoke. */
 export const staysFor = (act: string): number => (/^(?:say|tell|ask|answer|whisper|shout|go|walk)\b/i.test(act) ? 0 : (MINUTES.find(([what]) => what.test(act))?.[1] ?? 0) * 60_000);
