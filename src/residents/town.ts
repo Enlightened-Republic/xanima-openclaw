@@ -10,6 +10,9 @@
 //       `answered: "town"`: they took too long, and the town had their body say `answer`.
 //       `far`: metres to who spoke. A visitor who speaks right beside them may well mean them, whoever else is there, and so may one a
 //       few steps away who names something from `senses.prices`.
+//       `order: { item, rc?, say }`: with these words they ordered something. `say` is what makes it, and "turn <name> down" turns it down.
+//       `order: { item, cant: "pay" | "hands" }`: they tried, and it can't be done for now. Whoever ordered has been told.
+//       `order: { unclear: true }`: they want something, and the town can't tell what. Talk alone makes nothing.
 //   senses.near: [{ name?, visitor?, doing? }]     who is there
 //   senses.waiting: [{ id?, what, from?, fromId?, visitor?, owner?, says? }]
 //       What somebody wants of them right now wakes them like a word: a "customer", where `says` is what they want ("a loaf"), or
@@ -94,7 +97,7 @@ function sorted(where: Obj | null, me: string): Array<{ h: Obj; to: "yes" | "may
   const near = obj(where?.["senses"])["near"], out: Array<{ h: Obj; to: "yes" | "maybe" | "no" }> = [];
   for (const h of list(where?.["heard"])) {
     const mine = !!me && letters(plain(h["from"], 40)) === letters(me), alone = Array.isArray(near) && near.map(obj).filter((p) => letters(plain(p["name"], 40)) !== letters(me)).length <= 1;
-    const to = mine ? "no" : h["toYou"] !== false || named(h["says"], me) ? "yes" : h["owner"] === true || (h["visitor"] === true && (alone || (typeof h["far"] === "number" && (h["far"] <= BESIDE_M || (h["far"] <= COUNTER_M && orders(h["says"], where)))))) || out.some((x) => x.to !== "no" && same(x.h, h)) ? "maybe" : "no";
+    const to = mine ? "no" : h["toYou"] !== false || h["order"] || named(h["says"], me) ? "yes" : h["owner"] === true || (h["visitor"] === true && (alone || (typeof h["far"] === "number" && (h["far"] <= BESIDE_M || (h["far"] <= COUNTER_M && orders(h["says"], where)))))) || out.some((x) => x.to !== "no" && same(x.h, h)) ? "maybe" : "no";
     out.push({ h, to });
   }
   return out;
@@ -182,6 +185,15 @@ export function answering(act: string, held: readonly Offer[]): string {
   const m = /^(?:(?:say|answer) )?(yes|no) to (.+?)(?:['’]s? .*)?(?:\s*[:;,].*)?$/i.exec(act.trim()), o = m && held.find((h) => letters(h.from) === letters(m[2]!));
   return (o && (/^yes$/i.test(m[1]!) ? o.take : o.drop)) || act;
 }
+/** What `from` ordered with the words that woke them. What makes it goes to the town as it is, so it may be one act and nothing more. */
+export function ordered(where: Obj | null, woke: string, from: string): { item: string; price: string; make: string } | { item: string; cant: string } | "unclear" | null {
+  const told = letters(woke), h = list(where?.["heard"]).filter((x) => x["order"] && plain(x["from"], 40) === from && letters(plain(x["says"], 200)) && told.includes(letters(plain(x["says"], 200)))).at(-1), o = obj(h?.["order"]);
+  if (!h) return null;
+  const make = plain(o["say"], 120), item = plain(o["item"], 60), rc = o["rc"];
+  if (o["unclear"] === true) return "unclear";
+  if (item && o["cant"]) return { item, cant: o["cant"] === "pay" ? "they can't pay for it right now" : o["cant"] === "hands" ? "their hands are full" : "it can't be done right now" };
+  return item && make && !/\bthen\b|DO:|[;{}]/i.test(make) ? { item, price: typeof rc === "number" && rc > 0 ? `${rc} RC` : "", make } : null;
+}
 /** "say no to Ann" is only words, and the hand stays out. "refuse Ann" is what they mean. */
 export function refusing(said: string, held: ReadonlyArray<{ from: string }>): string {
   return said.replace(/^([ \t>*_`]*DO:)(.*)$/gim, (_l, d: string, act: string) => d + held.reduce((a, o) => a.replace(new RegExp(`(^|[\\s,])say no to ${o.from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s*(?:$|[.,;*]))`, "gi"), (_m, p: string) => `${p}refuse ${o.from}`), act));
@@ -214,6 +226,47 @@ export function answeredFor(where: Obj | null, woke: string, me = ""): string {
   if (!told) return "";
   const h = sorted(where, me).filter((x) => x.to !== "no").map((x) => x.h).filter((x) => { const s = letters(plain(x["says"], 2000)); return s && (s.startsWith(told) || told.startsWith(s)); }).at(-1);
   return h?.["answered"] === "town" ? plain(h["answer"], 300) || "(a few words)" : "";
+}
+
+/** Words or a small gesture, and for whom. What comes after one of these in a row seldom needs it to have worked. */
+function forWhom(act: string): string {
+  const s = act.trim().replace(/"[^"\n]*"|“[^”\n]*”/g, " ");
+  return plain((/^(?:say|answer|reply|whisper|shout|call out|call)\b[^:]*?\bto ([^:]+?)\s*(?::|$)/i.exec(s) ?? /^(?:tell|answer|greet|thank) ([^:]+?)\s*(?::|$)/i.exec(s)
+    ?? /^(?:wave|nod|smile|grin|wink|bow) (?:at|to) ([^:,]+)$/i.exec(s) ?? /^(?:hug|kiss|high[- ]five|fist[- ]bump) ([^:,]+)$/i.exec(s))?.[1], 40);
+}
+const GONE = /\b(?:nobody|no[- ]one)\b[^.]{0,40}\b(?:name|named|called)\b|\b(?:isn['’]t|is not|aren['’]t|are not) (?:here|there|around|nearby)\b|\b(?:is|are|has|have) (?:gone|left)\b/i, NOT_NEAR = /\b(?:close enough|too far|far away|can['’]t hear|out of earshot)\b/i;
+/** Does a no say that somebody isn't there at all? Too far away is something else: there one can walk over. */
+export const isGone = (why: string): boolean => GONE.test(why) && !NOT_NEAR.test(why);
+/** More than one, or nobody in particular. */
+const ANYBODY = /^(?:the|a|an|my)\b|,|&|\b(?:and|or|every(?:one|body)|all|them|him|her|some(?:one|body)|any(?:one|body)|no(?:body| one)|room|crowd)\b/i;
+/** A name, and not "Ann that it's late". */
+const ONE = /^(?!.* (?:that|about|if|how|why|when|what|where) )[^\s]+(?: [^\s]+){0,2}$/i;
+/** It is for the same person without a name, or makes or brings what was for them. */
+const LEANS = /\b(?:them|they|their|theirs|him|his|her|hers)\b/i, SERVES = /^(?:make|pour|brew|mix|cook|bake|prepare|serve|give|hand|pass|bring|carry|fetch|take|sell|charge|ring|turn)\b/i;
+
+/** What somebody who got a no is told about it, and what they still do. `where` is as the town said it. */
+export function refused(act: string, why: string, after: readonly string[], where: Obj): { why: string; go: string[]; skipped: string[]; ask?: boolean; others?: boolean } {
+  const to = forWhom(act), one = ONE.test(to) && !ANYBODY.test(to) ? to : "", go: string[] = [], skipped: string[] = [];
+  let told = why, gone = false, others = false;
+  if (isGone(why)) {
+    const near = obj(where["senses"])["near"], all = Array.isArray(near) ? near.slice(0, 20).map(obj) : null, is = (o: Obj, n: string) => letters(plain(o["name"], 40)) === letters(n);
+    gone = !!one && !all?.some((p) => is(p, one));
+    const spoke = list(where["heard"]).some((h) => letters(plain(h["from"], 40)) === letters(one));
+    // A visitor without a name may be anybody, so nobody guesses that it's them.
+    const names = [...new Set((all ?? []).map((p) => called({ from: p["name"], visitor: p["visitor"], owner: p["owner"] })).filter(Boolean))].slice(0, 6), blank = (all ?? []).filter((p) => !plain(p["name"], 40)).length;
+    others = (all ?? []).some((p) => p["visitor"] === true && p["owner"] !== true && plain(p["name"], 40));
+    const here = [...names, ...(blank ? [blank > 1 ? `${blank} people whose names you don't know` : "somebody whose name you don't know"] : [])].join("; ").slice(0, 150);
+    told = [gone ? `${one} ${spoke ? "has left" : "isn't here now"} and won't hear you, so trying it again won't reach them` : why.replace(/[.\s]+$/, "").slice(0, 120), all && (here ? `Here with you now: ${here}` : "Nobody else is here now")].filter(Boolean).join(". ");
+  }
+  // "go to the pond, then sit down": without the first, the second is something else. Words for somebody are different.
+  if (to) for (const [i, next] of after.entries()) {
+    const bare = next.replace(/"[^"\n]*"|“[^”\n]*”/g, " "), leans = named(bare, to) || LEANS.test(bare) || SERVES.test(bare) || (/^(?:say|tell|answer|reply|whisper|shout)\b/i.test(bare) && !forWhom(next));
+    if (!leans) { go.push(next); continue; }
+    if (forWhom(next)) { skipped.push(next); continue; } // one more word for who can't hear it
+    skipped.push(...after.slice(i)); // something real is missing now, and what follows may need it
+    break;
+  }
+  return { why: told, go, skipped, ...(!gone || skipped.some((x) => !forWhom(x)) ? { ask: true } : {}), ...(others ? { others } : {}) };
 }
 
 const MINUTES: Array<[RegExp, number]> = [[/\b(?:nap|sleep|lie down|bath)\b/i, 15], [/\b(?:play|smoke|sit|rest|relax|read|watch|shower|paint|draw|dance)\b/i, 4], [/\b(?:eat|drink|cook|eyeliner|make-?up|look (?:at|around))\b/i, 1]];
