@@ -142,6 +142,17 @@ const STOP_REST_MS = 60_000;
 const SIGNED_OUT = /not logged in\b.*\/login|failed to authenticate: oauth|oauth token refresh failed/i;
 const SIGNED_OUT_REST_MS = 15 * 60_000;
 const SIGNED_OUT_REST_MAX_MS = 2 * 60 * 60_000;
+/** Until the brain knows that a turn is over it takes them to be in it, and wakes them for nothing. So a brain that can't be reached is told again, until it would have given the wake up itself. */
+const TELL_AGAIN_MS = [2000, 5000, 10_000, 20_000, 30_000];
+export async function tellUntilHeard<T>(tell: () => Awaitable<T | null>, over: () => boolean, wait = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms).unref?.(); }), now = Date.now): Promise<T | null> {
+  for (let n = 0, until = now() + MAX_TURN_MS; ; n++) {
+    let failed: unknown;
+    const r = await (async () => tell())().catch((err: unknown) => { failed = err ?? new Error("unknown"); return null; });
+    if (r !== null) return r;
+    if (over() || now() >= until) { if (failed) throw failed; return null; }
+    await wait(TELL_AGAIN_MS[Math.min(n, TELL_AGAIN_MS.length - 1)]!);
+  }
+}
 /** Agents that one pulse may wake because someone reached out or is with them. A want still wakes one at a time. */
 const CONTACT_PER_PULSE = 3;
 /** A turn that never reported its end stops counting as running after this. */
@@ -392,8 +403,9 @@ export class SelfWaker {
     if (!r.ok && wake.kind === "contact") this.called.add(agentId);
     let heard: string[] = [];
     try {
-      const f = await this.o.store.finish(agentId, wake.id, r);
-      this.o.log.info(fields({ agentId, op: "self_wake", outcome: f?.outcome ?? "not_reported", ...(r.error ? { error: r.error } : {}) }));
+      let told = 0;
+      const f = await tellUntilHeard(() => { told++; return this.o.store.finish(agentId, wake.id, r); }, () => this.stopped);
+      this.o.log.info(fields({ agentId, op: "self_wake", outcome: f?.outcome ?? (f && told > 1 ? "reported" : "not_reported"), ...(told > 1 ? { told } : {}), ...(r.error ? { error: r.error } : {}) }));
       // Only once the others can hear what was said is it their turn.
       if (f?.out) heard = await this.carry(agentId);
       if (f?.paused && !r.ok) this.o.log.warn(fields({ agentId, op: "self_wake.paused", outcome: "stopped", reason: f.pausedReason, note: `after fixing it: /selfwake start ${agentId}` }));
