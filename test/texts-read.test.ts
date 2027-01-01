@@ -16,7 +16,7 @@ beforeEach(async () => {
   }); });
   await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok)); close = () => { srv.closeAllConnections(); srv.close(); };
   w = new World({ live: () => ({ url: `http://127.0.0.1:${(srv.address() as { port: number }).port}` }), moves: { list: () => [], keep: () => null, used: () => true }, intent: { get: () => null, keep: () => true }, habits: { get: () => null, practise: () => true, tool: () => true }, later: vi.fn(), log: { warn }, facing: (x: object) => facing(x as never, "Moss") } as never);
-  me = new SelfWaker({ agents: () => ["labmoss"], isOn: () => true, store: { finish: async () => null, hear: async () => words }, log: { warn: vi.fn(), info: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 60_000 } as never);
+  me = new SelfWaker({ agents: () => ["labmoss"], isOn: () => true, store: { finish: async () => ({ outcome: "acted" }), hear: async () => words }, log: { warn: vi.fn(), info: vi.fn() }, world: w, runtime: () => undefined, pulseMs: 60_000 } as never);
 });
 afterEach(() => close());
 const says = (from: string, t: string) => `${from} says to you: "(by text) ${t}" (from afar)`;
