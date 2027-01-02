@@ -1,9 +1,26 @@
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { shareOnce } from "./share-once.mjs";
 
-// Single-file plugin bundle. `xanima-core` (the engine) is inlined so the
-// gateway loads one file; only the native modules and node:* stay external.
+// Third-party libraries, loaded once per process (see share-once.mjs).
+mkdirSync("dist", { recursive: true });
+const shared = await shareOnce({
+  packages: {
+    "@modelcontextprotocol/sdk/client/index.js": ["Client"],
+    "@modelcontextprotocol/sdk/client/streamableHttp.js": ["StreamableHTTPClientTransport", "StreamableHTTPError"],
+    "jpeg-js": "default",
+    pngjs: ["PNG"],
+    typebox: ["Type"],
+  },
+  outfile: "dist/shared.cjs",
+  requirePath: "./shared.cjs",
+  target: "node22",
+});
+console.log(`xanima-openclaw shared libraries built to dist/shared.cjs (${shared.bytes} bytes)`);
+
+// Plugin bundle. `xanima-core` (the engine) is inlined; the native modules,
+// node:* and dist/shared.cjs stay outside.
 await build({
   bundle: true,
   platform: "node",
@@ -21,7 +38,8 @@ await build({
     "node:*",
   ],
   // pngjs is CommonJS and asks for node:zlib and friends with require(), which an ES module does not have.
-  banner: { js: `// xanima-openclaw — built ${new Date().toISOString()}\nimport { createRequire as __createRequire } from "node:module";\nconst require = __createRequire(import.meta.url);\n` },
+  banner: { js: `// xanima-openclaw — built ${new Date().toISOString()}\nimport { createRequire as __createRequire } from "node:module";\nconst require = __createRequire(import.meta.url);\n${shared.banner}` },
+  plugins: [shared.plugin],
 });
 
 console.log("xanima-openclaw built to dist/index.js");
